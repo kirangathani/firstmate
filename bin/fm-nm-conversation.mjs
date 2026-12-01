@@ -305,7 +305,6 @@ for (const c of all) {
     basis = "typed in the crewmate window (origin=human); no firstmate send matched";
   } else {
     basis = "typed in the crewmate window (origin=human); unverified: no firstmate send ledger for this task";
-    unverified++;
   }
   const text = redact(stripReminders(stripPasted(raw))).trim();
   if (!text || /^(\[pasted material omitted: \d+ characters\]\s*)+$/.test(text)) {
@@ -314,6 +313,7 @@ for (const c of all) {
   }
   const prev = turns[turns.length - 1];
   if (prev && prev.role === role && prev.text === text) continue;
+  if (basis.includes("unverified")) unverified++;
   const turn = { kind: "turn", role, text, basis };
   if (c.at && !Number.isNaN(Date.parse(c.at))) turn.at = new Date(Date.parse(c.at)).toISOString().replace(/\.\d{3}Z$/, "Z");
   turns.push(turn);

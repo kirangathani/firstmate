@@ -82,6 +82,7 @@ test_keeps_only_captain_and_dispatcher_words() {
   assert_contains "$out" $'dispatcher\t[firstmate worker-wake] run parked' "a firstmate-marked line was not attributed to the dispatcher"
   assert_contains "$out" 'unverified: no firstmate send ledger' "a captain attribution with no ledger must say it is unverified"
   assert_contains "$BUILD_OUT" '1 credential(s) redacted' "the summary must count redactions"
+  assert_contains "$BUILD_OUT" '4 unverified attribution(s)' "the summary must count only the kept turns it could not verify"
   assert_not_contains "$BUILD_OUT" 'CLI command' "the summary line must never carry turn text"
   pass "conversation: keeps only captain and dispatcher words, redacted, pastes omitted"
 }
