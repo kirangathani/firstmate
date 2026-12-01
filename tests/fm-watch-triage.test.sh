@@ -840,28 +840,29 @@ test_exempt_stale_absorbed() {
   pass "a captain-exempt task's stale pane is absorbed instead of surfaced"
 }
 
+# The captain's ruling, 2026-12-01, superseding the bounded recheck this case
+# used to pin: "Captain-driven agents notify themselves ... Watcher doesn't do
+# it." So even past the re-surface window its pane is never captured at all.
 test_exempt_stale_resurfaces_after_the_cadence() {
-  local out drain_out pid
+  local out pid
   setup_exempt_stale_case exempt-stale-resurface
-  out="$EX_DIR/watch.out"; drain_out="$EX_DIR/drain.out"
+  out="$EX_DIR/watch.out"
+  : > "$EX_DIR/captures.log"
   export FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available'
-  # The cadence is anchored on the status file's own age, so a zero-length
-  # window is what makes an already-quiet task due for its recheck now. That is
-  # the same knob the declared-pause cases drive the cadence with.
   PATH="$EX_FAKEBIN:$PATH" FM_FAKE_TMUX_WINDOW="$EX_WINDOW" FM_FAKE_TMUX_CAPTURE="$EX_CAPTURE" \
+    FM_FAKE_TMUX_CAPTURE_LOG="$EX_DIR/captures.log" \
     FM_STATE_OVERRIDE="$EX_STATE" FM_CONFIG_OVERRIDE="$EX_DIR/config" \
     FM_CREW_STATE_BIN="$EX_FAKEBIN/fm-crew-state.sh" \
     FM_PAUSE_RESURFACE_SECS=0 FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  wait_for_exit "$pid" 40 \
-    || fail "an exempt task past its recheck window never re-surfaced - a forgotten exemption would rot invisibly"
-  FM_STATE_OVERRIDE="$EX_STATE" "$DRAIN" > "$drain_out" 2>/dev/null \
-    || fail "drain after the exempt re-surface failed"
-  grep -F "captain-exempt from monitoring" "$drain_out" >/dev/null \
-    || fail "the re-surfaced wake did not say the exemption is what held it: $(cat "$drain_out")"
+  wait_cycle "$pid" "$EX_STATE" 40 2 \
+    || fail "an exempt task past the re-surface window woke firstmate: $(cat "$out")"
+  reap "$pid"
+  [ ! -s "$EX_STATE/.wake-queue" ] || fail "an exempt task was queued for firstmate: $(cat "$EX_STATE/.wake-queue")"
+  [ ! -s "$EX_DIR/captures.log" ] || fail "the watcher captured a captain-driven pane: $(cat "$EX_DIR/captures.log")"
   unset FM_FAKE_CREW_STATE
-  pass "a captain-exempt task re-surfaces once its recheck window has passed"
+  pass "a captain-exempt task is never re-surfaced and its pane is never captured, even past the re-surface window"
 }
 
 # --- non-terminal stale, crew NOT provably working: surfaced immediately ------

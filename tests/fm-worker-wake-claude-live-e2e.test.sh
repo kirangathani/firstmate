@@ -97,7 +97,7 @@ ww hold "$TASK" "$HOLD_LINE" >/dev/null
 IDLE_CAP=$HOLD_CAP
 i=0
 while ! grep -q 'delivered' "$ST/$TASK.worker-wake" && [ "$i" -lt 60 ]; do
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   sleep 1; i=$((i + 1))
 done
 grep -q $'\tdelivered\t' "$ST/$TASK.worker-wake" || fail "the wake was never delivered to the idle worker: $(cat "$ST/$TASK.worker-wake")"
@@ -130,7 +130,7 @@ deferred=0
 i=0
 delivered_busy() { awk -F '\t' -v k="outcome:$RUN:passed" '$2 == "delivered" && $3 == k { f = 1 } END { exit !f }' "$ST/$TASK.worker-wake"; }
 while ! delivered_busy && [ "$i" -lt 120 ]; do
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   delivered_busy || deferred=$((deferred + 1))
   sleep 1; i=$((i + 1))
 done

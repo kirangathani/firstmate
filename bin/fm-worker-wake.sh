@@ -1,31 +1,33 @@
 #!/usr/bin/env bash
-# fm-worker-wake.sh - the ONE owner of waking a captain-driven worker's own
-# session when its validation run has something for the captain.
+# fm-worker-wake.sh - the ONE owner of a captain-driven worker's run notifying
+# that worker's own session when the run has something for the captain.
 #
 # WHY THIS EXISTS. While the captain drives a worker (docs/captain-driven.md),
-# the watcher keeps that task's status lines with the captain, so the one line a
-# detached no-mistakes hold appends when the run parks (bin/fm-nm-attach.sh)
-# reaches nobody: the worker's turn ended when it attached, and firstmate is
-# deliberately not told. Measured 2026-12-01 on eln-email-visibility, under a
-# signed record: the hold returned `needs-decision [key=nm-run]: run
-# 01M8RV7SJC9R8FJCB806G1XFN7 parked at review (awaiting_approval)` at 13:16:40,
-# the watcher absorbed it, the worker sat idle at an empty prompt, and the
-# captain learned of the review only by asking. A reviewer's live question had
-# the opposite fault: bin/fm-nm-questions.sh woke FIRSTMATE for it, away from
-# the window the captain was actually sitting in.
+# the status line a detached no-mistakes hold appends when the run parks
+# (bin/fm-nm-attach.sh) reaches nobody: the worker's turn ended when it attached,
+# and firstmate is deliberately not told. Measured 2026-12-01 on
+# eln-email-visibility, under a signed record: the hold returned `needs-decision
+# [key=nm-run]: run 01M8RV7SJC9R8FJCB806G1XFN7 parked at review
+# (awaiting_approval)` at 13:16:40, the worker sat idle at an empty prompt, and
+# the captain learned of the review only by asking.
 #
-# WHAT IT DOES. The hold itself calls `now` the moment it appends its line
-# (bin/fm-nm-attach.sh), so a parked gate is queued and, when the window can take
-# it, typed within seconds rather than on the watcher's next scan. The watcher's
-# captain-driven partition, the same place that suppresses firstmate's wake for
-# the event, is the backstop and hands each pipeline event here too (`hold` for a
-# hold's return, `question` for a reviewer question); the key makes the second
-# observation a no-op. Each event becomes one durable entry in
-# state/<id>.worker-wake, and `deliver`, run by the watcher every cycle, types ONE line into the worker's own recorded window and
-# presses Enter, so an idle worker starts a turn, surfaces the update to the
-# captain there, and waits for him. Firstmate is not woken for a delivered
-# event. Nothing here decides anything about the run: the line only tells the
-# worker which owner command prints the update.
+# THE WORKER'S OWN RUN SENDS IT; NOTHING ELSE DOES. The captain's ruling,
+# 2026-12-01: "Captain-driven agents notify themselves ... Watcher doesn't do it.
+# You don't do it because they're captain-driven." So the only caller is the
+# worker's own detached hold (bin/fm-nm-attach.sh), scoped to its own task:
+#   - while attached, it runs `own <id> --once` every FM_WORKER_WAKE_RETRY_SECS,
+#     which reads that task's own run for new reviewer questions
+#     (bin/fm-nm-questions.sh surface --task) and types any pending entry;
+#   - when the hold returns, it runs `own <id> --line <its status line>`, which
+#     queues that return and keeps trying until every pending entry is typed,
+#     moot, or no longer the worker's to receive.
+# The fleet watcher never queues, types, retries or hands back any of it, and
+# firstmate is not woken for a delivered event. Nothing here decides anything
+# about the run: the line only tells the worker which owner command prints the
+# update. An earlier design (PR 146) had the watcher hand events over and type
+# them; that was 2 min 6 s late on 2026-12-01 (tem-integration) and is gone. A
+# ledger entry that old design left pending is delivered or dropped by the
+# worker's next own pass, never by the watcher.
 #
 # THE EVENTS, AND WHICH ARE NOT HERE.
 #   gate      `needs-decision [key=nm-run]: run R parked at STEP (STATUS)`
@@ -34,14 +36,14 @@
 #   outcome   `resolved [key=nm-run]: run R passed|checks-passed`
 #   question  a new open question in the run's review conversation
 # A hold's `blocked [key=nm-*]` (failed run, dead daemon, unreported hold) is
-# NOT here: it keeps reaching firstmate through the watcher's blocker route
-# (PR 143), and the daemon is firstmate's to manage. The worker's own
-# `resolved [key=nm-run]: responded ...` line is its own act and wakes nobody.
+# NOT here: it reaches firstmate through the watcher's blocker route (PR 143),
+# which is the worker asking for help rather than routine monitoring, and the
+# daemon is firstmate's to manage. The worker's own `resolved [key=nm-run]:
+# responded ...` line is its own act and wakes nobody.
 #
 # ONE ENTRY PER EVENT, NOT PER OBSERVATION. The key is what makes a duplicate
-# observation (a re-scan after a restart, a re-printed question, a redundant
-# re-attach that returns the same parked gate) a no-op while a changed one still
-# wakes the worker:
+# observation (a re-printed question, a redundant re-attach that returns the
+# same parked gate) a no-op while a changed one still wakes the worker:
 #   gate      run, step, gate status, a checksum of the whole `gate:` block the
 #             hold read (step, summary, every finding and its text), and how many
 #             times the worker had responded before it. A re-park after a
@@ -53,18 +55,17 @@
 # moot by the time it could be typed - a later nm-run line shows the run moved
 # on, the worker already put that gate to the captain in its window, the
 # pipeline replaced the run, or the reviewer no longer holds the question open -
-# is dropped instead, so
-# a backlog that built up while nothing was delivering never puts an answered
-# decision to the captain again (entry_stale).
+# is dropped instead, so a wake that waited never puts an answered decision to
+# the captain again (entry_stale).
 #
-# WHO GETS IT IS DECIDED AT DELIVERY, NOT AT QUEUE TIME. `deliver` re-reads the
-# same predicates the watcher does (bin/fm-ack-lib.sh):
-#   captain paused, or a verified upstream wait   hold it, as the watcher does
+# WHO GETS IT IS DECIDED AT EVERY PASS, NOT AT QUEUE TIME (bin/fm-ack-lib.sh):
+#   captain paused, or a verified upstream wait   hold it and keep trying
 #   captain still driving                          deliver to the window
-#   captain no longer driving                      reroute to firstmate
-# A reroute appends to the durable wake queue exactly the wake firstmate would
-# have had (the status line as a `signal:`, the question as a `check:`), and
-# prints it so the watcher wakes, so a change of control never loses the event.
+#   captain no longer driving                      hand it to firstmate, once
+# A hand-back appends to the durable wake queue exactly the wake firstmate would
+# have had (the status line as a `signal:`, the question as a `check:`): the
+# task is firstmate's again, so a queued message never lands in a window whose
+# control changed. Nothing is handed back while the captain is driving.
 #
 # WHEN IT TYPES, and every check is about not landing on top of a person.
 #   - the window is the one state/<id>.meta records, matched by its pinned
@@ -86,35 +87,34 @@
 #     primitive the away-mode injector uses (bin/fm-backend.sh).
 # It never selects a window, switches a client, or touches a clipboard:
 # `tmux send-keys -t` writes to the addressed pane and nothing else.
-# Anything else defers to the next cycle; a window that is gone or holds no
-# agent reroutes at once; and an entry that has waited FM_WORKER_WAKE_DEFER_MAX
-# seconds reroutes with the reason, so a forgotten draft cannot hide it forever.
+# Anything else defers to the next pass, with the reason recorded. A window that
+# is gone or holds no agent has nothing to type into, so its entries are dropped
+# with that reason rather than handed to anyone.
 #
 # NO DOUBLE DELIVERY. A `sending` line is written before the text is typed and
 # `delivered` once the submit is confirmed. An entry found still `sending` was
 # interrupted mid-delivery and may or may not have landed, so it is never typed
-# again: it is rerouted to firstmate saying exactly that. An unconfirmed submit
-# is treated the same way. A hold's own capture directory also gets a `woken`
-# marker before the text is typed, and the line tells the worker to run
-# `fm-nm-attach.sh <id> --await`, whose `received` claim already makes a hold
-# put to the captain once; a hold an await has already received is recorded as
-# delivered without typing anything.
+# again; an unconfirmed submit is treated the same way. A hold's own capture
+# directory also gets a `woken` marker before the text is typed, and the line
+# tells the worker to run `fm-nm-attach.sh <id> --await`, whose `received` claim
+# already makes a hold put to the captain once; a hold an await has already
+# received is recorded as delivered without typing anything.
 #
 # Usage:
+#   fm-worker-wake.sh own <task-id> [--line <status-line>] [--once]
 #   fm-worker-wake.sh hold <task-id> <status-line>
 #   fm-worker-wake.sh question <task-id> <run-id> <question-id> <firstmate-wake-payload>
-#   fm-worker-wake.sh now <task-id> <status-line>
-#   fm-worker-wake.sh deliver
+#   fm-worker-wake.sh deliver <task-id>
 #   fm-worker-wake.sh list <task-id>
 #   fm-worker-wake.sh --help
-# `hold` and `question` print `queued <key>`, `already <key>`, or nothing when
-# the line is not a hold event. `deliver` prints one line per rerouted event,
-# each already appended to the wake queue, and nothing otherwise. `list` prints
-# the pending entries. `now` is the hold's own call: for a captain-driven task it
-# queues the line as `hold` does and then tries to type that task's oldest
-# pending entry once; anything it cannot type, including an event that would be
-# handed to firstmate, is left pending for the watcher's `deliver`, because only
-# the watcher's output wakes firstmate. It does nothing for any other task.
+# `own` does nothing unless the captain drives the task. It queues --line as
+# `hold` does, surfaces the task's new reviewer questions, and runs `deliver`;
+# without --once it repeats every FM_WORKER_WAKE_RETRY_SECS until nothing is
+# pending, the task is firstmate's again, or FM_WORKER_WAKE_OWN_MAX seconds pass,
+# when each remaining entry is recorded `expired`. `hold` and `question` print
+# `queued <key>`, `already <key>`, or nothing when the line is not a hold event.
+# `deliver` runs one pass for one task and prints each event it handed back to
+# firstmate, already in the wake queue. `list` prints the pending entries.
 #
 # Ledger: state/<id>.worker-wake, append-only, TAB separated, removed by
 # teardown:
@@ -123,12 +123,14 @@
 #   <epoch> sending <key>
 #   <epoch> unsent <key> <why>          the send itself failed; nothing was typed
 #   <epoch> delivered <key> <how>
-#   <epoch> rerouted <key> <why>
-#   <epoch> dropped <key> <why>          moot before it was typed (see entry_stale)
+#   <epoch> rerouted <key> <why>         handed to firstmate: the captain stopped driving
+#   <epoch> dropped <key> <why>          moot, undeliverable, or possibly already on screen
+#   <epoch> expired <key> <why>          the own loop's bound ran out with it still deferred
 #
 # Environment:
 #   FM_WORKER_WAKE_QUIET_SECS   keystroke quiet window before typing (default 10)
-#   FM_WORKER_WAKE_DEFER_MAX    seconds an entry may wait before it reroutes (default 900)
+#   FM_WORKER_WAKE_RETRY_SECS   seconds between own passes (default 3)
+#   FM_WORKER_WAKE_OWN_MAX      seconds one own loop keeps trying (default 86400)
 #   FM_WORKER_WAKE_RETRIES / FM_WORKER_WAKE_SLEEP / FM_WORKER_WAKE_SETTLE
 #                               submit verification (default 3 / 0.5 / 0.3)
 #   FM_TASK_TMP_OVERRIDE        the task temp root holding hold captures (tests)
@@ -164,9 +166,11 @@ esac
 NM_DB=${FM_WORKER_WAKE_DB:-$HOME/.no-mistakes/state.sqlite}
 
 QUIET=${FM_WORKER_WAKE_QUIET_SECS:-10}
-DEFER_MAX=${FM_WORKER_WAKE_DEFER_MAX:-900}
+RETRY_SECS=${FM_WORKER_WAKE_RETRY_SECS:-3}
+OWN_MAX=${FM_WORKER_WAKE_OWN_MAX:-86400}
 case "$QUIET" in ''|*[!0-9]*) QUIET=10 ;; esac
-case "$DEFER_MAX" in ''|*[!0-9]*) DEFER_MAX=900 ;; esac
+case "$RETRY_SECS" in ''|*[!0-9.]*) RETRY_SECS=3 ;; esac
+case "$OWN_MAX" in ''|*[!0-9]*) OWN_MAX=86400 ;; esac
 RETRIES=${FM_WORKER_WAKE_RETRIES:-3}
 SEND_SLEEP=${FM_WORKER_WAKE_SLEEP:-0.5}
 SETTLE=${FM_WORKER_WAKE_SETTLE:-0.3}
@@ -456,27 +460,21 @@ note_defer() {  # <id> <key> <why>
   mark "$1" deferred "$2" "$3"
 }
 
-# Give an entry back to firstmate, unless this is the hold's own `now` pass,
-# which only types: it returns 10 there so the caller stops and leaves the entry
-# for the watcher, whose printed output is what wakes firstmate.
-handback() {  # <reroute args...>
-  [ "${ONLY_TYPE:-0}" != 1 ] || return 10
-  reroute "$@"
-}
-
-# Deliver, defer, hold or reroute this task's oldest pending entries. At most
-# one line is typed per task per call: the worker is busy with it afterwards,
-# and holding later entries behind an earlier one keeps them in order.
+# One delivery pass for one task: type its oldest deliverable entry, drop the
+# moot ones, defer behind a person, and hand everything to firstmate only once
+# the captain has stopped driving. At most one line is typed per pass: the
+# worker is busy with it afterwards, and holding later entries behind an
+# earlier one keeps them in order.
 deliver_task() {  # <id>
-  local id=$1 f lock key st at wk wkey wp cap text route now verdict stale_why rc=0
+  local id=$1 f lock key st _at wk wkey wp cap text route verdict stale_why rc=0
   f=$(ledger "$id")
+  [ -f "$f" ] || return 0
   lock=$(lock_path "$id")
   fm_lock_try_acquire "$lock" || return 0
-  now=$(date +%s)
-  while IFS=$TAB read -r key st at wk wkey wp cap text; do
+  while IFS=$TAB read -r key st _at wk wkey wp cap text; do
     [ -n "$key" ] || continue
     if [ "$st" = sending ]; then
-      handback "$id" "$key" "$wk" "$wkey" "$wp" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may or may not be on screen; it is not typed again" || { [ $? = 10 ] && break; rc=1; }
+      mark "$id" dropped "$key" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may already be on screen; it is not typed again"
       continue
     fi
     if stale_why=$(entry_stale "$id" "$key" "$wp"); then
@@ -486,7 +484,7 @@ deliver_task() {  # <id>
     route=$(route_now "$id")
     [ "$route" != hold ] || break
     if [ "$route" = reroute ]; then
-      handback "$id" "$key" "$wk" "$wkey" "$wp" "the captain is no longer driving this worker" || { [ $? = 10 ] && break; rc=1; }
+      reroute "$id" "$key" "$wk" "$wkey" "$wp" "the captain is no longer driving this worker" || rc=1
       continue
     fi
     if [ "$cap" != - ] && [ -f "$cap/received" ]; then
@@ -495,13 +493,9 @@ deliver_task() {  # <id>
     fi
     endpoint_ready "$id"
     case $? in
-      2) handback "$id" "$key" "$wk" "$wkey" "$wp" "$EP_WHY; the captain is driving it, so tell him in chat" || { [ $? = 10 ] && break; rc=1; }
+      2) mark "$id" dropped "$key" "$EP_WHY, so there is nothing to type it into"
          continue ;;
       1) note_defer "$id" "$key" "$EP_WHY"
-         if [ $((now - at)) -ge "$DEFER_MAX" ]; then
-           handback "$id" "$key" "$wk" "$wkey" "$wp" "it waited $(( (now - at) / 60 ))m because $EP_WHY; the captain is driving it, so tell him in chat" || { [ $? = 10 ] && break; rc=1; }
-           continue
-         fi
          break ;;
     esac
     [ "$cap" = - ] || printf '%s\n' "$key" > "$cap/woken" 2>/dev/null || true
@@ -510,7 +504,7 @@ deliver_task() {  # <id>
     case "$verdict" in
       empty) mark "$id" delivered "$key" "typed into $EP_TARGET" ;;
       send-failed) mark "$id" unsent "$key" "the window refused the text" ;;
-      *) handback "$id" "$key" "$wk" "$wkey" "$wp" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" || { [ $? = 10 ] && break; rc=1; } ;;
+      *) mark "$id" dropped "$key" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" ;;
     esac
     break
   done < <(pending_of "$f")
@@ -518,15 +512,37 @@ deliver_task() {  # <id>
   return "$rc"
 }
 
-cmd_deliver() {
-  local f id rc=0
-  for f in "$STATE"/*.worker-wake; do
-    [ -f "$f" ] || continue
-    id=${f##*/}; id=${id%.worker-wake}
-    id_valid "$id" || continue
-    deliver_task "$id" || rc=1
+pending_count() {  # <id>
+  local f
+  f=$(ledger "$1")
+  [ -f "$f" ] || { printf '0'; return 0; }
+  pending_of "$f" | grep -c . || true
+}
+
+# The worker's own run, notifying its own session (the header). Questions are
+# read from this task's own run only, through their one owner.
+cmd_own() {  # <id> <line|""> <once:0|1>
+  local id=$1 line=$2 once=$3 started
+  [ "$(route_now "$id")" != reroute ] || { [ ! -f "$(ledger "$id")" ] || deliver_task "$id"; return 0; }
+  if [ -n "$line" ] && fm_captain_driven "$STATE" "$id"; then
+    cmd_hold "$id" "$line" >/dev/null || return 1
+  fi
+  started=$(date +%s)
+  while :; do
+    [ "$(route_now "$id")" != deliver ] || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-nm-questions.sh" surface --task "$id" >/dev/null 2>&1 || true
+    deliver_task "$id" || true
+    [ "$once" = 0 ] || return 0
+    [ "$(pending_count "$id")" != 0 ] || return 0
+    [ "$(route_now "$id")" != reroute ] || { deliver_task "$id" || true; return 0; }
+    if [ $(( $(date +%s) - started )) -ge "$OWN_MAX" ]; then
+      pending_of "$(ledger "$id")" | while IFS=$TAB read -r key _; do
+        [ -z "$key" ] || mark "$id" expired "$key" "still deferred after ${OWN_MAX}s"
+      done
+      return 0
+    fi
+    sleep "$RETRY_SECS"
   done
-  return "$rc"
 }
 
 ACTION=$1
@@ -538,14 +554,23 @@ case "$ACTION" in
   question)
     if [ "$#" != 4 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh question <task-id> <run-id> <question-id> <payload>" >&2; exit 2; fi
     cmd_question "$@" ;;
-  now)
-    if [ "$#" != 2 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh now <task-id> <status-line>" >&2; exit 2; fi
-    fm_captain_driven "$STATE" "$1" || exit 0
-    cmd_hold "$1" "$2" || exit 1
-    [ ! -f "$(ledger "$1")" ] || ONLY_TYPE=1 deliver_task "$1" ;;
+  own)
+    if [ "$#" -lt 1 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh own <task-id> [--line <status-line>] [--once]" >&2; exit 2; fi
+    own_id=$1; own_line=; own_once=0
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --line) [ "$#" -ge 2 ] || { echo "usage: --line needs a status line" >&2; exit 2; }; own_line=$2; shift 2 ;;
+        --once) own_once=1; shift ;;
+        *) echo "usage: fm-worker-wake.sh own <task-id> [--line <status-line>] [--once]" >&2; exit 2 ;;
+      esac
+    done
+    if fm_captain_driven "$STATE" "$own_id" || [ -f "$(ledger "$own_id")" ]; then
+      cmd_own "$own_id" "$own_line" "$own_once"
+    fi ;;
   deliver)
-    [ "$#" = 0 ] || { echo "usage: fm-worker-wake.sh deliver" >&2; exit 2; }
-    cmd_deliver ;;
+    if [ "$#" != 1 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh deliver <task-id>" >&2; exit 2; fi
+    deliver_task "$1" ;;
   list)
     if [ "$#" != 1 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh list <task-id>" >&2; exit 2; fi
     [ ! -f "$(ledger "$1")" ] || pending_of "$(ledger "$1")" ;;

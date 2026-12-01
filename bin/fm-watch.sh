@@ -17,10 +17,11 @@
 # only on its long bounded cadence, although its initial no-verb status signal
 # still surfaces in normal mode. A task the captain has taken himself - his
 # signed state/<id>.monitor-exempt, or a tmux client of his sitting in the
-# window, both read through fm_captain_driven - is absorbed on that same bounded
-# cadence: being his already said nobody else is going to act on that pane, so
-# surfacing it every cycle spends a wake for nothing, while the bounded recheck
-# keeps one he has forgotten from rotting invisibly.
+# window, both read through fm_captain_driven - is not monitored at all: its pane
+# is never captured, its review is never polled, and nothing is ever typed into
+# it or retried from here. The captain's ruling, 2026-12-01: "Captain-driven
+# agents notify themselves ... Watcher doesn't do it." Its own run does that
+# (bin/fm-worker-wake.sh), which superseded the bounded recheck PR 115 gave it.
 # While state/.afk exists, the daemon owns triage and this watcher queues and exits
 # on every wake. Printed reason lines:
 #   signal: <file>...      status/turn-end signals, surfaced when a listed status
@@ -52,11 +53,10 @@
 #                          exact command that resolves it
 #   heartbeat              fleet-scan backstop found an unsurfaced captain-relevant
 #                          status, unless afk is active
-# A captain-driven task surfaces fresh open blockers through the signal path.
-# Its other signals and its heartbeat are absorbed, while its stale pane rides
-# the bounded re-surface cadence above rather than being skipped outright - the
-# captain's ruling, so that both routes to the verdict behave identically and a
-# task he has forgotten still gets its one recheck a window. Its skipped signals
+# A captain-driven task surfaces fresh open blockers through the signal path,
+# because a worker's own `blocked:` is its request for help rather than routine
+# monitoring. Its other signals and its heartbeat are absorbed, and its pane is
+# skipped before it is captured, on both routes to the verdict. Its skipped signals
 # still advance their suppression markers, so nothing replays as a flood when he
 # stops driving; the first ordinary poll after that simply reads current state.
 # Its PR merge poll keeps running, because that poll is about the PR rather than
@@ -169,7 +169,6 @@ SIGNAL_APPENDED_MAX_LINES=${FM_SIGNAL_APPENDED_MAX_LINES:-6}
 # wants to throttle it.
 NM_QUESTIONS_INTERVAL=${FM_NM_QUESTIONS_INTERVAL:-0}
 NM_QUESTIONS_TIMEOUT=${FM_NM_QUESTIONS_TIMEOUT:-20}  # seconds bounding one review-question sweep
-WORKER_WAKE_TIMEOUT=${FM_WORKER_WAKE_TIMEOUT:-30}  # seconds bounding one captain-driven worker-wake delivery sweep
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
@@ -695,22 +694,6 @@ signal_unread_bytes() {  # <seen-file> <sig> <status-file>
   printf '%s' "${unread:0:size-offset}"
 }
 
-# A captain-driven worker's own pipeline events, from the same unread bytes: each
-# hold return goes to bin/fm-worker-wake.sh, which wakes that worker's window
-# instead of firstmate. This runs before the seen signature advances, and the
-# owner's queue is keyed, so a pass killed in between repeats harmlessly.
-captain_worker_wakes() {  # <seen-file> <sig> <status-file> <id>
-  local unread line
-  unread=$(signal_unread_bytes "$1" "$2" "$3") || return 1
-  while IFS= read -r line; do
-    case "$(status_line_body "$line")" in
-      'needs-decision [key=nm-run]: run '*|'paused [key=nm-run]: run '*|'resolved [key=nm-run]: run '*) ;;
-      *) continue ;;
-    esac
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-worker-wake.sh" hold "$4" "$line" >/dev/null || return 1
-  done <<< "$unread"
-}
-
 captain_blockers() {  # <seen-file> <sig> <status-file> <id> <all|deferred-only>
   local sf=$1 f=$3 id=$4 scope=$5 unread open key verb report payload
   local deferred="${3%.status}.captain-blockers" retained='' away=0
@@ -764,7 +747,6 @@ triage_suspended_signals() {  # <pending-rows> -> pending, blocker_files, blocke
       if [[ $FM_SUSPENDED_SOURCE == signed || $FM_SUSPENDED_SOURCE == attached ]] &&
           ! fm_captain_paused "$STATE" "$id" && ! fm_upstream_waiting "$STATE" "$id"; then
         captain_blockers "$sf" "$sig" "$f" "$id" all || return 1
-        captain_worker_wakes "$sf" "$sig" "$f" "$id" || return 1
       elif [ -s "${f%.status}.captain-blockers" ]; then
         if [ "$suspended" = 1 ]; then
           rm -f "${f%.status}.captain-blockers" || return 1
@@ -1384,25 +1366,6 @@ while :; do
     triage_suspended_signals "$(scan_signals)" || exit 1
   fi
 
-  # Captain-driven worker wakes, EVERY cycle and only when one is pending: the
-  # events the partition above handed to bin/fm-worker-wake.sh are typed into
-  # the worker's own window there, so firstmate is not woken for them. That
-  # owner holds what it cannot deliver yet, and prints only an event it had to
-  # give back to firstmate - already in the durable queue - so a wake here is
-  # exactly that reroute. Bounded like the other sweeps; a delivery cut short is
-  # rerouted rather than typed twice (the owner's header).
-  for _ww in "$STATE"/*.worker-wake; do
-    [ -f "$_ww" ] || continue
-    if command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available; then
-      worker_wake_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-        fm_bounded_run "$WORKER_WAKE_TIMEOUT" "$SCRIPT_DIR/fm-worker-wake.sh" deliver 2>/dev/null || true)
-    else
-      worker_wake_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-        "$SCRIPT_DIR/fm-worker-wake.sh" deliver 2>/dev/null || true)
-    fi
-    [ -z "$worker_wake_out" ] || wake "$(printf '%s' "$worker_wake_out" | head -1)"
-    break
-  done
   if [ -n "$pending" ]; then
     files=""
     while IFS=$(printf '\t') read -r sf sig f; do
@@ -1503,6 +1466,9 @@ EOF
     # worker should not notify, and bin/fm-fleet-pause.sh's resume is what ends
     # it. Skipped before the capture, so a paused pane costs nothing per poll.
     fm_captain_paused "$STATE" "$task" && continue
+    # A captain-driven worker is skipped the same way, before its pane is read:
+    # it is his, and its own run notifies it (the header).
+    fm_captain_driven "$STATE" "$task" && continue
     last=$(last_status_line "$STATE/$task.status")
     if ! status_is_paused_or_captain_held "$last" && [ -e "$STATE/.paused-$key" ]; then
       clear_pause_tracking "$w"
@@ -1558,28 +1524,9 @@ EOF
             wake "stale: $w"
           fi
         elif fm_supervision_suspended "$STATE" "$task"; then
-          # The captain has taken this task himself, which is a standing
-          # statement that its quiet pane is not firstmate's to chase. Surfacing
-          # it every cycle spends a wake on a task nobody is going to act on,
-          # which is what being his already said. Absorbed on the SAME bounded
-          # cadence a declared pause uses, so a task he has forgotten still
-          # re-surfaces once a window rather than rotting invisibly.
-          #
-          # BOTH routes to that verdict arrive here, on identical terms
-          # (captain's ruling): his signed record, and a tmux client of his
-          # sitting in the window. The verifier is the owner's; an unsigned or
-          # hand-written record is not a record and never reaches here.
-          #
-          # Deliberately BELOW the usage-limit dialog check above, which is
-          # untouched: a harness frozen at a provider prompt is not quiet
-          # because the captain is driving it.
-          # The wake's own wording is PR 115's, unchanged, and both routes share
-          # it: the captain ruled that nothing of PR 115 is removed, and the
-          # parenthetical is what tells the two apart - his signed reason, or
-          # the window he is sitting in.
-          #
-          # A VERIFIED UPSTREAM WAIT arrives here too, and its re-surface does
-          # one thing more: it re-runs the gate that granted it. That is the
+          # Only a VERIFIED UPSTREAM WAIT reaches here: a captain pause and a
+          # captain-driven task were both skipped before the capture above.
+          # Its re-surface re-runs the gate that granted it. That is the
           # captain's "We keep hourly polling of these agents as we would for a
           # captain controlled agent" - the polling has something to check,
           # because a wait is a claim about GitHub and a worktree rather than
@@ -1587,16 +1534,10 @@ EOF
           # changes. bin/fm-upstream-wait.sh drops a record whose gate no longer
           # passes, and with the record gone this same branch stops absorbing
           # the pane on the very next poll.
-          if [ "$FM_SUSPENDED_SOURCE" = upstream-wait ]; then
-            recheck_upstream_wait "$task"
-            handle_paused_stale "$w" "$task" "$h" \
-              "waiting on action from upstream ($FM_SUSPENDED_REASON) - rechecked on a long cadence, and the check re-runs with it" \
-              upstream-wait
-          else
-            handle_paused_stale "$w" "$task" "$h" \
-              "captain-exempt from monitoring ($FM_CAPTAIN_DRIVEN_REASON) - rechecked on a long cadence; confirm the exemption still holds" \
-              captain-exempt
-          fi
+          recheck_upstream_wait "$task"
+          handle_paused_stale "$w" "$task" "$h" \
+            "waiting on action from upstream ($FM_SUSPENDED_REASON) - rechecked on a long cadence, and the check re-runs with it" \
+            upstream-wait
         elif stale_is_terminal "$w" "$STATE"; then
           # The log's last line is captain-relevant - but that alone is not
           # proof the crew is actually done: a crew's own status log gets no

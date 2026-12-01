@@ -56,6 +56,7 @@ mkdir -p "$SHIM"
 # Enter, for the unconfirmed-submit case. Everything else is the real server.
 cat > "$SHIM/tmux" <<SH
 #!/usr/bin/env bash
+[ -z "\${FM_TEST_WATCHER_LOG:-}" ] || printf 'tmux %s\n' "\$*" >> "\$FM_TEST_WATCHER_LOG"
 if [ "\${1:-}" = list-clients ] && [ -n "\${FM_TEST_CLIENTS:-}" ]; then
   cat "\$FM_TEST_CLIENTS" 2>/dev/null
   exit 0
@@ -66,6 +67,17 @@ fi
 exec "$REAL_TMUX" -L "$SOCKET" "\$@"
 SH
 chmod +x "$SHIM/tmux"
+# The same instrument on the database: a watcher that polls a run's review reads
+# it through sqlite3, so every query it makes is logged too.
+if command -v sqlite3 >/dev/null 2>&1; then
+  REAL_SQLITE=$(command -v sqlite3)
+  cat > "$SHIM/sqlite3" <<SH
+#!/usr/bin/env bash
+[ -z "\${FM_TEST_WATCHER_LOG:-}" ] || printf 'sqlite3 %s\n' "\$*" >> "\$FM_TEST_WATCHER_LOG"
+exec "$REAL_SQLITE" "\$@"
+SH
+  chmod +x "$SHIM/sqlite3"
+fi
 PATH="$SHIM:$PATH"
 export PATH
 
@@ -213,7 +225,8 @@ grant() {
 # which may hold runs on this task's branch: WW_DB names a fixture, and the
 # default names none, so the replaced-run check stays out of the way.
 ww() {  # <args...>
-  FM_WORKER_WAKE_DB="${WW_DB:-$C/no-such.sqlite}" \
+  FM_WORKER_WAKE_DB="${WW_DB:-$C/no-such.sqlite}" FM_NM_QUESTIONS_DB="${WW_DB:-$C/no-such.sqlite}" \
+  FM_NM_QUESTIONS_EVIDENCE_ROOT="$C/evidence" \
   FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_QUIET_SECS=0 \
     FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" "$@"
 }
@@ -264,11 +277,13 @@ real_hold() {
   cat > "$C/bin/no-mistakes" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then cat "$FIXTURES/axi-status-parked.toon"; exit 0; fi
+if [ "\${1:-}" = axi ] && [ "\${2:-}" = run ]; then sleep "${RH_RUN_SLEEP:-0}"; fi
 exit 0
 EOF
   chmod +x "$C/bin/no-mistakes"
   ( cd "$C/repo" && PATH="$C/bin:$PATH" FM_HOME="$H" FM_TASK_TMP_OVERRIDE="$C/tmp" \
-      FM_WORKER_WAKE_DB="$C/no-such.sqlite" "$ATTACH" "$TASK" ) \
+      FM_WORKER_WAKE_DB="${RH_DB:-$C/no-such.sqlite}" FM_NM_QUESTIONS_DB="${RH_DB:-$C/no-such.sqlite}" \
+      FM_NM_QUESTIONS_EVIDENCE_ROOT="$C/evidence" FM_WORKER_WAKE_RETRY_SECS=1 "$ATTACH" "$TASK" ) \
     > "$C/attach.out" 2>&1 || fail "the attach owner refused the hold: $(cat "$C/attach.out")"
   wait_file_has "$ST/$TASK.status" 'parked at review' || fail "the hold never recorded its return"
 }
@@ -279,7 +294,8 @@ start_watch() {
     FM_POLL=0.5 FM_SIGNAL_GRACE=0.5 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_NM_QUESTIONS_DB="$C/no-such.sqlite" FM_NM_QUESTIONS_EVIDENCE_ROOT="$C/evidence" \
     FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
-    FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_SLEEP=0.4 "$WATCH" > "$C/watch.out" 2>"$C/watch.err" &
+    FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_SLEEP=0.4 FM_TEST_WATCHER_LOG="${WATCH_LOG:-}" \
+    "$WATCH" > "$C/watch.out" 2>"$C/watch.err" &
   WATCH_PID=$!
   WATCH_PIDS+=("$WATCH_PID")
 }
@@ -360,7 +376,7 @@ test_a_busy_claude_worker_receives_the_update_mid_turn() {
   sleep 0.5
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "a busy claude worker was not typed into mid-turn: $(cat "$ST/$TASK.worker-wake")"
   assert_grep $'\tdelivered\t' "$ST/$TASK.worker-wake" "the mid-turn delivery was not confirmed"
   [ ! -s "$C/finished.log" ] || fail "the mid-turn line interrupted or ended the captain's turn: $(cat "$C/finished.log")"
@@ -383,11 +399,11 @@ test_a_busy_claude_worker_with_a_draft_is_deferred() {
   sleep 0.3
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed over a draft in a busy claude window"
   [ "$(cat "$C/buffer")" = 'half a thought' ] || fail "the captain's draft was changed: $(cat "$C/buffer")"
   assert_contains "$(deferred_why)" 'input box holds text' "the deferral reason was not recorded"
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   [ "$(grep -c $'\tdeferred\t' "$ST/$TASK.worker-wake")" = 1 ] || fail "an unchanged deferral reason was recorded again"
   rm -f "$C/busy"
   end_case
@@ -404,13 +420,13 @@ test_a_busy_worker_receives_the_update_when_its_turn_ends() {
   sleep 0.5
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a non-claude worker that was mid-turn"
   assert_contains "$(ww list "$TASK")" 'queued' "the deferred wake was not kept pending"
   assert_contains "$(deferred_why)" 'mid-turn' "the mid-turn deferral reason was not recorded"
   rm -f "$C/busy"
   sleep 1
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the update never reached the worker after its turn ended: $(deferred_why)"
   [ "$(grep -c . "$C/submitted.log")" = 2 ] || fail "the captain's line and the wake did not arrive as two separate submissions"
   end_case
@@ -433,8 +449,8 @@ test_the_hold_wakes_the_worker_within_seconds_of_the_park() {
   pass "a captain-driven worker's hold types the update into its window within seconds, with no watcher"
 }
 
-# Only the watcher's output wakes firstmate, so the hold's own pass never hands
-# anything back: what it cannot type stays pending for the watcher.
+# The hold's own pass never hands anything to firstmate while the captain
+# drives: what it cannot type stays pending for its own retry.
 test_the_holds_own_pass_leaves_what_it_cannot_type_to_the_watcher() {
   new_case promptdraft
   grant
@@ -449,7 +465,7 @@ test_the_holds_own_pass_leaves_what_it_cannot_type_to_the_watcher() {
   [ ! -s "$ST/.wake-queue" ] || fail "the hold's own pass handed the update to firstmate"
   assert_not_contains "$(cat "$ST/$TASK.worker-wake")" 'rerouted' "the hold's own pass rerouted the update"
   end_case
-  pass "the hold's own pass defers behind a draft and leaves the update pending for the watcher"
+  pass "the hold's own pass defers behind a draft and keeps the update pending for its own retry"
 }
 
 test_a_captain_draft_is_never_merged_or_submitted() {
@@ -459,13 +475,13 @@ test_a_captain_draft_is_never_merged_or_submitted() {
   sleep 0.3
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
+  ww deliver "$TASK" >/dev/null
   [ ! -s "$C/submitted.log" ] || fail "the captain's draft was submitted or merged: $(cat "$C/submitted.log")"
   [ "$(cursor_row)" = "❯ half a thought" ] || fail "the captain's draft was changed: $(cursor_row)"
   tmux send-keys -t "$TGT" Enter
   sleep 1
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the update never arrived after the captain sent his draft"
   [ "$(head -1 "$C/submitted.log")" = 'half a thought' ] || fail "the captain's own message was altered"
   end_case
@@ -479,19 +495,19 @@ test_a_recent_keystroke_or_copy_mode_defers_the_update() {
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
-    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver "$TASK" >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed while the captain was pressing keys in the window"
   assert_contains "$(deferred_why)" 'pressed a key' "the keystroke deferral reason was not recorded"
   tmux copy-mode -t "$TGT"
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
-    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver "$TASK" >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a window scrolled back in copy mode"
   assert_contains "$(deferred_why)" 'copy mode' "the copy-mode deferral reason was not recorded"
   [ "$(tmux display-message -p -t "$TGT" '#{pane_in_mode}')" = 1 ] || fail "the delivery disturbed copy mode"
   tmux send-keys -t "$TGT" -X cancel
   printf '%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 60 ))" "$TGT" 'keys:0' '@1' > "$C/clients"
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
-    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" deliver >/dev/null
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the update never arrived once the window was quiet and out of copy mode: $(deferred_why)"
   end_case
   pass "a keystroke inside the quiet window or copy mode defers the update, and it arrives once both clear"
@@ -509,7 +525,7 @@ test_delivery_never_moves_the_captains_view() {
   [ "$(tmux list-clients -F '#{window_name}')" = elsewhere ] || fail "could not attach a client to the other window"
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the update was not delivered while the captain looked at another window"
   [ "$(tmux list-clients -F '#{window_name}')" = elsewhere ] || fail "the delivery switched the captain's client to the worker's window"
   tmux detach-client -a >/dev/null 2>&1 || true
@@ -527,17 +543,17 @@ test_ending_captain_control_hands_the_update_to_firstmate() {
   tmux send-keys -t "$TGT" Enter
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   FM_HOME="$H" "$ROOT/bin/fm-monitor.sh" --unexempt "$TASK" >/dev/null 2>&1 || fail "could not lift the exemption"
   rm -f "$C/busy"
   sleep 1
   local out
-  out=$(ww deliver)
+  out=$(ww deliver "$TASK")
   assert_contains "$out" "signal: $TASK | $HOLD_LINE" "the rerouted wake is not the status line firstmate would have had"
   assert_contains "$out" 'the captain is no longer driving this worker' "the reroute did not say why"
   assert_grep "$HOLD_LINE" "$ST/.wake-queue" "the rerouted wake is not in firstmate's durable queue"
   [ "$(wake_lines)" = 0 ] || fail "the worker was woken after the captain stopped driving it"
-  [ -z "$(ww deliver)" ] || fail "the rerouted wake was handed over twice"
+  [ -z "$(ww deliver "$TASK")" ] || fail "the rerouted wake was handed over twice"
   end_case
   pass "a pending update goes to firstmate when the captain stops driving before it is delivered"
 }
@@ -548,26 +564,29 @@ test_a_paused_worker_holds_the_update() {
   printf '%s\tworking\n' "$(date +%s)" > "$ST/$TASK.captain-pause"
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  [ -z "$(ww deliver)" ] || fail "a paused worker's update was rerouted"
+  [ -z "$(ww deliver "$TASK")" ] || fail "a paused worker's update was rerouted"
   [ "$(wake_lines)" = 0 ] || fail "a worker paused on the captain's order was woken"
   rm -f "$ST/$TASK.captain-pause"
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the held update was not delivered after the pause was lifted"
   end_case
   pass "a captain pause holds the update without losing it, and it arrives on resume"
 }
 
-test_a_window_with_no_agent_hands_the_update_to_firstmate() {
+# Nothing is handed to firstmate while the captain drives: what cannot be typed
+# is dropped with its reason, and only his control ending hands anything back.
+test_a_window_with_no_agent_drops_the_update_without_a_fallback() {
   new_case dead shell
   grant
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
   local out
-  out=$(ww deliver)
-  assert_contains "$out" 'no agent is running in its window' "a window with no agent was not handed back to firstmate"
-  assert_grep "$HOLD_LINE" "$ST/.wake-queue" "the undeliverable update is not in firstmate's queue"
+  out=$(ww deliver "$TASK")
+  [ -z "$out" ] || fail "a window with no agent was handed to firstmate: $out"
+  assert_grep 'no agent is running in its window' "$ST/$TASK.worker-wake" "the drop did not say why"
+  [ ! -s "$ST/.wake-queue" ] || fail "a captain-driven worker's update reached firstmate's queue"
   end_case
-  pass "a window whose agent has exited hands the update to firstmate at once"
+  pass "a window whose agent has exited drops the update with its reason, and firstmate is not told"
 }
 
 test_an_interrupted_delivery_is_never_typed_twice() {
@@ -578,11 +597,12 @@ test_an_interrupted_delivery_is_never_typed_twice() {
   local key out
   key=$(ww list "$TASK" | cut -f1)
   printf '%s\tsending\t%s\t\n' "$(date +%s)" "$key" >> "$ST/$TASK.worker-wake"
-  out=$(ww deliver)
-  assert_contains "$out" 'may or may not be on screen' "an interrupted delivery was not handed to firstmate as in doubt"
+  out=$(ww deliver "$TASK")
+  [ -z "$out" ] || fail "an interrupted delivery was handed to firstmate: $out"
+  assert_grep 'may already be on screen' "$ST/$TASK.worker-wake" "an interrupted delivery was not recorded as in doubt"
   [ "$(wake_lines)" = 0 ] || fail "an interrupted delivery was typed again"
   end_case
-  pass "a delivery interrupted mid-send is handed to firstmate as in doubt and never retyped"
+  pass "a delivery interrupted mid-send is recorded as in doubt and never retyped"
 }
 
 test_an_unconfirmed_submit_is_not_retyped() {
@@ -592,27 +612,123 @@ test_an_unconfirmed_submit_is_not_retyped() {
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
   local out
-  out=$(FM_TEST_SWALLOW="$C/swallow" ww deliver)
-  assert_contains "$out" 'submit was not confirmed' "a swallowed submit was not handed to firstmate"
-  FM_TEST_SWALLOW="$C/swallow" ww deliver >/dev/null
+  out=$(FM_TEST_SWALLOW="$C/swallow" ww deliver "$TASK")
+  [ -z "$out" ] || fail "a swallowed submit was handed to firstmate: $out"
+  assert_grep 'submit was not confirmed' "$ST/$TASK.worker-wake" "a swallowed submit was not recorded"
+  FM_TEST_SWALLOW="$C/swallow" ww deliver "$TASK" >/dev/null
   [ "$(grep -o 'firstmate worker-wake' "$C/buffer" | wc -l | tr -d ' ')" = 1 ] \
     || fail "the unconfirmed text was typed into the composer again"
   end_case
-  pass "an unconfirmed submit is handed to firstmate and the text is never typed a second time"
+  pass "an unconfirmed submit is recorded and the text is never typed a second time"
 }
 
-test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate() {
+# The worker's own loop keeps trying behind a draft and gives up only at its
+# bound, recording that, never handing the update to firstmate.
+test_the_own_loop_retries_behind_a_draft_and_expires_without_a_fallback() {
   new_case late
   grant
   tmux send-keys -t "$TGT" -l 'a draft left behind'
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
-  ww hold "$TASK" "$HOLD_LINE" >/dev/null
   local out
-  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
-  assert_contains "$out" 'its input box holds text nobody has sent' "the late reroute did not say what blocked delivery"
-  [ "$(cursor_row)" = "❯ a draft left behind" ] || fail "the late reroute touched the captain's draft"
+  out=$(FM_WORKER_WAKE_RETRY_SECS=1 FM_WORKER_WAKE_OWN_MAX=2 ww own "$TASK" --line "$HOLD_LINE")
+  [ -z "$out" ] || fail "the own loop printed a hand-back: $out"
+  assert_grep $'\texpired\t' "$ST/$TASK.worker-wake" "the own loop did not record that its bound ran out"
+  [ "$(grep -c $'\tdeferred\t' "$ST/$TASK.worker-wake")" = 1 ] || fail "the unchanged deferral reason was recorded more than once"
+  [ "$(cursor_row)" = "❯ a draft left behind" ] || fail "the own loop touched the captain's draft"
+  [ ! -s "$ST/.wake-queue" ] || fail "an update the window could not take reached firstmate"
   end_case
-  pass "an update the window cannot take within the bound reaches firstmate with the reason, draft untouched"
+  pass "the worker's own loop retries behind a draft, expires at its bound, and never hands the update to firstmate"
+}
+
+# --- the worker's own run is the only sender ----------------------------------
+#
+# The captain's ruling, 2026-12-01: "Captain-driven agents notify themselves ...
+# Watcher doesn't do it. You don't do it because they're captain-driven." These
+# drive the REAL attach owner with the watcher stopped, then running under an
+# instrument that logs every tmux and sqlite3 call it makes, and fail on any
+# read of or send to the captain-driven window or its run's review.
+
+# One open reviewer question in the run's conversation, in the reviewer's format.
+ask_question() {  # <run> <qid>
+  mkdir -p "$C/evidence/$1/review"
+  printf '{"id":"%s","kind":"question","question":"Keep the legacy route?","options":["Keep","Remove"],"weight":"major"}\n' \
+    "$2" >> "$C/evidence/$1/review/questions.ndjson"
+}
+
+question_lines() { grep -c 'asked question' "$C/submitted.log" 2>/dev/null || true; }
+gate_lines() { grep -c 'is parked at review' "$C/submitted.log" 2>/dev/null || true; }
+
+# Every watcher call that touched the case's own window or its task's branch.
+watcher_touches() {  # <log>
+  grep -E "(capture-pane|send-keys|display-message|copy-mode).*${TGT%%:*}:|fm/$TASK" "$1" 2>/dev/null || true
+}
+
+own_run_case() {  # <slug> <with-watcher:0|1>
+  command -v sqlite3 >/dev/null 2>&1 || { echo "skip: sqlite3 not found"; return 0; }
+  new_case "$1"
+  grant
+  WW_DB="$C/state.sqlite"
+  make_runs_db "$WW_DB" "R0OLD0000000000000000000000:cancelled:900" "$RUN:running:1000"
+  # An event the old watcher-driven design left pending for this window, for a
+  # gate the run has since moved past.
+  fake_hold "$FIXTURES/axi-status-parked.toon" "needs-decision [key=nm-run]: run R0OLD0000000000000000000000 parked at review (awaiting_approval) - respond through $ATTACH $TASK --respond"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ask_question "$RUN" q1
+  if [ "$2" = 1 ]; then
+    WATCH_LOG="$C/watcher-calls.log"
+    : > "$WATCH_LOG"
+    start_watch
+    sleep 3
+    [ "$(wake_lines)" = 0 ] || { stop_watch; fail "the watcher typed the pending wake into the captain-driven window"; }
+  fi
+  RH_DB="$WW_DB" RH_RUN_SLEEP=5 real_hold
+  local i=0
+  while { [ "$(question_lines)" -lt 1 ] || [ "$(gate_lines)" -lt 1 ]; } && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  sleep 4
+  [ "$2" = 0 ] || stop_watch
+  [ "$(question_lines)" = 1 ] || fail "the live question did not reach the window exactly once: $(cat "$ST/$TASK.worker-wake")"
+  [ "$(gate_lines)" = 1 ] || fail "the new gate did not reach the window exactly once: $(cat "$ST/$TASK.worker-wake")"
+  [ "$(head -1 "$C/submitted.log" | grep -c 'asked question')" = 1 ] || fail "the question was not typed while the hold was still attached"
+  assert_not_contains "$(cat "$C/submitted.log")" R0OLD "the pending wake for a gate the run moved past was typed"
+  assert_grep $'\tdropped\tgate:R0OLD' "$ST/$TASK.worker-wake" "the pending wake was not dropped as moot"
+  [ ! -s "$ST/.wake-queue" ] || fail "firstmate's queue holds a captain-driven worker's event: $(cat "$ST/.wake-queue")"
+  if [ "$2" = 1 ]; then
+    kill -0 "$WATCH_PID" 2>/dev/null && fail "the watcher could not be stopped"
+    [ -z "$(watcher_touches "$WATCH_LOG")" ] || fail "the watcher read or typed into the captain-driven worker: $(watcher_touches "$WATCH_LOG")"
+    [ -f "$ST/.last-watcher-beat" ] || fail "the watcher never ran a cycle, so its clean record proves nothing"
+    assert_not_contains "$(cat "$C/watch.out")" 'parked at review' "the watcher woke firstmate for the captain-driven gate"
+  fi
+  unset WW_DB WATCH_LOG
+  end_case
+}
+
+test_the_workers_own_run_delivers_with_the_watcher_stopped() {
+  own_run_case ownoff 0
+  pass "with no watcher running, the worker's own run types its live question and its new gate into its window once each"
+}
+
+test_the_workers_own_run_delivers_and_the_watcher_stays_out() {
+  own_run_case ownon 1
+  pass "with the watcher running, the worker's own run delivers both and the watcher never reads, polls or types into that worker"
+}
+
+# The control: the same instrument sees the watcher read a firstmate-managed
+# worker's pane and wake firstmate about it, so a clean log above is real.
+# (test_an_ordinary_worker_still_wakes_firstmate covers its gate.)
+test_the_instrumented_watcher_still_supervises_a_firstmate_managed_worker() {
+  new_case ctl
+  WATCH_LOG="$C/watcher-calls.log"
+  : > "$WATCH_LOG"
+  start_watch
+  local i=0
+  while kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  stop_watch
+  assert_contains "$(cat "$C/watch.out")" "stale: $TGT" "the watcher did not surface a firstmate-managed worker's quiet pane"
+  [ -n "$(watcher_touches "$WATCH_LOG")" ] || fail "the instrument did not see the watcher read a firstmate-managed worker's pane"
+  [ "$(wake_lines)" = 0 ] || fail "a firstmate-managed worker's window was typed into"
+  unset WATCH_LOG
+  end_case
+  pass "the instrumented watcher still reads a firstmate-managed worker's pane and wakes firstmate about it"
 }
 
 # --- the Attachments incident (2026-12-01) -----------------------------------
@@ -642,7 +758,7 @@ test_a_review_the_worker_already_put_to_the_captain_is_dropped() {
   printf '[t=%s] needs-decision [key=review4]: asked the captain in this window - f1 list inline-image holders\n' "$(date +%s)" >> "$ST/$TASK.status"
   printf '[t=%s] resolved [key=review4]: captain chose f1 list inline holders\n' "$(date +%s)" >> "$ST/$TASK.status"
   local out
-  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
+  out=$(ww deliver "$TASK")
   [ -z "$out" ] || fail "a review already put to the captain was handed to firstmate: $out"
   [ "$(wake_lines)" = 0 ] || fail "a review already put to the captain was typed again"
   assert_grep 'already put this review to the captain' "$ST/$TASK.worker-wake" "the drop did not say why"
@@ -662,7 +778,7 @@ test_a_replaced_run_is_dropped_and_its_replacement_still_wakes() {
   sleep 0.3
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
+  out=$(ww deliver "$TASK")
   [ -z "$out" ] || fail "a replaced run's wake was escalated to firstmate: $out"
   assert_grep "replaced run $RUN with run $next" "$ST/$TASK.worker-wake" "the replaced run's wake was not dropped with its reason"
   tmux send-keys -t "$TGT" Enter
@@ -670,7 +786,7 @@ test_a_replaced_run_is_dropped_and_its_replacement_still_wakes() {
   sleep 1
   fake_hold "$FIXTURES/axi-status-parked.toon" "needs-decision [key=nm-run]: run $next parked at review (awaiting_approval) - respond through $ATTACH $TASK --respond"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the replacement run's new review never reached the window: $(cat "$ST/$TASK.worker-wake")"
   assert_contains "$(cat "$C/submitted.log")" "run $next is parked at review" "the window was woken for the wrong run"
   [ "$(wake_lines)" = 1 ] || fail "the window was woken other than once"
@@ -688,13 +804,13 @@ test_an_ended_run_gate_is_dropped_but_its_outcome_is_not() {
   make_runs_db "$WW_DB" "$RUN:cancelled:1000"
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   assert_grep "records run $RUN as cancelled" "$ST/$TASK.worker-wake" "a gate on an ended run was not dropped"
   sqlite3 "$WW_DB" "UPDATE runs SET status = 'completed';"
   sleep 1
   fake_hold "$FIXTURES/axi-status-parked.toon" "resolved [key=nm-run]: run $RUN passed"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "a completed run's outcome was dropped instead of delivered"
   unset WW_DB
   end_case
@@ -745,10 +861,10 @@ test_a_superseded_update_is_dropped_not_typed() {
   sleep 1
   fake_hold "$alt" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the newest parked gate was not delivered"
   sleep 2
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   [ "$(wake_lines)" = 1 ] || fail "a gate the run had already moved past was put to the worker"
   assert_grep $'\tdropped\t' "$ST/$TASK.worker-wake" "the superseded gate was not recorded as dropped"
   printf '[t=%s] resolved [key=nm-run]: responded to the gate for %s; attaching again\n' "$(date +%s)" "$TASK" >> "$ST/$TASK.status"
@@ -756,7 +872,7 @@ test_a_superseded_update_is_dropped_not_typed() {
   fake_hold "$alt" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
   printf '[t=%s] resolved [key=nm-run]: responded to the gate for %s; attaching again\n' "$(date +%s)" "$TASK" >> "$ST/$TASK.status"
-  [ -z "$(ww deliver)" ] || fail "a gate the worker had already answered was handed to firstmate"
+  [ -z "$(ww deliver "$TASK")" ] || fail "a gate the worker had already answered was handed to firstmate"
   [ "$(wake_lines)" = 1 ] || fail "a gate the worker had already answered was typed"
   end_case
   pass "an update the run has moved past, or the worker already answered, is dropped rather than asked again"
@@ -769,7 +885,7 @@ test_a_reviewer_question_reaches_the_captain_driven_window() {
   out=$(ww question "$TASK" "$RUN" q1 "check: NM QUESTION: $TASK is waiting on an answer to review question q1: keep it?")
   assert_contains "$out" 'queued' "the reviewer's question was not queued"
   assert_contains "$(ww question "$TASK" "$RUN" q1 x)" 'already' "the same question was queued twice"
-  ww deliver >/dev/null
+  ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "the reviewer's question never reached the worker"
   assert_contains "$(cat "$C/submitted.log")" "fm-nm-questions.sh' answer $TASK --question q1" \
     "the question wake did not name the answer owner"
@@ -790,10 +906,13 @@ test_a_recent_keystroke_or_copy_mode_defers_the_update
 test_delivery_never_moves_the_captains_view
 test_ending_captain_control_hands_the_update_to_firstmate
 test_a_paused_worker_holds_the_update
-test_a_window_with_no_agent_hands_the_update_to_firstmate
+test_a_window_with_no_agent_drops_the_update_without_a_fallback
+test_the_workers_own_run_delivers_with_the_watcher_stopped
+test_the_workers_own_run_delivers_and_the_watcher_stays_out
+test_the_instrumented_watcher_still_supervises_a_firstmate_managed_worker
 test_an_interrupted_delivery_is_never_typed_twice
 test_an_unconfirmed_submit_is_not_retyped
-test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate
+test_the_own_loop_retries_behind_a_draft_and_expires_without_a_fallback
 test_a_review_the_worker_already_put_to_the_captain_is_dropped
 test_a_replaced_run_is_dropped_and_its_replacement_still_wakes
 test_an_ended_run_gate_is_dropped_but_its_outcome_is_not
