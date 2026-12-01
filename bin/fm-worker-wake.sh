@@ -14,11 +14,14 @@
 # the opposite fault: bin/fm-nm-questions.sh woke FIRSTMATE for it, away from
 # the window the captain was actually sitting in.
 #
-# WHAT IT DOES. The watcher's captain-driven partition, the same place that
-# suppresses firstmate's wake for the event, hands each pipeline event here
-# instead (`hold` for a hold's return, `question` for a reviewer question). Each
-# becomes one durable entry in state/<id>.worker-wake, and `deliver`, run by the
-# watcher every cycle, types ONE line into the worker's own recorded window and
+# WHAT IT DOES. The hold itself calls `now` the moment it appends its line
+# (bin/fm-nm-attach.sh), so a parked gate is queued and, when the window can take
+# it, typed within seconds rather than on the watcher's next scan. The watcher's
+# captain-driven partition, the same place that suppresses firstmate's wake for
+# the event, is the backstop and hands each pipeline event here too (`hold` for a
+# hold's return, `question` for a reviewer question); the key makes the second
+# observation a no-op. Each event becomes one durable entry in
+# state/<id>.worker-wake, and `deliver`, run by the watcher every cycle, types ONE line into the worker's own recorded window and
 # presses Enter, so an idle worker starts a turn, surfaces the update to the
 # captain there, and waits for him. Firstmate is not woken for a delivered
 # event. Nothing here decides anything about the run: the line only tells the
@@ -68,9 +71,15 @@
 #     findings), where typed text would run copy-mode commands;
 #   - no attached client viewing that window pressed a key in the last
 #     FM_WORKER_WAKE_QUIET_SECS (a person about to type);
-#   - the worker is not mid-turn (busy footer), and its input row reads empty
-#     through the shared composer classifier (bin/fm-composer-lib.sh), so a
-#     half-typed message of the captain's is never merged or submitted;
+#   - its input row reads empty through the shared composer classifier
+#     (bin/fm-composer-lib.sh), so a half-typed message of the captain's is never
+#     merged or submitted;
+#   - the worker is not mid-turn (busy footer), UNLESS its recorded harness is
+#     one whose composer queues a message submitted mid-turn and hands it to the
+#     model at its next break without interrupting the turn. Only `claude` is,
+#     verified live on Claude Code 2.1.333 (docs/captain-driven.md): the line is
+#     accepted at once as `Queued`, and read between the turn's tool calls. Every
+#     other harness keeps the mid-turn deferral until the same is proven for it;
 #   - text is typed ONCE and only Enter is retried, through the same submit
 #     primitive the away-mode injector uses (bin/fm-backend.sh).
 # It never selects a window, switches a client, or touches a clipboard:
@@ -92,17 +101,23 @@
 # Usage:
 #   fm-worker-wake.sh hold <task-id> <status-line>
 #   fm-worker-wake.sh question <task-id> <run-id> <question-id> <firstmate-wake-payload>
+#   fm-worker-wake.sh now <task-id> <status-line>
 #   fm-worker-wake.sh deliver
 #   fm-worker-wake.sh list <task-id>
 #   fm-worker-wake.sh --help
 # `hold` and `question` print `queued <key>`, `already <key>`, or nothing when
 # the line is not a hold event. `deliver` prints one line per rerouted event,
 # each already appended to the wake queue, and nothing otherwise. `list` prints
-# the pending entries.
+# the pending entries. `now` is the hold's own call: for a captain-driven task it
+# queues the line as `hold` does and then tries to type that task's oldest
+# pending entry once; anything it cannot type, including an event that would be
+# handed to firstmate, is left pending for the watcher's `deliver`, because only
+# the watcher's output wakes firstmate. It does nothing for any other task.
 #
 # Ledger: state/<id>.worker-wake, append-only, TAB separated, removed by
 # teardown:
 #   <epoch> queued <key> <wake-kind> <wake-key> <wake-payload> <capture|-> <line>
+#   <epoch> deferred <key> <why>         not typed this pass, and why; written when the why changes
 #   <epoch> sending <key>
 #   <epoch> unsent <key> <why>          the send itself failed; nothing was typed
 #   <epoch> delivered <key> <how>
@@ -343,7 +358,7 @@ route_now() {  # <id>
 # EP_LABEL name the endpoint.
 EP_WHY=; EP_BACKEND=; EP_TARGET=; EP_LABEL=
 endpoint_ready() {  # <id>
-  local meta="$STATE/$1.meta" alive mode tail
+  local meta="$STATE/$1.meta" alive mode tail harness
   EP_WHY=; EP_BACKEND=; EP_TARGET=; EP_LABEL=
   [ -f "$meta" ] || { EP_WHY="the task has no record"; return 2; }
   EP_BACKEND=$(fm_backend_of_meta "$meta")
@@ -370,22 +385,47 @@ endpoint_ready() {  # <id>
     EP_WHY="the captain pressed a key in its window ${FM_CAPTAIN_WINDOW_IDLE}s ago"
     return 1
   fi
-  if [ "$(fm_backend_busy_state "$EP_BACKEND" "$EP_TARGET" 2>/dev/null)" = busy ]; then
-    EP_WHY="the worker is mid-turn"
-    return 1
-  fi
-  tail=$(fm_backend_capture "$EP_BACKEND" "$EP_TARGET" 40 "$EP_LABEL" 2>/dev/null) \
-    || { EP_WHY="its window could not be read"; return 1; }
-  if printf '%s' "$tail" | grep -v '^[[:space:]]*$' | tail -6 \
-      | grep -qiE "${FM_BUSY_REGEX:-$FM_TMUX_BUSY_REGEX_DEFAULT}"; then
-    EP_WHY="the worker is mid-turn"
-    return 1
+  # A claude composer queues a mid-turn message for the model's next break (the
+  # header), so being mid-turn is no reason to wait there; the empty-composer
+  # check below still guards the captain's draft. Every other harness waits.
+  harness=$(fm_meta_get "$meta" harness)
+  if [ "$harness" != claude ]; then
+    if [ "$(fm_backend_busy_state "$EP_BACKEND" "$EP_TARGET" 2>/dev/null)" = busy ]; then
+      EP_WHY="the worker is mid-turn"
+      return 1
+    fi
+    tail=$(fm_backend_capture "$EP_BACKEND" "$EP_TARGET" 40 "$EP_LABEL" 2>/dev/null) \
+      || { EP_WHY="its window could not be read"; return 1; }
+    if printf '%s' "$tail" | grep -v '^[[:space:]]*$' | tail -6 \
+        | grep -qiE "${FM_BUSY_REGEX:-$FM_TMUX_BUSY_REGEX_DEFAULT}"; then
+      EP_WHY="the worker is mid-turn"
+      return 1
+    fi
   fi
   case "$(fm_backend_composer_state "$EP_BACKEND" "$EP_TARGET" 2>/dev/null)" in
     empty) return 0 ;;
     pending) EP_WHY="its input box holds text nobody has sent"; return 1 ;;
     *) EP_WHY="its input box could not be read as an empty agent prompt"; return 1 ;;
   esac
+}
+
+# Record why an entry was not typed this pass, once per distinct reason: a pass
+# runs every watcher cycle, so an unchanged reason is not repeated, and digits
+# are ignored so a keystroke age ticking up is the same reason.
+note_defer() {  # <id> <key> <why>
+  local f last
+  f=$(ledger "$1")
+  last=$(awk -F '\t' -v k="$2" '$2 == "deferred" && $3 == k { w = $4 } END { print w }' "$f" 2>/dev/null)
+  [ "$(printf '%s' "$last" | tr -d 0-9)" != "$(clean "$3" | tr -d 0-9)" ] || return 0
+  mark "$1" deferred "$2" "$3"
+}
+
+# Give an entry back to firstmate, unless this is the hold's own `now` pass,
+# which only types: it returns 10 there so the caller stops and leaves the entry
+# for the watcher, whose printed output is what wakes firstmate.
+handback() {  # <reroute args...>
+  [ "${ONLY_TYPE:-0}" != 1 ] || return 10
+  reroute "$@"
 }
 
 # Deliver, defer, hold or reroute this task's oldest pending entries. At most
@@ -400,7 +440,7 @@ deliver_task() {  # <id>
   while IFS=$TAB read -r key st at wk wkey wp cap text; do
     [ -n "$key" ] || continue
     if [ "$st" = sending ]; then
-      reroute "$id" "$key" "$wk" "$wkey" "$wp" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may or may not be on screen; it is not typed again" || rc=1
+      handback "$id" "$key" "$wk" "$wkey" "$wp" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may or may not be on screen; it is not typed again" || { [ $? = 10 ] && break; rc=1; }
       continue
     fi
     if stale_why=$(entry_stale "$id" "$key" "$wp"); then
@@ -410,7 +450,7 @@ deliver_task() {  # <id>
     route=$(route_now "$id")
     [ "$route" != hold ] || break
     if [ "$route" = reroute ]; then
-      reroute "$id" "$key" "$wk" "$wkey" "$wp" "the captain is no longer driving this worker" || rc=1
+      handback "$id" "$key" "$wk" "$wkey" "$wp" "the captain is no longer driving this worker" || { [ $? = 10 ] && break; rc=1; }
       continue
     fi
     if [ "$cap" != - ] && [ -f "$cap/received" ]; then
@@ -419,10 +459,11 @@ deliver_task() {  # <id>
     fi
     endpoint_ready "$id"
     case $? in
-      2) reroute "$id" "$key" "$wk" "$wkey" "$wp" "$EP_WHY; the captain is driving it, so tell him in chat" || rc=1
+      2) handback "$id" "$key" "$wk" "$wkey" "$wp" "$EP_WHY; the captain is driving it, so tell him in chat" || { [ $? = 10 ] && break; rc=1; }
          continue ;;
-      1) if [ $((now - at)) -ge "$DEFER_MAX" ]; then
-           reroute "$id" "$key" "$wk" "$wkey" "$wp" "it waited $(( (now - at) / 60 ))m because $EP_WHY; the captain is driving it, so tell him in chat" || rc=1
+      1) note_defer "$id" "$key" "$EP_WHY"
+         if [ $((now - at)) -ge "$DEFER_MAX" ]; then
+           handback "$id" "$key" "$wk" "$wkey" "$wp" "it waited $(( (now - at) / 60 ))m because $EP_WHY; the captain is driving it, so tell him in chat" || { [ $? = 10 ] && break; rc=1; }
            continue
          fi
          break ;;
@@ -433,7 +474,7 @@ deliver_task() {  # <id>
     case "$verdict" in
       empty) mark "$id" delivered "$key" "typed into $EP_TARGET" ;;
       send-failed) mark "$id" unsent "$key" "the window refused the text" ;;
-      *) reroute "$id" "$key" "$wk" "$wkey" "$wp" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" || rc=1 ;;
+      *) handback "$id" "$key" "$wk" "$wkey" "$wp" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" || { [ $? = 10 ] && break; rc=1; } ;;
     esac
     break
   done < <(pending_of "$f")
@@ -461,6 +502,11 @@ case "$ACTION" in
   question)
     if [ "$#" != 4 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh question <task-id> <run-id> <question-id> <payload>" >&2; exit 2; fi
     cmd_question "$@" ;;
+  now)
+    if [ "$#" != 2 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh now <task-id> <status-line>" >&2; exit 2; fi
+    fm_captain_driven "$STATE" "$1" || exit 0
+    cmd_hold "$1" "$2" || exit 1
+    [ ! -f "$(ledger "$1")" ] || ONLY_TYPE=1 deliver_task "$1" ;;
   deliver)
     [ "$#" = 0 ] || { echo "usage: fm-worker-wake.sh deliver" >&2; exit 2; }
     cmd_deliver ;;

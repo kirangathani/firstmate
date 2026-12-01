@@ -269,6 +269,18 @@ if [ "$1" = --follow-internal ]; then
       printf '%s\n' "$fallback" >> "$STATUS_FILE"
       printf '%s\n' "$fallback" > "$CAPTURE/result.line" 2>/dev/null || true
     fi
+    # A captain-driven worker gets its hold's return typed into its own window
+    # now, not on the watcher's next scan (bin/fm-worker-wake.sh `now`, which
+    # does nothing for any other task and leaves what it cannot type to the
+    # watcher). After the marker, so the woken worker's await finds no live hold.
+    # Bounded and best effort: the status line above is already the record.
+    if [ "$CLASSIFIED" = 1 ] && [ -f "$CAPTURE/result.line" ]; then
+      wake_now=("$SCRIPT_DIR/fm-worker-wake.sh" now "$ID" "$(cat "$CAPTURE/result.line")")
+      # shellcheck source=bin/fm-bounded-lib.sh disable=SC1091
+      . "$SCRIPT_DIR/fm-bounded-lib.sh"
+      fm_bounded_available && wake_now=(fm_bounded_run 30 "${wake_now[@]}")
+      FM_STATE_OVERRIDE="$STATE_DIR" "${wake_now[@]}" || true
+    fi
   }
   trap on_follower_exit EXIT
 

@@ -81,15 +81,19 @@ cat > "$LOOP" <<'LOOP'
 # again. Every submitted line is appended to $DIR/submitted.log, and the unsent
 # input is mirrored to $DIR/buffer, because a long line wraps and the pane rows
 # alone cannot show how many copies of it sit in the composer.
+# With $DIR/queues present it behaves as a real claude composer does mid-turn
+# (verified live on Claude Code 2.1.333, docs/captain-driven.md): the busy footer
+# sits on the row ABOVE an empty `❯ ` composer that keeps taking input, and a
+# line submitted mid-turn is accepted at once and worked on after the current
+# one. Without it, the footer takes the cursor row and input waits in the tty.
 DIR=$1
 stty -echo -icanon min 1 time 0 2>/dev/null
-buf=
+buf= working= ticks=0 queue=()
+QUEUES=0; [ -f "$DIR/queues" ] && QUEUES=1
+BUSY=$'\342\234\273 Working\342\200\246 (esc to interrupt)'
 draw() { printf '\r\033[K\342\235\257 %s' "$buf"; printf '%s' "$buf" > "$DIR/buffer"; }
-turn() {
+act() {
   local line=$1 cmd
-  printf '\r\033[K\342\234\273 Working\342\200\246 (esc to interrupt)'
-  sleep 0.3
-  while [ -f "$DIR/busy" ]; do sleep 0.1; done
   case "$line" in
     '[firstmate worker-wake]'*)
       cmd=$(printf '%s' "$line" | grep -o "FM_HOME='[^']*' '[^']*fm-nm-attach.sh' [A-Za-z0-9._-]* --await" | head -1)
@@ -99,18 +103,36 @@ turn() {
       fi
       ;;
   esac
-  printf '\r\033[K\342\227\217 turn done\n'
-  draw
+}
+start_turn() {
+  working=$1 ticks=0
+  if [ "$QUEUES" = 1 ]; then printf '\r\033[K%s\n' "$BUSY"; draw; else printf '\r\033[K%s' "$BUSY"; fi
+}
+end_turn() {
+  act "$working"
+  printf '%s\n' "$working" >> "$DIR/finished.log"
+  working=
+  if [ "$QUEUES" = 1 ]; then printf '\033[1A\r\033[K\342\227\217 turn done\n'; draw; else printf '\r\033[K\342\227\217 turn done\n'; draw; fi
+  if [ "${#queue[@]}" -gt 0 ]; then start_turn "${queue[0]}"; queue=("${queue[@]:1}"); fi
 }
 submit() {
   local line=$buf
   printf '%s\n' "$line" >> "$DIR/submitted.log"
   buf=
+  if [ -n "$working" ]; then queue+=("$line"); draw; return; fi
   printf '\r\033[K\n'
-  turn "$line"
+  start_turn "$line"
 }
 draw
-while IFS= read -r -n 1 ch; do
+while :; do
+  if [ -n "$working" ]; then
+    ticks=$((ticks + 1))
+    [ "$ticks" -ge 3 ] && [ ! -f "$DIR/busy" ] && { end_turn; continue; }
+    [ "$QUEUES" = 1 ] || { sleep 0.1; continue; }
+  fi
+  IFS= read -r -n 1 -t 0.1 ch; rc=$?
+  [ "$rc" -gt 128 ] && continue
+  [ "$rc" = 0 ] || [ -n "$ch" ] || break
   case "$ch" in
     ''|$'\r'|$'\n') submit ;;
     $'\177'|$'\b') buf=${buf%?}; draw ;;
@@ -128,11 +150,13 @@ chmod +x "$LOOP"
 # One firstmate home per case, with its task window in its own tmux session so
 # the cases cannot see each other's panes. Sets C (case dir), H (home), ST
 # (state), TGT (the recorded window target). <agent> is `agent` for the composer
-# loop or `shell` for a pane whose agent has exited to a plain shell.
-new_case() {  # <slug> [agent|shell]
-  local slug=$1 kind=${2:-agent}
+# loop or `shell` for a pane whose agent has exited to a plain shell. [harness]
+# is the recorded harness, default claude, whose fake composer queues mid-turn.
+new_case() {  # <slug> [agent|shell] [harness]
+  local slug=$1 kind=${2:-agent} harness=${3:-claude}
   C="$TMP_ROOT/$slug"; H="$C/home"; ST="$H/state"
   mkdir -p "$ST" "$H/data/$TASK" "$H/config" "$C/tmp" "$C/bin"
+  [ "$harness" != claude ] || touch "$C/queues"
   TGT="$slug:fm-$TASK"
   if [ "$kind" = agent ]; then
     "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$slug" -x 400 -y 50 -n "fm-$TASK" \
@@ -142,7 +166,7 @@ new_case() {  # <slug> [agent|shell]
   fi
   "$REAL_TMUX" -L "$SOCKET" set-option -w -t "$TGT" automatic-rename off >/dev/null
   "$REAL_TMUX" -L "$SOCKET" set-option -w -t "$TGT" allow-rename off >/dev/null
-  fm_write_meta "$ST/$TASK.meta" "window=$TGT" 'kind=ship' 'harness=claude' 'mode=no-mistakes' \
+  fm_write_meta "$ST/$TASK.meta" "window=$TGT" 'kind=ship' "harness=$harness" 'mode=no-mistakes' \
     'yolo=off' 'tmux_window_pinned=1' "tasktmp=$C/tmp"
   cat > "$H/data/$TASK/brief.md" <<'EOF'
 You are a crewmate.
@@ -316,7 +340,12 @@ test_an_ordinary_worker_still_wakes_firstmate() {
 
 # --- a busy worker, a draft, a keystroke, copy mode -----------------------------
 
-test_a_busy_worker_receives_the_update_when_its_turn_ends() {
+# The ledger's last deferral reason for the one pending entry.
+deferred_why() { awk -F '\t' '$2 == "deferred" { w = $4 } END { print w }' "$ST/$TASK.worker-wake" 2>/dev/null; }
+
+# claude queues a line submitted mid-turn and reads it at its next break, so a
+# busy claude worker is typed into at once and its turn runs on undisturbed.
+test_a_busy_claude_worker_receives_the_update_mid_turn() {
   new_case busy
   grant
   touch "$C/busy"
@@ -326,15 +355,95 @@ test_a_busy_worker_receives_the_update_when_its_turn_ends() {
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
   ww deliver >/dev/null
-  [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a worker that was mid-turn"
+  wait_wake_lines 1 || fail "a busy claude worker was not typed into mid-turn: $(cat "$ST/$TASK.worker-wake")"
+  assert_grep $'\tdelivered\t' "$ST/$TASK.worker-wake" "the mid-turn delivery was not confirmed"
+  [ ! -s "$C/finished.log" ] || fail "the mid-turn line interrupted or ended the captain's turn: $(cat "$C/finished.log")"
+  rm -f "$C/busy"
+  wait_file_has "$C/finished.log" '[firstmate worker-wake]' || fail "the queued update was never worked on"
+  [ "$(head -1 "$C/finished.log")" = 'captain asks something' ] || fail "the captain's turn did not finish first"
+  [ "$(wake_lines)" = 1 ] || fail "the update was typed other than once"
+  end_case
+  pass "a busy claude worker takes the update mid-turn, and the captain's turn finishes first and undisturbed"
+}
+
+test_a_busy_claude_worker_with_a_draft_is_deferred() {
+  new_case busydraft
+  grant
+  touch "$C/busy"
+  tmux send-keys -t "$TGT" -l 'x'
+  tmux send-keys -t "$TGT" Enter
+  sleep 0.5
+  tmux send-keys -t "$TGT" -l 'half a thought'
+  sleep 0.3
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  [ "$(wake_lines)" = 0 ] || fail "a wake was typed over a draft in a busy claude window"
+  [ "$(cat "$C/buffer")" = 'half a thought' ] || fail "the captain's draft was changed: $(cat "$C/buffer")"
+  assert_contains "$(deferred_why)" 'input box holds text' "the deferral reason was not recorded"
+  ww deliver >/dev/null
+  [ "$(grep -c $'\tdeferred\t' "$ST/$TASK.worker-wake")" = 1 ] || fail "an unchanged deferral reason was recorded again"
+  rm -f "$C/busy"
+  end_case
+  pass "a busy claude worker with a draft in its input box is deferred, and the reason is recorded once"
+}
+
+# A harness not proven to queue mid-turn input keeps waiting for the turn to end.
+test_a_busy_worker_receives_the_update_when_its_turn_ends() {
+  new_case busycodex agent codex
+  grant
+  touch "$C/busy"
+  tmux send-keys -t "$TGT" -l 'captain asks something'
+  tmux send-keys -t "$TGT" Enter
+  sleep 0.5
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a non-claude worker that was mid-turn"
   assert_contains "$(ww list "$TASK")" 'queued' "the deferred wake was not kept pending"
+  assert_contains "$(deferred_why)" 'mid-turn' "the mid-turn deferral reason was not recorded"
   rm -f "$C/busy"
   sleep 1
   ww deliver >/dev/null
-  wait_wake_lines 1 || fail "the update never reached the worker after its turn ended"
+  wait_wake_lines 1 || fail "the update never reached the worker after its turn ended: $(deferred_why)"
   [ "$(grep -c . "$C/submitted.log")" = 2 ] || fail "the captain's line and the wake did not arrive as two separate submissions"
   end_case
   pass "a busy worker gets the update as its own prompt once its turn ends"
+}
+
+# The hold itself types the update, with no watcher running at all.
+test_the_hold_wakes_the_worker_within_seconds_of_the_park() {
+  new_case prompt
+  grant
+  real_hold
+  wait_wake_lines 1 || fail "the hold did not wake the worker on its own: $(cat "$ST/$TASK.worker-wake" 2>/dev/null)"
+  local parked typed
+  parked=$(grep 'parked at review' "$ST/$TASK.status" | head -1 | sed 's/^\[t=\([0-9]*\)\].*/\1/')
+  typed=$(awk -F '\t' '$2 == "sending" { print $1; exit }' "$ST/$TASK.worker-wake")
+  printf '# park at %s, typed at %s\n' "$parked" "$typed"
+  [ $((typed - parked)) -le 5 ] || fail "the wake was typed more than 5s after the park"
+  [ ! -s "$ST/.wake-queue" ] || fail "the hold's own delivery woke firstmate"
+  end_case
+  pass "a captain-driven worker's hold types the update into its window within seconds, with no watcher"
+}
+
+# Only the watcher's output wakes firstmate, so the hold's own pass never hands
+# anything back: what it cannot type stays pending for the watcher.
+test_the_holds_own_pass_leaves_what_it_cannot_type_to_the_watcher() {
+  new_case promptdraft
+  grant
+  tmux send-keys -t "$TGT" -l 'half a thought'
+  sleep 0.3
+  real_hold
+  wait_file_has "$ST/$TASK.worker-wake" $'\tdeferred\t' || fail "the hold never tried to deliver its update"
+  [ "$(wake_lines)" = 0 ] || fail "the hold typed over the captain's draft"
+  [ "$(cursor_row)" = "❯ half a thought" ] || fail "the hold changed the captain's draft: $(cursor_row)"
+  assert_contains "$(ww list "$TASK")" 'queued' "the hold's undeliverable update was not left pending"
+  assert_contains "$(deferred_why)" 'input box holds text' "the hold's deferral reason was not recorded"
+  [ ! -s "$ST/.wake-queue" ] || fail "the hold's own pass handed the update to firstmate"
+  assert_not_contains "$(cat "$ST/$TASK.worker-wake")" 'rerouted' "the hold's own pass rerouted the update"
+  end_case
+  pass "the hold's own pass defers behind a draft and leaves the update pending for the watcher"
 }
 
 test_a_captain_draft_is_never_merged_or_submitted() {
@@ -366,16 +475,18 @@ test_a_recent_keystroke_or_copy_mode_defers_the_update() {
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed while the captain was pressing keys in the window"
+  assert_contains "$(deferred_why)" 'pressed a key' "the keystroke deferral reason was not recorded"
   tmux copy-mode -t "$TGT"
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=0 \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a window scrolled back in copy mode"
+  assert_contains "$(deferred_why)" 'copy mode' "the copy-mode deferral reason was not recorded"
   [ "$(tmux display-message -p -t "$TGT" '#{pane_in_mode}')" = 1 ] || fail "the delivery disturbed copy mode"
   tmux send-keys -t "$TGT" -X cancel
   printf '%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 60 ))" "$TGT" 'keys:0' '@1' > "$C/clients"
   FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" deliver >/dev/null
-  wait_wake_lines 1 || fail "the update never arrived once the window was quiet and out of copy mode"
+  wait_wake_lines 1 || fail "the update never arrived once the window was quiet and out of copy mode: $(deferred_why)"
   end_case
   pass "a keystroke inside the quiet window or copy mode defers the update, and it arrives once both clear"
 }
@@ -403,7 +514,7 @@ test_delivery_never_moves_the_captains_view() {
 # --- control changes, dead windows, restarts, failures -------------------------
 
 test_ending_captain_control_hands_the_update_to_firstmate() {
-  new_case control
+  new_case control agent codex
   grant
   touch "$C/busy"
   tmux send-keys -t "$TGT" -l x
@@ -577,7 +688,11 @@ test_a_reviewer_question_reaches_the_captain_driven_window() {
 
 test_a_parked_review_wakes_the_idle_worker_and_not_firstmate
 test_an_ordinary_worker_still_wakes_firstmate
+test_a_busy_claude_worker_receives_the_update_mid_turn
+test_a_busy_claude_worker_with_a_draft_is_deferred
 test_a_busy_worker_receives_the_update_when_its_turn_ends
+test_the_holds_own_pass_leaves_what_it_cannot_type_to_the_watcher
+test_the_hold_wakes_the_worker_within_seconds_of_the_park
 test_a_captain_draft_is_never_merged_or_submitted
 test_a_recent_keystroke_or_copy_mode_defers_the_update
 test_delivery_never_moves_the_captains_view
