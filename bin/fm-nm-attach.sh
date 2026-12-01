@@ -123,8 +123,13 @@
 #       pane must not be escalated as a possible wedge.
 #   blocked [key=nm-daemon]: daemon unreachable while attached to run <id>
 #       Its own key, because a dead daemon is not this run's gate.
+#   blocked [key=nm-run]: the pipeline refused this attach (rc=<n>) and drove no run: <error>; ...
+#       The CLI refused before driving (a nonzero drive with only an error and
+#       no run block, whose status run was not submitted from this commit), so
+#       the status read describes an earlier run and must not become its gate.
+#       It carries the CLI's own next action, and PIPELINE CUSTODY's way forward.
 #
-# This is the brief's `gate:`/`outcome:`/`elapsed:` triple mapped onto verbs the
+# The first five are the brief's `gate:`/`outcome:`/`elapsed:` triple mapped onto verbs the
 # classifier already supports, which the task asked for explicitly; a new class
 # would need both consumers of that library taught about it.
 #
@@ -217,6 +222,34 @@ case "${1:-}" in
   "") die "usage: fm-nm-attach.sh <task-id> [--respond <axi respond args...> | --await [--max <seconds>]]" ;;
 esac
 
+# PIPELINE CUSTODY. While a run is live, a local commit supersedes it only when
+# the pipeline has added nothing of its own. Once it has - its rebase step merged
+# the base into its private copy, say - `branch_sync.pipeline.current_head`
+# differs from both `submitted_head` and `pushed_head`, and the CLI refuses the
+# next launch (`safety: blocked_pipeline_owned`, "do not make local follow-up
+# commits yet"). Prints that unpublished head (8 digits) from an axi status or
+# drive capture, or nothing.
+pipeline_owned_head() {  # <axi-capture>
+  awk '
+    /^[^ ]/ { bs = ($0 == "branch_sync:"); pl = 0; next }
+    bs && /^  [^ ]/ { pl = ($0 == "  pipeline:"); next }
+    bs && pl && /^    (submitted_head|current_head|pushed_head):/ {
+      v = substr($0, index($0, ":") + 2); gsub(/"/, "", v); f[$1] = v
+    }
+    END {
+      c = f["current_head:"]
+      if (c != "" && c != f["submitted_head:"] && c != f["pushed_head:"]) print substr(c, 1, 8)
+    }
+  ' "$1" 2>/dev/null
+}
+
+# What a worker does under pipeline custody, for the status line and the await.
+# It keeps both histories and the worker's authorship of the fix, and reports
+# the specific blocker instead of improvising a handoff the CLI would refuse.
+custody_way() {  # <task-id>
+  printf '%s' "you still implement the review fix yourself, but keep both copies - your local commits and the pipeline's - with no reset, amend, rebase, abort or force push, never hand the fix to the pipeline fixer, and report blocked [key=nm-custody] quoting branch_sync.state and next_action so firstmate can route the handoff"
+}
+
 # --- the detached half ------------------------------------------------------
 #
 # Re-entry into this same script rather than a generated runner file: argv is
@@ -305,6 +338,10 @@ if [ "$1" = --follow-internal ]; then
       FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-worker-wake.sh" own "$ID" --once >/dev/null 2>&1 || true
     done ) </dev/null &
   OWN_POLL_PID=$!
+  # The commit a fresh run submits, so the classifier can tell a refused launch
+  # from a reattach to the run that commit already started.
+  LAUNCH_HEAD=
+  [ "$RESPOND" = respond ] || LAUNCH_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
   SECONDS=0
   no-mistakes axi "${drive[@]}" --wait "$WAIT" | tee "$CAPTURE/drive.stdout"
   ATTACH_RC=${PIPESTATUS[0]} ELAPSED=$SECONDS
@@ -315,15 +352,30 @@ if [ "$1" = --follow-internal ]; then
   no-mistakes axi status | tee "$CAPTURE/status.stdout"
   STATUS_RC=${PIPESTATUS[0]}
   printf '%s\n' "$STATUS_RC" > "$CAPTURE/status.rc"
-  observation=$(awk -v task="$ID" -v drive_rc="$ATTACH_RC" -v status_rc="$STATUS_RC" \
+  observation=$(awk -v task="$ID" -v drive_rc="$ATTACH_RC" -v status_rc="$STATUS_RC" -v launch_head="$LAUNCH_HEAD" \
     -f "$SCRIPT_DIR/fm-nm-attach-result.awk" "$CAPTURE/drive.stdout" "$CAPTURE/status.stdout")
-  read -r event run value detail <<< "$observation"
+  { read -r event run value detail; IFS= read -r refusal || true; IFS= read -r next_cmd || true; } <<< "$observation"
+  owned=
   case "$event" in
+    gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout") ;;
+    refused) owned=$(pipeline_owned_head "$CAPTURE/drive.stdout") ;;
+  esac
+  case "$event" in
+    refused)
+      msg="blocked [key=nm-run]: the pipeline refused this attach (rc=$ATTACH_RC) and drove no run: $refusal"
+      [ "$value" = none ] || msg="$msg; its next action is $value${next_cmd:+ ($next_cmd)}"
+      if [ -n "$owned" ]; then
+        msg="$msg; run $run holds unpublished commits of its own (head $owned), so local commit ${LAUNCH_HEAD:0:8} cannot supersede it: $(custody_way "$ID")"
+      fi
+      note "$msg" ;;
     daemon) note "blocked [key=nm-daemon]: daemon unreachable while attached to run $run" ;;
     absent) note "blocked [key=nm-run]: no run exists for fm/$ID after attaching (rc=$ATTACH_RC); see the attach log" ;;
     ambiguous) note "blocked [key=nm-run]: ambiguous run status for fm/$ID; see the attach log" ;;
     failed) note "blocked [key=nm-run]: run $run $value: $detail" ;;
-    gate) note "needs-decision [key=nm-run]: run $run parked at $value ($detail) - respond through $SCRIPT_DIR/fm-nm-attach.sh $ID --respond" ;;
+    gate)
+      msg="needs-decision [key=nm-run]: run $run parked at $value ($detail) - respond through $SCRIPT_DIR/fm-nm-attach.sh $ID --respond"
+      [ -z "$owned" ] || msg="$msg; the pipeline holds unpublished commits of its own (head $owned), so a local commit cannot supersede this run yet: $(custody_way "$ID")"
+      note "$msg" ;;
     passed) note "resolved [key=nm-run]: run $run $value" ;;
     elapsed) note "paused [key=nm-run]: run $run still $value at $detail after ${ELAPSED}s (wait limit $WAIT); reattach with $SCRIPT_DIR/fm-nm-attach.sh $ID" ;;
     *) note "blocked [key=nm-run]: no confirmed attach outcome for fm/$ID (rc=$ATTACH_RC, elapsed ${ELAPSED}s, wait limit $WAIT); see the attach log" ;;
@@ -454,6 +506,11 @@ route_findings() {  # <status-file>
     fi
   fi
   [ -z "$own" ] || echo "Yours to answer under your brief, unless one is security-shaped:$own."
+  local owned
+  owned=$(pipeline_owned_head "$1")
+  if [ -n "$owned" ]; then
+    echo "The pipeline holds unpublished commits of its own (head $owned), so a local commit cannot supersede this run and its next launch would be refused. For any review fix: $(custody_way "$ID")."
+  fi
   if [ -n "$questions" ]; then
     if captain_control; then
       echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own [firstmate worker-wake] line saying how to put it to the captain and answer it, so do nothing at this gate for them."
@@ -603,6 +660,50 @@ if [ "$RESPOND" = respond ]; then
     case "$POLICY_OUT" in
       deny*) die "$(printf '%s' "$POLICY_OUT" | cut -f3-)" ;;
     esac
+  fi
+fi
+
+# WHO IMPLEMENTS A REVIEW FIX. The original coding worker implements every
+# accepted REVIEW fix itself, captain-decided warning and error findings
+# included, and the pipeline then reviews the resulting commit independently;
+# only test, document and lint findings are the pipeline fixer's. So a
+# `--action fix` aimed at a review gate is refused here, after every refusal that needs no daemon, in the one response
+# path every worker shares, whatever an older brief says.
+#
+# The response is matched to the live gate: `no-mistakes axi status` is read
+# first, it must be this branch's own run, and the step it is parked at is
+# pinned onto the response with `--step`, so a gate that moved on between that
+# read and the send is refused by the CLI rather than answered blind. A
+# caller's own `--step` naming another step is refused outright.
+if [ "$RESPOND" = respond ]; then
+  RESPOND_ACTION='' RESPOND_STEP='' prev=''
+  for arg in "$@"; do
+    case "$prev" in
+      --action) RESPOND_ACTION=$arg ;;
+      --step) RESPOND_STEP=$arg ;;
+    esac
+    case "$arg" in
+      --action=*) RESPOND_ACTION=${arg#--action=} ;;
+      --step=*) RESPOND_STEP=${arg#--step=} ;;
+    esac
+    prev=$arg
+  done
+  LIVE=$(no-mistakes axi status 2>/dev/null | awk -v branch="$BRANCH" '
+    /^[^ ]/ { sec = $0; next }
+    sec == "run:" && /^  branch: / { b = substr($0, 11) }
+    sec == "run:" && /^  id: / { id = substr($0, 7); gsub(/"/, "", id) }
+    sec == "gate:" && /^  step: / { step = substr($0, 9) }
+    END { if (b == branch && step != "") print id, step }
+  ') || LIVE=
+  LIVE_STEP=${LIVE#* }
+  if [ -n "$LIVE" ]; then
+    [ -z "$RESPOND_STEP" ] || [ "$RESPOND_STEP" = "$LIVE_STEP" ] \
+      || die "run ${LIVE%% *} is parked at $LIVE_STEP, not $RESPOND_STEP; the gate moved, so read 'no-mistakes axi status' and answer the gate that is actually live"
+    RESPOND_STEP=$LIVE_STEP
+    set -- "$@" --step "$LIVE_STEP"
+  fi
+  if [ "$RESPOND_ACTION" = fix ] && [ "$RESPOND_STEP" = review ]; then
+    die "a review fix is never handed to the pipeline's fixer: you implement it yourself, captain-decided warning and error findings included. Edit and commit it on $BRANCH, then re-attach with $0 $ID so the pipeline reviews that exact commit. If branch_sync shows the pipeline holding unpublished commits, keep both copies and report blocked instead (see the gate line)"
   fi
 fi
 

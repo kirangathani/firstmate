@@ -560,6 +560,38 @@ test_reported_pr_moves_the_recorded_fact_and_the_poll() {
   pass "a reported PR moves the recorded fact and the merge poll with it"
 }
 
+# THE PR IS RECORDED WHEN IT OPENS, from a line the watcher ABSORBS. A busy
+# direct-PR worker reports its PR with a `working:` line long before CI or any
+# `done:`, and that is exactly the no-verb signal triage absorbs. The line below
+# is the real one from state/nm-behavior-review-replay.status (2026-12-01,
+# kirangathani/no-mistakes#10), whose task went unrecorded through its merge
+# because only `done: PR` was read and absorbed lines recorded nothing.
+test_open_time_pr_report_is_recorded_while_absorbed() {
+  local dir state fakebin out status_file pid
+  dir=$(make_case open-time-pr); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  status_file="$state/task.status"
+  fm_write_meta "$state/task.meta" "window=sess:fm-task" "kind=ship" "mode=direct-PR"
+  printf '[t=1796144577] working: deep first review implemented with focused tests; answer key frozen; starting blind replay\n' > "$status_file"
+  printf '%s' "$(seen_sig "$status_file")" > "$state/.seen-task_status"
+  export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy'
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  printf '[t=1796146467] working: PR https://github.com/kirangathani/no-mistakes/pull/10 open; replay single arm done, deep arm running\n' >> "$status_file"
+  if ! wait_cycle "$pid" "$state" 150 3; then
+    reap "$pid"; fail "watcher exited for an open-time PR report from a busy worker (should absorb): $(cat "$out")"
+  fi
+  reap "$pid"
+  unset FM_FAKE_CREW_STATE
+  [ ! -s "$out" ] || fail "the open-time PR report woke firstmate instead of being absorbed: $(cat "$out")"
+  grep -qxF "pr=https://github.com/kirangathani/no-mistakes/pull/10" "$state/task.meta" \
+    || fail "the PR the worker reported at open time was not recorded"
+  grep -F "kirangathani" "$state/task.pr-poll" >/dev/null \
+    || fail "the merge poll was not armed for the PR reported at open time"
+  [ ! -e "$state/task.acted" ] || fail "recording the open-time PR acked the task"
+  pass "an absorbed working: PR line records the PR and arms its merge poll at open time"
+}
+
 test_terminal_stale_surfaced() {
   local dir state fakebin out drain_out capture_file window key pane_hash sig pid
   dir=$(make_case terminal-stale); state="$dir/state"; fakebin="$dir/fakebin"
@@ -2004,6 +2036,7 @@ test_turn_ended_not_working_surfaced
 test_working_note_not_working_surfaced
 test_actionable_signal_surfaced
 test_reported_pr_moves_the_recorded_fact_and_the_poll
+test_open_time_pr_report_is_recorded_while_absorbed
 test_terminal_stale_surfaced
 test_stale_terminal_status_overridden_by_active_run
 test_stale_limit_dialog_surfaced_despite_provably_working

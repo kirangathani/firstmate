@@ -808,7 +808,8 @@ signal_turn_end_is_overdue() {  # <file> ...
 
 # THE RECORDED PR FACT FOLLOWS THE TASK, not a hand-run command.
 #
-# A worker's `done: PR <url>` line is the signal that this task's PR has changed.
+# A worker's `<state>: PR <url>` line (fm_pr_reported_url owns the shape) is the
+# signal that this task's PR has changed, from the moment the PR opens.
 # Until this existed, only a hand-run bin/fm-pr-check.sh moved the `pr=` in
 # state/<id>.meta, so a task shipping several PRs under one id kept the PREVIOUS
 # PR's fact for as long as nobody noticed. Measured 2026-09-16 on
@@ -1439,9 +1440,13 @@ EOF
       # follow it, indented, as further lines.
       wake "$reason$blocker_files$spoken$blocker_spoken"
     else
+      # Absorbed is not unrecorded: a busy worker's `working: PR <url> opened`
+      # is exactly the line that gets absorbed, and it is the earliest evidence
+      # of the PR this task has, so the record follows it here too.
       while IFS=$(printf '\t') read -r sf sig f; do
         [ -n "$sf" ] || continue
         printf '%s' "$sig" > "$sf"
+        record_reported_pr "$f"
       done <<EOF
 $pending
 EOF
