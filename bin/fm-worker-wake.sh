@@ -46,7 +46,11 @@
 #   elapsed   the exact line, because each one owes its own re-attach
 #   outcome   run and outcome
 #   question  run and question id
-# `queue` refuses a key the ledger already holds in any state.
+# `queue` refuses a key the ledger already holds in any state. An entry that is
+# moot by the time it could be typed - a later nm-run line shows the run moved
+# on, or the reviewer no longer holds the question open - is dropped instead, so
+# a backlog that built up while nothing was delivering never puts an answered
+# decision to the captain again (entry_stale).
 #
 # WHO GETS IT IS DECIDED AT DELIVERY, NOT AT QUEUE TIME. `deliver` re-reads the
 # same predicates the watcher does (bin/fm-ack-lib.sh):
@@ -103,6 +107,7 @@
 #   <epoch> unsent <key> <why>          the send itself failed; nothing was typed
 #   <epoch> delivered <key> <how>
 #   <epoch> rerouted <key> <why>
+#   <epoch> dropped <key> <why>          moot before it was typed (see entry_stale)
 #
 # Environment:
 #   FM_WORKER_WAKE_QUIET_SECS   keystroke quiet window before typing (default 10)
@@ -179,13 +184,11 @@ queue() {  # <id> <key> <wake-kind> <wake-key> <wake-payload> <capture> <text>
   printf 'queued %s\n' "$key"
 }
 
-# The task temp root bin/fm-nm-attach.sh writes hold captures under, refused when
-# it is a link or another user's, exactly as that owner refuses it.
+# The task temp root bin/fm-nm-attach.sh writes hold captures under, resolved
+# the same way that owner resolves it and refused when it is a link or another
+# user's, exactly as that owner refuses it.
 task_tmp() {  # <id>
-  local t
-  t=${FM_TASK_TMP_OVERRIDE:-}
-  [ -n "$t" ] || t=$(fm_meta_get "$STATE/$1.meta" tasktmp 2>/dev/null)
-  [ -n "$t" ] || t="/tmp/fm-$1"
+  local t=${FM_TASK_TMP_OVERRIDE:-/tmp/fm-$1}
   [ ! -L "$t" ] && [ -d "$t" ] && [ -O "$t" ] || return 1
   printf '%s' "$t"
 }
@@ -262,7 +265,7 @@ pending_of() {  # <ledger>
     }
     $2 == "sending" { if (st[$3] == "queued") st[$3] = "sending"; next }
     $2 == "unsent" { if (st[$3] == "sending") st[$3] = "queued"; next }
-    $2 == "delivered" || $2 == "rerouted" { st[$3] = "done"; next }
+    $2 == "delivered" || $2 == "rerouted" || $2 == "dropped" { st[$3] = "done"; next }
     END {
       for (i = 1; i <= n; i++) {
         k = order[i]
@@ -273,6 +276,43 @@ pending_of() {  # <ledger>
 
 mark() {  # <id> <state> <key> [note]
   printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$2" "$3" "$(clean "${4:-}")" >> "$(ledger "$1")"
+}
+
+# Why an entry no longer needs telling to anyone, printed with exit 0, or exit 1
+# when it still does. A hold return is moot once a later nm-run line in the
+# status log shows the run moved on - another return, or the worker's own
+# respond - because that later line is its own entry and the worker needs only
+# the newest. A question is moot once the reviewer's own conversation for that
+# same run no longer holds it open; when the open set cannot be read for that
+# run, it is still delivered, because asking twice beats not asking.
+entry_stale() {  # <id> <key> <wake-payload>
+  local id=$1 key=$2 wp=$3 line run qid out
+  case "$key" in
+    gate:*|elapsed:*|outcome:*)
+      line=${wp#"signal: $id | "}
+      [ -f "$STATE/$id.status" ] || return 1
+      STOP=$line awk '
+        found { b = $0; sub(/^\[t=[0-9]+\] /, "", b)
+          if (b ~ /^(needs-decision|paused|resolved|blocked) \[key=nm-run\]:/) { s = 1; exit }
+          next }
+        $0 == ENVIRON["STOP"] { found = 1 }
+        END { exit !s }' "$STATE/$id.status" || return 1
+      printf 'a later line in the status log moved the run on'
+      ;;
+    question:*)
+      run=${key#question:}; qid=${run#*:}; run=${run%%:*}
+      out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-nm-questions.sh" list "$id" 2>/dev/null) || return 1
+      case $'\n'"$out"$'\n' in
+        *$'\n'"run: $run"$'\n'*) ;;
+        *) return 1 ;;
+      esac
+      case $'\n'"$out"$'\n' in
+        *$'\n'"question: $qid"$'\n'*) return 1 ;;
+      esac
+      printf 'the reviewer no longer holds that question open'
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 # Hand the event to firstmate as the wake it would have had, then close the
@@ -310,6 +350,10 @@ endpoint_ready() {  # <id>
   EP_TARGET=$(fm_backend_target_of_meta "$meta")
   EP_LABEL=$(fm_backend_expected_label_of_meta "$meta" "$1")
   [ -n "$EP_TARGET" ] || { EP_WHY="the task records no window"; return 2; }
+  # zellij reads no input box at all (fm_backend_composer_state), so an empty
+  # prompt can never be confirmed there and waiting out the bound would only
+  # delay the update.
+  [ "$EP_BACKEND" != zellij ] || { EP_WHY="its runtime cannot show whether the input box is empty"; return 2; }
   fm_backend_target_exists "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL" \
     || { EP_WHY="its window is gone"; return 2; }
   alive=$(fm_backend_agent_alive "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL")
@@ -344,7 +388,7 @@ endpoint_ready() {  # <id>
 # one line is typed per task per call: the worker is busy with it afterwards,
 # and holding later entries behind an earlier one keeps them in order.
 deliver_task() {  # <id>
-  local id=$1 f lock key st at wk wkey wp cap text route now verdict rc=0
+  local id=$1 f lock key st at wk wkey wp cap text route now verdict stale_why rc=0
   f=$(ledger "$id")
   lock=$(lock_path "$id")
   fm_lock_try_acquire "$lock" || return 0
@@ -353,6 +397,10 @@ deliver_task() {  # <id>
     [ -n "$key" ] || continue
     if [ "$st" = sending ]; then
       reroute "$id" "$key" "$wk" "$wkey" "$wp" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may or may not be on screen; it is not typed again" || rc=1
+      continue
+    fi
+    if stale_why=$(entry_stale "$id" "$key" "$wp"); then
+      mark "$id" dropped "$key" "$stale_why"
       continue
     fi
     route=$(route_now "$id")

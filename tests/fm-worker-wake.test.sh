@@ -525,6 +525,37 @@ test_changed_findings_wake_and_duplicates_do_not() {
   pass "changed findings or a re-park after a respond wake the worker, a repeated observation does not"
 }
 
+# A backlog built up while nothing was delivering: an older gate the run has
+# moved past, or one the worker already answered, is dropped rather than put to
+# the captain again; only the newest state of the run is typed.
+test_a_superseded_update_is_dropped_not_typed() {
+  new_case superseded
+  grant
+  local alt="$C/alt.toon"
+  sed 's/review-1,warning,main.go,ask-user,/review-1,warning,main.go,ask-user,NEWER /' \
+    "$FIXTURES/axi-status-parked.toon" > "$alt"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  sleep 1
+  fake_hold "$alt" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the newest parked gate was not delivered"
+  sleep 2
+  ww deliver >/dev/null
+  [ "$(wake_lines)" = 1 ] || fail "a gate the run had already moved past was put to the worker"
+  assert_grep $'\tdropped\t' "$ST/$TASK.worker-wake" "the superseded gate was not recorded as dropped"
+  printf '[t=%s] resolved [key=nm-run]: responded to the gate for %s; attaching again\n' "$(date +%s)" "$TASK" >> "$ST/$TASK.status"
+  sleep 1
+  fake_hold "$alt" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  printf '[t=%s] resolved [key=nm-run]: responded to the gate for %s; attaching again\n' "$(date +%s)" "$TASK" >> "$ST/$TASK.status"
+  [ -z "$(ww deliver)" ] || fail "a gate the worker had already answered was handed to firstmate"
+  [ "$(wake_lines)" = 1 ] || fail "a gate the worker had already answered was typed"
+  end_case
+  pass "an update the run has moved past, or the worker already answered, is dropped rather than asked again"
+}
+
 test_a_reviewer_question_reaches_the_captain_driven_window() {
   new_case question
   grant
@@ -555,3 +586,4 @@ test_an_unconfirmed_submit_is_not_retyped
 test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate
 test_changed_findings_wake_and_duplicates_do_not
 test_a_reviewer_question_reaches_the_captain_driven_window
+test_a_superseded_update_is_dropped_not_typed

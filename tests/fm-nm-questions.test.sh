@@ -395,6 +395,15 @@ JSON
   out=$(run_q surface)
   [ -z "$out" ] || fail "an unchanged conversation surfaced again: $out"
 
+  # Answered before the window could take it: the queued question is dropped,
+  # never typed and never handed to firstmate, so the captain is not asked twice.
+  printf '%s\n' '{"id":"q1","answer":"Keep","answered_by":"captain"}' > "$CONV/answers.ndjson"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_NM_QUESTIONS_DB="$DB" \
+    FM_NM_QUESTIONS_EVIDENCE_ROOT="$EVIDENCE" "$ROOT/bin/fm-worker-wake.sh" deliver 2>&1)
+  [ -z "$out" ] || fail "a question answered before delivery was handed on: $out"
+  assert_grep $'dropped\tquestion:R1:q1' "$STATE/t1.worker-wake" "a question answered before delivery was not dropped"
+  : > "$CONV/answers.ndjson"
+
   FM_HOME="$HOME_DIR" "$ROOT/bin/fm-monitor.sh" --unexempt t1 >/dev/null 2>&1 || fail "could not lift the exemption"
   cat >> "$CONV/questions.ndjson" <<'JSON'
 {"id":"q2","kind":"question","question":"Is the cache bound deliberate?","options":["Deliberate","Raise it"],"weight":"major"}
