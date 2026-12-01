@@ -45,7 +45,7 @@
 // where private correspondence and credentials arrive. Claude Code wraps every
 // large paste in a <pasted_content id=...> block, though, and the captain's own
 // dictated messages (speech-to-text pastes them) arrive in exactly that wrapper:
-// measured 2026-12-01, 16 of the 18 pastes in one crewmate session were his
+// measured 2026-12-01, 12 of the 18 pastes in one crewmate session were his
 // first-person instructions, including the reversal the review then missed. So
 // a block is kept, inline, only when it is shaped like dictated prose - a few
 // long lines, first or second person, and none of an email's headers,
