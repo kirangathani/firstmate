@@ -77,13 +77,19 @@ On 2026-12-01 a worker under the signed record, eln-email-visibility, attached, 
 So the worker no longer has to remember: `bin/fm-worker-wake.sh`, whose header owns the events, keys, checks and ledger, types one `[firstmate worker-wake]` line into that worker's own recorded window when its hold parks at a gate, returns with the run still going, or reaches an outcome, and when its reviewer asks a question.
 The watcher's captain-driven partition is the one place that both suppresses firstmate's wake and hands the event over, so the two can never disagree about who gets it.
 The line names the owner command that prints the update: the await for a hold, whose first read after the wake claims that hold once, and `bin/fm-nm-questions.sh list` and `answer ... --by captain` for a question, so the captain's answer still goes straight to the reviewer.
-It types only into an idle worker whose input row is empty, outside copy mode, and with no keystroke in that window for a few seconds, and it never moves the captain's view.
+The hold types that line itself the moment it records the return, and the watcher's scan is only the backstop.
+It types only when the worker's input row is empty, outside copy mode, and with no keystroke in that window for a few seconds, and it never moves the captain's view.
+A claude worker is typed into even mid-turn, because claude queues the line and hands it to the model at its next break; every other runtime still waits for its turn to end.
+Each pass that does not type records why in the ledger.
 It holds the event while a captain pause or upstream wait stands, and hands it to firstmate, with the reason, when his control ends first, when the window or its agent is gone, when a delivery was interrupted or not confirmed, or when the window could not take it within its bound.
 A run that fails, an unreachable daemon, and the worker's own blockers still reach firstmate through the blocker route above.
 
 Verified 2026-12-01 on Claude Code 2.1.333 with `FM_CLAUDE_LIVE_E2E=1 tests/fm-worker-wake-claude-live-e2e.test.sh`, a real interactive claude worker on a private tmux server under a signed record.
 Idle at its prompt, it received the parked-review line, ran the await it named, and put `review-1 (warning, main.go)` to the captain as a decision, while firstmate's queue stayed empty.
 Busy in a 25-second foreground tool call, it showed `esc to interrupt` throughout: 21 delivery passes deferred, and its transcript orders the tool call, then its own reply, then the update as a separate prompt.
+That wait was the fault: on 2026-12-01 tem-integration's parked review was queued at 18:30:14 and typed at 18:31:34, 80 s spent waiting out a turn in which the worker was answering the captain.
+Re-verified the same day on Claude Code 2.1.333 against a real busy pane on a private tmux server: during a 40-second foreground tool call the old script typed nothing over 8 passes, the new one typed the line in 1.3 s and claude showed it as `Queued` with the tool call still running, and a captain draft in the input box deferred it with `its input box holds text nobody has sent` and was left untouched.
+While a draft sits in claude's input box its footer drops `esc to interrupt` although the turn is still running, so the footer is not a reliable busy signal there either.
 `tests/fm-worker-wake.test.sh` replays the same incident on every run without credentials, through the real attach owner and the real watcher.
 
 Five stages are distinct, and only the last reaches a person:

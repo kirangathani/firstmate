@@ -3,7 +3,7 @@
 # interactive claude worker, idle at its prompt on a private tmux server, must
 # resume when its parked review is delivered as one line, run the await that
 # line names, and put the finding to the captain - and a worker busy with a
-# tool call must still receive a later update once, as its own prompt.
+# tool call must receive a later update mid-turn, once, and still finish.
 # The project, FM_HOME and tmux server are isolated; Claude keeps using its
 # existing managed authentication.
 set -u
@@ -111,11 +111,14 @@ pane | grep -v '^[[:space:]]*$' | tail -12 | sed 's/^/#   /'
 printf '# claude version: %s\n' "$CLAUDE_VERSION"
 pass "live claude: an idle captain-driven worker resumed on its wake, ran the await, and named the finding"
 
-# --- a busy worker gets a later update once, as its own prompt ----------------
+# --- a busy worker gets a later update mid-turn, once ------------------------
 # The busy turn is a real 25-second tool call. A bare `sleep` is refused by some
 # operators' own tool hooks, which would end the turn at once and prove nothing,
 # so the wait runs inside python instead.
 sleep 5
+# The idle phase may leave the worker's question to the captain open as a
+# multiple-choice dialog, which would swallow the next prompt; dismiss it.
+if pane | tail -5 | grep -q 'Enter to select'; then tmux send-keys -t "$TGT" Escape; sleep 3; fi
 tmux send-keys -t "$TGT" -l "Run exactly this with your Bash tool in the foreground: python3 -c 'import time; time.sleep(25)'. When it finishes, reply with the single token SLEPT-OK."
 tmux send-keys -t "$TGT" Enter
 wait_pane 'time.sleep\(25\)' 60 || fail "the live worker did not start the busy tool call"
@@ -135,23 +138,31 @@ delivered_busy || fail "the update for the busy worker was never delivered: $(ca
 TYPED_AT=$(awk -F '\t' -v k="outcome:$RUN:passed" '$2 == "sending" && $3 == k { print $1 }' "$ST/$TASK.worker-wake")
 printf '# busy-worker evidence: tool call seen at %s, %s deliver passes deferred, line typed at %s\n' \
   "$BUSY_FROM" "$deferred" "$TYPED_AT"
+[ $((TYPED_AT - BUSY_FROM)) -lt 20 ] || fail "the update waited for the busy turn instead of being typed mid-turn"
 i=0
 while [ ! -f "$BUSY_CAP/received" ] && [ "$i" -lt 180 ]; do sleep 1; i=$((i + 1)); done
 [ -f "$BUSY_CAP/received" ] || fail "the busy worker never ran the await for its later update: $(pane | tail -30)"
 [ "$(grep -c $'\tsending\t' "$ST/$TASK.worker-wake")" = 2 ] || fail "an update was typed more than once"
 [ ! -s "$ST/.wake-queue" ] || fail "firstmate was woken for an update the busy worker received"
 
-# Order, from the session's own transcript: the 25-second tool result and the
-# worker's SLEPT-OK reply come before the wake line is submitted as a prompt.
+# From the session's own transcript: the busy turn still ran its tool call and
+# replied SLEPT-OK, and the wake reached the model after that tool call began.
 TRANSCRIPT=$(grep -l -F "$LAB/home" "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null | head -1)
 [ -n "$TRANSCRIPT" ] || fail "could not find the live worker's transcript"
-python3 -I - "$TRANSCRIPT" <<'PYCHECK' || fail "the transcript does not show the busy turn finishing before the update arrived"
+python3 -I - "$TRANSCRIPT" <<'PYCHECK' || fail "the transcript does not show the busy turn completing with the update delivered during it"
 import json, sys
 order = []
 for line in open(sys.argv[1]):
     try:
         e = json.loads(line)
     except ValueError:
+        continue
+    # A line submitted mid-turn is recorded as a queued_command attachment
+    # (Claude Code 2.1.333), not as a user prompt.
+    a = e.get("attachment") or {}
+    if e.get("type") == "attachment" and a.get("type") == "queued_command" \
+            and "reached passed" in str(a.get("prompt")) and "worker-wake" in str(a.get("prompt")):
+        order.append("wake")
         continue
     m = e.get("message") or {}
     c = m.get("content")
@@ -165,7 +176,7 @@ for line in open(sys.argv[1]):
         elif e.get("type") == "user" and "reached passed" in text and "worker-wake" in text:
             order.append("wake")
 print("# transcript order:", " -> ".join(order))
-ok = all(k in order for k in ("tool", "slept", "wake")) and order.index("tool") < order.index("slept") < order.index("wake")
+ok = all(k in order for k in ("tool", "slept", "wake")) and order.index("tool") < order.index("wake")
 sys.exit(0 if ok else 1)
 PYCHECK
-pass "live claude: a busy captain-driven worker finished its own request and then received the later update once"
+pass "live claude: a busy captain-driven worker received the later update mid-turn, once, and still finished its own request"
