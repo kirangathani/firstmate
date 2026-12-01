@@ -1,0 +1,419 @@
+#!/usr/bin/env bash
+# fm-worker-wake.sh - the ONE owner of waking a captain-driven worker's own
+# session when its validation run has something for the captain.
+#
+# WHY THIS EXISTS. While the captain drives a worker (docs/captain-driven.md),
+# the watcher keeps that task's status lines with the captain, so the one line a
+# detached no-mistakes hold appends when the run parks (bin/fm-nm-attach.sh)
+# reaches nobody: the worker's turn ended when it attached, and firstmate is
+# deliberately not told. Measured 2026-12-01 on eln-email-visibility, under a
+# signed record: the hold returned `needs-decision [key=nm-run]: run
+# 01M8RV7SJC9R8FJCB806G1XFN7 parked at review (awaiting_approval)` at 13:16:40,
+# the watcher absorbed it, the worker sat idle at an empty prompt, and the
+# captain learned of the review only by asking. A reviewer's live question had
+# the opposite fault: bin/fm-nm-questions.sh woke FIRSTMATE for it, away from
+# the window the captain was actually sitting in.
+#
+# WHAT IT DOES. The watcher's captain-driven partition, the same place that
+# suppresses firstmate's wake for the event, hands each pipeline event here
+# instead (`hold` for a hold's return, `question` for a reviewer question). Each
+# becomes one durable entry in state/<id>.worker-wake, and `deliver`, run by the
+# watcher every cycle, types ONE line into the worker's own recorded window and
+# presses Enter, so an idle worker starts a turn, surfaces the update to the
+# captain there, and waits for him. Firstmate is not woken for a delivered
+# event. Nothing here decides anything about the run: the line only tells the
+# worker which owner command prints the update.
+#
+# THE EVENTS, AND WHICH ARE NOT HERE.
+#   gate      `needs-decision [key=nm-run]: run R parked at STEP (STATUS)`
+#   elapsed   `paused [key=nm-run]: run R still ... ; reattach` - nothing is
+#             attached any more, and only the worker can re-attach
+#   outcome   `resolved [key=nm-run]: run R passed|checks-passed`
+#   question  a new open question in the run's review conversation
+# A hold's `blocked [key=nm-*]` (failed run, dead daemon, unreported hold) is
+# NOT here: it keeps reaching firstmate through the watcher's blocker route
+# (PR 143), and the daemon is firstmate's to manage. The worker's own
+# `resolved [key=nm-run]: responded ...` line is its own act and wakes nobody.
+#
+# ONE ENTRY PER EVENT, NOT PER OBSERVATION. The key is what makes a duplicate
+# observation (a re-scan after a restart, a re-printed question, a redundant
+# re-attach that returns the same parked gate) a no-op while a changed one still
+# wakes the worker:
+#   gate      run, step, gate status, a checksum of the whole `gate:` block the
+#             hold read (step, summary, every finding and its text), and how many
+#             times the worker had responded before it. A re-park after a
+#             respond is new even with identical findings; a re-attach is not.
+#   elapsed   the exact line, because each one owes its own re-attach
+#   outcome   run and outcome
+#   question  run and question id
+# `queue` refuses a key the ledger already holds in any state.
+#
+# WHO GETS IT IS DECIDED AT DELIVERY, NOT AT QUEUE TIME. `deliver` re-reads the
+# same predicates the watcher does (bin/fm-ack-lib.sh):
+#   captain paused, or a verified upstream wait   hold it, as the watcher does
+#   captain still driving                          deliver to the window
+#   captain no longer driving                      reroute to firstmate
+# A reroute appends to the durable wake queue exactly the wake firstmate would
+# have had (the status line as a `signal:`, the question as a `check:`), and
+# prints it so the watcher wakes, so a change of control never loses the event.
+#
+# WHEN IT TYPES, and every check is about not landing on top of a person.
+#   - the window is the one state/<id>.meta records, matched by its pinned
+#     fm-<id> label, with an agent process alive in it;
+#   - the pane is not in tmux copy mode (the captain scrolling back to read
+#     findings), where typed text would run copy-mode commands;
+#   - no attached client viewing that window pressed a key in the last
+#     FM_WORKER_WAKE_QUIET_SECS (a person about to type);
+#   - the worker is not mid-turn (busy footer), and its input row reads empty
+#     through the shared composer classifier (bin/fm-composer-lib.sh), so a
+#     half-typed message of the captain's is never merged or submitted;
+#   - text is typed ONCE and only Enter is retried, through the same submit
+#     primitive the away-mode injector uses (bin/fm-backend.sh).
+# It never selects a window, switches a client, or touches a clipboard:
+# `tmux send-keys -t` writes to the addressed pane and nothing else.
+# Anything else defers to the next cycle; a window that is gone or holds no
+# agent reroutes at once; and an entry that has waited FM_WORKER_WAKE_DEFER_MAX
+# seconds reroutes with the reason, so a forgotten draft cannot hide it forever.
+#
+# NO DOUBLE DELIVERY. A `sending` line is written before the text is typed and
+# `delivered` once the submit is confirmed. An entry found still `sending` was
+# interrupted mid-delivery and may or may not have landed, so it is never typed
+# again: it is rerouted to firstmate saying exactly that. An unconfirmed submit
+# is treated the same way. A hold's own capture directory also gets a `woken`
+# marker before the text is typed, and the line tells the worker to run
+# `fm-nm-attach.sh <id> --await`, whose `received` claim already makes a hold
+# put to the captain once; a hold an await has already received is recorded as
+# delivered without typing anything.
+#
+# Usage:
+#   fm-worker-wake.sh hold <task-id> <status-line>
+#   fm-worker-wake.sh question <task-id> <run-id> <question-id> <firstmate-wake-payload>
+#   fm-worker-wake.sh deliver
+#   fm-worker-wake.sh list <task-id>
+#   fm-worker-wake.sh --help
+# `hold` and `question` print `queued <key>`, `already <key>`, or nothing when
+# the line is not a hold event. `deliver` prints one line per rerouted event,
+# each already appended to the wake queue, and nothing otherwise. `list` prints
+# the pending entries.
+#
+# Ledger: state/<id>.worker-wake, append-only, TAB separated, removed by
+# teardown:
+#   <epoch> queued <key> <wake-kind> <wake-key> <wake-payload> <capture|-> <line>
+#   <epoch> sending <key>
+#   <epoch> unsent <key> <why>          the send itself failed; nothing was typed
+#   <epoch> delivered <key> <how>
+#   <epoch> rerouted <key> <why>
+#
+# Environment:
+#   FM_WORKER_WAKE_QUIET_SECS   keystroke quiet window before typing (default 10)
+#   FM_WORKER_WAKE_DEFER_MAX    seconds an entry may wait before it reroutes (default 900)
+#   FM_WORKER_WAKE_RETRIES / FM_WORKER_WAKE_SLEEP / FM_WORKER_WAKE_SETTLE
+#                               submit verification (default 3 / 0.5 / 0.3)
+#   FM_TASK_TMP_OVERRIDE        the task temp root holding hold captures (tests)
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+
+usage() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+
+case "${1:-}" in
+  -h|--help|'') usage; exit 0 ;;
+esac
+
+[ -d "$STATE" ] || { echo "error: no state directory at $STATE" >&2; exit 2; }
+
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-ack-lib.sh
+. "$SCRIPT_DIR/fm-ack-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-tmux-lib.sh
+. "$SCRIPT_DIR/fm-tmux-lib.sh"
+
+QUIET=${FM_WORKER_WAKE_QUIET_SECS:-10}
+DEFER_MAX=${FM_WORKER_WAKE_DEFER_MAX:-900}
+case "$QUIET" in ''|*[!0-9]*) QUIET=10 ;; esac
+case "$DEFER_MAX" in ''|*[!0-9]*) DEFER_MAX=900 ;; esac
+RETRIES=${FM_WORKER_WAKE_RETRIES:-3}
+SEND_SLEEP=${FM_WORKER_WAKE_SLEEP:-0.5}
+SETTLE=${FM_WORKER_WAKE_SETTLE:-0.3}
+TAB=$'\t'
+PREFIX='[firstmate worker-wake]'
+ATTACH_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-attach.sh'"
+QUESTIONS_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-questions.sh'"
+
+id_valid() {
+  case "$1" in ''|-*|*..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+
+ledger() { printf '%s/%s.worker-wake' "$STATE" "$1"; }
+clean() { printf '%s' "$1" | LC_ALL=C tr '\t\r\n' '   '; }
+checksum() { printf '%s' "$1" | cksum | cut -d' ' -f1; }
+
+lock_path() { printf '%s/.worker-wake-%s.lock' "$STATE" "$1"; }
+
+# --- queueing ----------------------------------------------------------------
+
+# Append one entry unless the ledger already holds its key, under the task's
+# lock so a concurrent `deliver` never reads half a line.
+queue() {  # <id> <key> <wake-kind> <wake-key> <wake-payload> <capture> <text>
+  local id=$1 key=$2 f lock rc=0
+  f=$(ledger "$id")
+  lock=$(lock_path "$id")
+  fm_lock_acquire_wait "$lock"
+  if [ -f "$f" ] && awk -F '\t' -v k="$key" '$3 == k { found = 1; exit } END { exit !found }' "$f"; then
+    fm_lock_release "$lock"
+    printf 'already %s\n' "$key"
+    return 0
+  fi
+  printf '%s\tqueued\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(clean "$key")" "$3" \
+    "$(clean "$4")" "$(clean "$5")" "$(clean "${6:--}")" "$(clean "$7")" >> "$f" || rc=$?
+  fm_lock_release "$lock"
+  [ "$rc" = 0 ] || return "$rc"
+  printf 'queued %s\n' "$key"
+}
+
+# The task temp root bin/fm-nm-attach.sh writes hold captures under, refused when
+# it is a link or another user's, exactly as that owner refuses it.
+task_tmp() {  # <id>
+  local t
+  t=${FM_TASK_TMP_OVERRIDE:-}
+  [ -n "$t" ] || t=$(fm_meta_get "$STATE/$1.meta" tasktmp 2>/dev/null)
+  [ -n "$t" ] || t="/tmp/fm-$1"
+  [ ! -L "$t" ] && [ -d "$t" ] && [ -O "$t" ] || return 1
+  printf '%s' "$t"
+}
+
+# The capture directory of the hold that recorded exactly <line>. Each hold
+# writes its classified line to its own result.line, so the match is exact.
+capture_for_line() {  # <id> <line>
+  local tmp r got
+  tmp=$(task_tmp "$1") || return 1
+  for r in "$tmp"/nm-attach-*/result.line; do
+    [ -f "$r" ] || continue
+    got=
+    IFS= read -r got < "$r" 2>/dev/null || true
+    [ "$got" = "$2" ] || continue
+    printf '%s' "${r%/result.line}"
+    return 0
+  done
+  return 1
+}
+
+# How many times the worker had answered a gate before <line> was written.
+responds_before() {  # <status-file> <line>
+  [ -f "$1" ] || { printf '0'; return 0; }
+  STOP=$2 awk '
+    $0 == ENVIRON["STOP"] { exit }
+    { sub(/^\[t=[0-9]+\] /, "") }
+    index($0, "resolved [key=nm-run]: responded") == 1 { n++ }
+    END { printf "%d", n }
+  ' "$1"
+}
+
+cmd_hold() {  # <id> <status-line>
+  local id=$1 line=$2 body run step gstat value key text capture fp gate
+  body=$(status_line_body "$line")
+  capture=$(capture_for_line "$id" "$line" || true)
+  if [[ $body =~ ^needs-decision\ \[key=nm-run\]:\ run\ ([^ ]+)\ parked\ at\ ([^ ]+)\ \(([^\)]*)\) ]]; then
+    run=${BASH_REMATCH[1]}; step=${BASH_REMATCH[2]}; gstat=${BASH_REMATCH[3]}
+    gate=
+    [ -z "$capture" ] || gate=$(awk '/^gate:/ { on = 1; print; next } on && /^[^ ]/ { exit } on { print }' \
+      "$capture/status.stdout" 2>/dev/null)
+    fp=$(checksum "${gate:-$body}")
+    key="gate:$run:$step:$gstat:$fp:$(responds_before "$STATE/$id.status" "$line")"
+    text="$PREFIX Your no-mistakes run $run is parked at $step ($gstat) and will not move until it is answered. Run $ATTACH_CMD $id --await now: it prints the findings and where each one goes. Put the captain's decisions to him in this window and wait for his answer."
+  elif [[ $body =~ ^paused\ \[key=nm-run\]:\ run\ ([^ ]+)\ still\ ([^ ]+)\ at\ ([^ ]+) ]]; then
+    run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}; step=${BASH_REMATCH[3]}
+    key="elapsed:$run:$(checksum "$line")"
+    text="$PREFIX Your no-mistakes hold for run $run returned with the run still $value at $step, so nothing is attached to it now. Re-attach at once with $ATTACH_CMD $id from your worktree."
+  elif [[ $body =~ ^resolved\ \[key=nm-run\]:\ run\ ([^ ]+)\ (passed|checks-passed)$ ]]; then
+    run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
+    key="outcome:$run:$value"
+    text="$PREFIX Your no-mistakes run $run reached $value. Run $ATTACH_CMD $id --await to read the result, tell the captain in this window, and carry on with your brief's steps for that outcome."
+  else
+    return 0
+  fi
+  queue "$id" "$key" signal "$id.status:worker-wake-$(checksum "$key")" "signal: $id | $line" "$capture" "$text"
+}
+
+cmd_question() {  # <id> <run> <qid> <payload>
+  local id=$1 run=$2 qid=$3 payload=$4
+  queue "$id" "question:$run:$qid" check "nm-questions:$id:$qid" "$payload" - \
+    "$PREFIX The reviewer on your no-mistakes run $run asked question $qid and is waiting on the captain. Run $QUESTIONS_CMD list $id to read it with its options, put it to the captain in this window as that multiple choice, and once he chooses, answer it with $QUESTIONS_CMD answer $id --question $qid --answer \"<his choice>\" --by captain."
+}
+
+# --- delivery ----------------------------------------------------------------
+
+# The pending entries, oldest first: key, state, queued epoch, wake kind, wake
+# key, wake payload, capture, line.
+pending_of() {  # <ledger>
+  awk -F '\t' -v OFS='\t' '
+    $2 == "queued" {
+      if (!($3 in st)) { order[++n] = $3; st[$3] = "queued"; at[$3] = $1
+        wk[$3] = $4; wkey[$3] = $5; wp[$3] = $6; cap[$3] = $7; tx[$3] = $8 }
+      next
+    }
+    $2 == "sending" { if (st[$3] == "queued") st[$3] = "sending"; next }
+    $2 == "unsent" { if (st[$3] == "sending") st[$3] = "queued"; next }
+    $2 == "delivered" || $2 == "rerouted" { st[$3] = "done"; next }
+    END {
+      for (i = 1; i <= n; i++) {
+        k = order[i]
+        if (st[k] == "queued" || st[k] == "sending") print k, st[k], at[k], wk[k], wkey[k], wp[k], cap[k], tx[k]
+      }
+    }' "$1"
+}
+
+mark() {  # <id> <state> <key> [note]
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$2" "$3" "$(clean "${4:-}")" >> "$(ledger "$1")"
+}
+
+# Hand the event to firstmate as the wake it would have had, then close the
+# entry. Queue first, ledger second: a crash between them repeats the same
+# (kind, key) record, which the drain collapses, and never loses it.
+reroute() {  # <id> <key> <wake-kind> <wake-key> <wake-payload> <why>
+  local payload="$5 (not delivered to the worker's own window: $6)"
+  fm_wake_append "$3" "$4" "$payload" || return 1
+  mark "$1" rerouted "$2" "$6"
+  printf '%s\n' "$payload"
+}
+
+# Where an event for <id> goes now: deliver, hold, or reroute. The precedence
+# is the watcher's (triage_suspended_signals): an explicit pause or upstream wait
+# outranks captain control.
+route_now() {  # <id>
+  if fm_captain_paused "$STATE" "$1" || fm_upstream_waiting "$STATE" "$1"; then
+    printf 'hold'
+  elif fm_captain_driven "$STATE" "$1"; then
+    printf 'deliver'
+  else
+    printf 'reroute'
+  fi
+}
+
+# Whether the worker's own window can take a line right now. 0 ready, 1 defer,
+# 2 unreachable; EP_WHY says why in plain words, and EP_BACKEND, EP_TARGET and
+# EP_LABEL name the endpoint.
+EP_WHY=; EP_BACKEND=; EP_TARGET=; EP_LABEL=
+endpoint_ready() {  # <id>
+  local meta="$STATE/$1.meta" alive mode tail
+  EP_WHY=; EP_BACKEND=; EP_TARGET=; EP_LABEL=
+  [ -f "$meta" ] || { EP_WHY="the task has no record"; return 2; }
+  EP_BACKEND=$(fm_backend_of_meta "$meta")
+  EP_TARGET=$(fm_backend_target_of_meta "$meta")
+  EP_LABEL=$(fm_backend_expected_label_of_meta "$meta" "$1")
+  [ -n "$EP_TARGET" ] || { EP_WHY="the task records no window"; return 2; }
+  fm_backend_target_exists "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL" \
+    || { EP_WHY="its window is gone"; return 2; }
+  alive=$(fm_backend_agent_alive "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL")
+  [ "$alive" != dead ] || { EP_WHY="no agent is running in its window"; return 2; }
+  if [ "$EP_BACKEND" = tmux ]; then
+    mode=$(tmux display-message -p -t "$EP_TARGET" '#{pane_in_mode}' 2>/dev/null) || mode=
+    [ "$mode" = 0 ] || { EP_WHY="its window is scrolled back in copy mode"; return 1; }
+  fi
+  if fm_captain_window_idle "$STATE" "$1" && [ "$FM_CAPTAIN_WINDOW_IDLE" -lt "$QUIET" ]; then
+    EP_WHY="the captain pressed a key in its window ${FM_CAPTAIN_WINDOW_IDLE}s ago"
+    return 1
+  fi
+  if [ "$(fm_backend_busy_state "$EP_BACKEND" "$EP_TARGET" 2>/dev/null)" = busy ]; then
+    EP_WHY="the worker is mid-turn"
+    return 1
+  fi
+  tail=$(fm_backend_capture "$EP_BACKEND" "$EP_TARGET" 40 "$EP_LABEL" 2>/dev/null) \
+    || { EP_WHY="its window could not be read"; return 1; }
+  if printf '%s' "$tail" | grep -v '^[[:space:]]*$' | tail -6 \
+      | grep -qiE "${FM_BUSY_REGEX:-$FM_TMUX_BUSY_REGEX_DEFAULT}"; then
+    EP_WHY="the worker is mid-turn"
+    return 1
+  fi
+  case "$(fm_backend_composer_state "$EP_BACKEND" "$EP_TARGET" 2>/dev/null)" in
+    empty) return 0 ;;
+    pending) EP_WHY="its input box holds text nobody has sent"; return 1 ;;
+    *) EP_WHY="its input box could not be read as an empty agent prompt"; return 1 ;;
+  esac
+}
+
+# Deliver, defer, hold or reroute this task's oldest pending entries. At most
+# one line is typed per task per call: the worker is busy with it afterwards,
+# and holding later entries behind an earlier one keeps them in order.
+deliver_task() {  # <id>
+  local id=$1 f lock key st at wk wkey wp cap text route now verdict rc=0
+  f=$(ledger "$id")
+  lock=$(lock_path "$id")
+  fm_lock_try_acquire "$lock" || return 0
+  now=$(date +%s)
+  while IFS=$TAB read -r key st at wk wkey wp cap text; do
+    [ -n "$key" ] || continue
+    if [ "$st" = sending ]; then
+      reroute "$id" "$key" "$wk" "$wkey" "$wp" "an earlier attempt to type it was interrupted before its submit was confirmed, so it may or may not be on screen; it is not typed again" || rc=1
+      continue
+    fi
+    route=$(route_now "$id")
+    [ "$route" != hold ] || break
+    if [ "$route" = reroute ]; then
+      reroute "$id" "$key" "$wk" "$wkey" "$wp" "the captain is no longer driving this worker" || rc=1
+      continue
+    fi
+    if [ "$cap" != - ] && [ -f "$cap/received" ]; then
+      mark "$id" delivered "$key" "the worker's own await already received this hold"
+      continue
+    fi
+    endpoint_ready "$id"
+    case $? in
+      2) reroute "$id" "$key" "$wk" "$wkey" "$wp" "$EP_WHY; the captain is driving it, so tell him in chat" || rc=1
+         continue ;;
+      1) if [ $((now - at)) -ge "$DEFER_MAX" ]; then
+           reroute "$id" "$key" "$wk" "$wkey" "$wp" "it waited $(( (now - at) / 60 ))m because $EP_WHY; the captain is driving it, so tell him in chat" || rc=1
+           continue
+         fi
+         break ;;
+    esac
+    [ "$cap" = - ] || printf '%s\n' "$key" > "$cap/woken" 2>/dev/null || true
+    mark "$id" sending "$key"
+    verdict=$(fm_backend_send_text_submit "$EP_BACKEND" "$EP_TARGET" "$text" "$RETRIES" "$SEND_SLEEP" "$SETTLE" "$EP_LABEL" 2>/dev/null)
+    case "$verdict" in
+      empty) mark "$id" delivered "$key" "typed into $EP_TARGET" ;;
+      send-failed) mark "$id" unsent "$key" "the window refused the text" ;;
+      *) reroute "$id" "$key" "$wk" "$wkey" "$wp" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" || rc=1 ;;
+    esac
+    break
+  done < <(pending_of "$f")
+  fm_lock_release "$lock"
+  return "$rc"
+}
+
+cmd_deliver() {
+  local f id rc=0
+  for f in "$STATE"/*.worker-wake; do
+    [ -f "$f" ] || continue
+    id=${f##*/}; id=${id%.worker-wake}
+    id_valid "$id" || continue
+    deliver_task "$id" || rc=1
+  done
+  return "$rc"
+}
+
+ACTION=$1
+shift
+case "$ACTION" in
+  hold)
+    if [ "$#" != 2 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh hold <task-id> <status-line>" >&2; exit 2; fi
+    cmd_hold "$1" "$2" ;;
+  question)
+    if [ "$#" != 4 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh question <task-id> <run-id> <question-id> <payload>" >&2; exit 2; fi
+    cmd_question "$@" ;;
+  deliver)
+    [ "$#" = 0 ] || { echo "usage: fm-worker-wake.sh deliver" >&2; exit 2; }
+    cmd_deliver ;;
+  list)
+    if [ "$#" != 1 ] || ! id_valid "$1"; then echo "usage: fm-worker-wake.sh list <task-id>" >&2; exit 2; fi
+    [ ! -f "$(ledger "$1")" ] || pending_of "$(ledger "$1")" ;;
+  *) usage >&2; exit 2 ;;
+esac

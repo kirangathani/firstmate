@@ -146,6 +146,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-nm-db-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-nm-db-lib.sh"
+# shellcheck source=bin/fm-ack-lib.sh
+. "$SCRIPT_DIR/fm-ack-lib.sh"
 
 NM_DB=${FM_NM_QUESTIONS_DB:-$HOME/.no-mistakes/state.sqlite}
 NM_HOME_DIR=${FM_NM_QUESTIONS_NM_HOME:-${NM_HOME:-$HOME/.no-mistakes}}
@@ -433,8 +435,19 @@ read_task_record() {  # <task-id>
   return 0
 }
 
+REMEDY='NM QUESTION REMEDY: put each one to the captain as a multiple choice - bin/fm-nm-questions.sh list <task-id> prints the question and its own options - then answer it with bin/fm-nm-questions.sh answer, which tells the reviewer directly.'
+
+# 0 when <id>'s new questions belong in its own window: the captain is driving
+# it, with no captain pause or upstream wait standing, the same precedence the
+# watcher's partition and bin/fm-worker-wake.sh apply.
+worker_owns_questions() {  # <task-id>
+  fm_captain_paused "$STATE" "$1" && return 1
+  fm_upstream_waiting "$STATE" "$1" && return 1
+  fm_captain_driven "$STATE" "$1"
+}
+
 cmd_surface() {
-  local meta id run dir qfile sig marker fresh any=0 qid text opts file lineno
+  local meta id run dir qfile sig marker fresh to_worker qline any=0 qid text opts file lineno
   local root root_sig cached_root='' root_changed=0 root_cache
   [ -d "$STATE" ] || return 0
   root=$(evidence_root)
@@ -469,18 +482,30 @@ cmd_surface() {
     [ "$sig" != "$REC_SIG" ] || continue
 
     fresh=''
+    to_worker=''
     if read_conversation "$dir"; then
       while IFS=$TAB read -r qid text opts file lineno; do
         [ -n "$qid" ] || continue
         case "$NL$REC_SEEN" in
           *"$NL$run$TAB$qid$NL"*) continue ;;
         esac
+        qline=$(printf 'NM QUESTION: %s is waiting on an answer to review question %s: %s' "$id" "$qid" "$text"
+          [ -z "$opts" ] || printf ' (options: %s)' "$(printf '%s' "$opts" | tr "$US" '|' | sed 's/|/ | /g')")
+        # While the captain drives this worker the question goes to the worker's
+        # own window rather than to firstmate; bin/fm-worker-wake.sh owns that
+        # delivery and hands it back to firstmate if his control ends first.
+        # Queued BEFORE it is recorded as surfaced, and printed for firstmate
+        # instead if the queue refuses, so a question is never swallowed.
+        [ -n "$to_worker" ] || { worker_owns_questions "$id" && to_worker=yes || to_worker=no; }
+        if [ "$to_worker" = yes ] && FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+            "$SCRIPT_DIR/fm-worker-wake.sh" question "$id" "$run" "$qid" "check: $qline $REMEDY" >/dev/null 2>&1; then
+          :
+        else
+          any=1
+          printf '%s\n' "$qline"
+        fi
         REC_SEEN="$REC_SEEN$run$TAB$qid$NL"
         fresh="$fresh$run$TAB$qid$NL"
-        any=1
-        printf 'NM QUESTION: %s is waiting on an answer to review question %s: %s' "$id" "$qid" "$text"
-        [ -z "$opts" ] || printf ' (options: %s)' "$(printf '%s' "$opts" | tr "$US" '|' | sed 's/|/ | /g')"
-        printf '\n'
       done <<EOF
 $(open_entries)
 EOF
@@ -506,7 +531,7 @@ EOF
   # EVERY line starts with the same marker, for the reason bin/fm-nm-stall.sh's
   # footer gives: a relay that allowlists lines by marker must not be able to
   # strip the remedy off a finding.
-  [ "$any" = 1 ] && printf 'NM QUESTION REMEDY: put each one to the captain as a multiple choice - bin/fm-nm-questions.sh list <task-id> prints the question and its own options - then answer it with bin/fm-nm-questions.sh answer, which tells the reviewer directly.\n'
+  [ "$any" = 1 ] && printf '%s\n' "$REMEDY"
   return 0
 }
 
