@@ -73,7 +73,7 @@ fake_hold() {  # <status-fixture> <line-body>
   HOLD_CAP=$cap
 }
 ww() {
-  FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$LAB/tmp" FM_WORKER_WAKE_QUIET_SECS=0 \
+  FM_WORKER_WAKE_DB="$LAB/no-such.sqlite" FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$LAB/tmp" FM_WORKER_WAKE_QUIET_SECS=0 \
     "$ROOT/bin/fm-worker-wake.sh" "$@"
 }
 

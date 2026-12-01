@@ -209,7 +209,11 @@ grant() {
     || fail "could not mint a signed exemption"
 }
 
+# Every case reads its own no-mistakes database, never the operator's real one,
+# which may hold runs on this task's branch: WW_DB names a fixture, and the
+# default names none, so the replaced-run check stays out of the way.
 ww() {  # <args...>
+  FM_WORKER_WAKE_DB="${WW_DB:-$C/no-such.sqlite}" \
   FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_QUIET_SECS=0 \
     FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" "$@"
 }
@@ -263,7 +267,8 @@ if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then cat "$FIXTURES/axi-status
 exit 0
 EOF
   chmod +x "$C/bin/no-mistakes"
-  ( cd "$C/repo" && PATH="$C/bin:$PATH" FM_HOME="$H" FM_TASK_TMP_OVERRIDE="$C/tmp" "$ATTACH" "$TASK" ) \
+  ( cd "$C/repo" && PATH="$C/bin:$PATH" FM_HOME="$H" FM_TASK_TMP_OVERRIDE="$C/tmp" \
+      FM_WORKER_WAKE_DB="$C/no-such.sqlite" "$ATTACH" "$TASK" ) \
     > "$C/attach.out" 2>&1 || fail "the attach owner refused the hold: $(cat "$C/attach.out")"
   wait_file_has "$ST/$TASK.status" 'parked at review' || fail "the hold never recorded its return"
 }
@@ -273,6 +278,7 @@ start_watch() {
   PATH="$SHIM:$PATH" FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" \
     FM_POLL=0.5 FM_SIGNAL_GRACE=0.5 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_NM_QUESTIONS_DB="$C/no-such.sqlite" FM_NM_QUESTIONS_EVIDENCE_ROOT="$C/evidence" \
+    FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
     FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_SLEEP=0.4 "$WATCH" > "$C/watch.out" 2>"$C/watch.err" &
   WATCH_PID=$!
   WATCH_PIDS+=("$WATCH_PID")
@@ -472,19 +478,19 @@ test_a_recent_keystroke_or_copy_mode_defers_the_update() {
   printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$TGT" 'keys:0' '@1' > "$C/clients"
   fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
   ww hold "$TASK" "$HOLD_LINE" >/dev/null
-  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed while the captain was pressing keys in the window"
   assert_contains "$(deferred_why)" 'pressed a key' "the keystroke deferral reason was not recorded"
   tmux copy-mode -t "$TGT"
-  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=0 \
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
   [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a window scrolled back in copy mode"
   assert_contains "$(deferred_why)" 'copy mode' "the copy-mode deferral reason was not recorded"
   [ "$(tmux display-message -p -t "$TGT" '#{pane_in_mode}')" = 1 ] || fail "the delivery disturbed copy mode"
   tmux send-keys -t "$TGT" -X cancel
   printf '%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 60 ))" "$TGT" 'keys:0' '@1' > "$C/clients"
-  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 FM_WORKER_WAKE_DB="$C/no-such.sqlite" \
     FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" deliver >/dev/null
   wait_wake_lines 1 || fail "the update never arrived once the window was quiet and out of copy mode: $(deferred_why)"
   end_case
@@ -609,6 +615,92 @@ test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate() {
   pass "an update the window cannot take within the bound reaches firstmate with the reason, draft untouched"
 }
 
+# --- the Attachments incident (2026-12-01) -----------------------------------
+#
+# eln-attachments-as-file-objects-store-ea-72: run 01M8SGM5A5PYGYNFR9734GCK12
+# parked at review at 19:32:46, the worker put it to the captain in its own window
+# at 19:33:05, he answered under review4 at 19:38:32, the pipeline replaced the run
+# on commit 782a013d at 19:45:31, and the wake was still typed at 19:46:48. Neither
+# the worker's own ask nor the replacement writes an nm-run status line.
+
+# A runs table in the live schema's column order, trimmed to what is read.
+make_runs_db() {  # <path> <id:status:created_at>...
+  local db=$1 r rows=
+  shift
+  for r in "$@"; do
+    rows="$rows('${r%%:*}','fm/$TASK','$(printf '%s' "$r" | cut -d: -f2)',$(printf '%s' "$r" | cut -d: -f3)),"
+  done
+  sqlite3 "$db" "CREATE TABLE runs (id TEXT PRIMARY KEY, branch TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL);
+    INSERT INTO runs VALUES ${rows%,};"
+}
+
+test_a_review_the_worker_already_put_to_the_captain_is_dropped() {
+  new_case asked
+  grant
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  printf '[t=%s] needs-decision [key=review4]: asked the captain in this window - f1 list inline-image holders\n' "$(date +%s)" >> "$ST/$TASK.status"
+  printf '[t=%s] resolved [key=review4]: captain chose f1 list inline holders\n' "$(date +%s)" >> "$ST/$TASK.status"
+  local out
+  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
+  [ -z "$out" ] || fail "a review already put to the captain was handed to firstmate: $out"
+  [ "$(wake_lines)" = 0 ] || fail "a review already put to the captain was typed again"
+  assert_grep 'already put this review to the captain' "$ST/$TASK.worker-wake" "the drop did not say why"
+  [ ! -s "$ST/.wake-queue" ] || fail "firstmate was woken for a review already in front of the captain"
+  end_case
+  pass "a delayed wake for a review the worker already put to the captain is dropped, not typed or escalated"
+}
+
+test_a_replaced_run_is_dropped_and_its_replacement_still_wakes() {
+  command -v sqlite3 >/dev/null 2>&1 || { echo "skip: sqlite3 not found"; return 0; }
+  new_case replaced
+  grant
+  local next=01M8SJ8487WSRZ2WN89TBNZ4FY out
+  WW_DB="$C/state.sqlite"
+  make_runs_db "$WW_DB" "$RUN:cancelled:1000" "$next:running:2000"
+  tmux send-keys -t "$TGT" -l 'half a thought'
+  sleep 0.3
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
+  [ -z "$out" ] || fail "a replaced run's wake was escalated to firstmate: $out"
+  assert_grep "replaced run $RUN with run $next" "$ST/$TASK.worker-wake" "the replaced run's wake was not dropped with its reason"
+  tmux send-keys -t "$TGT" Enter
+  sleep 1
+  sleep 1
+  fake_hold "$FIXTURES/axi-status-parked.toon" "needs-decision [key=nm-run]: run $next parked at review (awaiting_approval) - respond through $ATTACH $TASK --respond"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the replacement run's new review never reached the window: $(cat "$ST/$TASK.worker-wake")"
+  assert_contains "$(cat "$C/submitted.log")" "run $next is parked at review" "the window was woken for the wrong run"
+  [ "$(wake_lines)" = 1 ] || fail "the window was woken other than once"
+  [ ! -s "$ST/.wake-queue" ] || fail "firstmate was woken during the replaced-run case"
+  unset WW_DB
+  end_case
+  pass "a wake for a run the pipeline replaced is dropped, and the replacement's new review still reaches the window"
+}
+
+test_an_ended_run_gate_is_dropped_but_its_outcome_is_not() {
+  command -v sqlite3 >/dev/null 2>&1 || { echo "skip: sqlite3 not found"; return 0; }
+  new_case ended
+  grant
+  WW_DB="$C/state.sqlite"
+  make_runs_db "$WW_DB" "$RUN:cancelled:1000"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  assert_grep "records run $RUN as cancelled" "$ST/$TASK.worker-wake" "a gate on an ended run was not dropped"
+  sqlite3 "$WW_DB" "UPDATE runs SET status = 'completed';"
+  sleep 1
+  fake_hold "$FIXTURES/axi-status-parked.toon" "resolved [key=nm-run]: run $RUN passed"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "a completed run's outcome was dropped instead of delivered"
+  unset WW_DB
+  end_case
+  pass "a gate on a run the pipeline ended is dropped, while that run's own outcome is still delivered"
+}
+
 # --- what counts as a new event ---------------------------------------------
 
 test_changed_findings_wake_and_duplicates_do_not() {
@@ -702,6 +794,9 @@ test_a_window_with_no_agent_hands_the_update_to_firstmate
 test_an_interrupted_delivery_is_never_typed_twice
 test_an_unconfirmed_submit_is_not_retyped
 test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate
+test_a_review_the_worker_already_put_to_the_captain_is_dropped
+test_a_replaced_run_is_dropped_and_its_replacement_still_wakes
+test_an_ended_run_gate_is_dropped_but_its_outcome_is_not
 test_changed_findings_wake_and_duplicates_do_not
 test_a_reviewer_question_reaches_the_captain_driven_window
 test_a_superseded_update_is_dropped_not_typed

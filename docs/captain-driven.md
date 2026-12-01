@@ -81,6 +81,8 @@ The hold types that line itself the moment it records the return, and the watche
 It types only when the worker's input row is empty, outside copy mode, and with no keystroke in that window for a few seconds, and it never moves the captain's view.
 A claude worker is typed into even mid-turn, because claude queues the line and hands it to the model at its next break; every other runtime still waits for its turn to end.
 Each pass that does not type records why in the ledger.
+Before any typing or hand-back it drops a wake that is no longer actionable: the run moved on in the status log, the worker already put that review to the captain in its window, or the pipeline's own database shows the run replaced or ended.
+On 2026-12-01 eln-attachments-as-file-objects-store-ea-72's wake for run 01M8SGM5A5PYGYNFR9734GCK12 was typed at 19:46:48, after the worker had asked the captain at 19:33:05, he had answered at 19:38:32, and run 01M8SJ8487WSRZ2WN89TBNZ4FY had replaced it at 19:45:31; replayed against its own records, the wake is now dropped on either fact alone.
 It holds the event while a captain pause or upstream wait stands, and hands it to firstmate, with the reason, when his control ends first, when the window or its agent is gone, when a delivery was interrupted or not confirmed, or when the window could not take it within its bound.
 A run that fails, an unreachable daemon, and the worker's own blockers still reach firstmate through the blocker route above.
 

@@ -51,7 +51,9 @@
 #   question  run and question id
 # `queue` refuses a key the ledger already holds in any state. An entry that is
 # moot by the time it could be typed - a later nm-run line shows the run moved
-# on, or the reviewer no longer holds the question open - is dropped instead, so
+# on, the worker already put that gate to the captain in its window, the
+# pipeline replaced the run, or the reviewer no longer holds the question open -
+# is dropped instead, so
 # a backlog that built up while nothing was delivering never puts an answered
 # decision to the captain again (entry_stale).
 #
@@ -130,6 +132,8 @@
 #   FM_WORKER_WAKE_RETRIES / FM_WORKER_WAKE_SLEEP / FM_WORKER_WAKE_SETTLE
 #                               submit verification (default 3 / 0.5 / 0.3)
 #   FM_TASK_TMP_OVERRIDE        the task temp root holding hold captures (tests)
+#   FM_WORKER_WAKE_DB           no-mistakes state database read for a replaced run
+#                               (default ~/.no-mistakes/state.sqlite, read-only)
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -155,6 +159,9 @@ esac
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$SCRIPT_DIR/fm-tmux-lib.sh"
+# shellcheck source=bin/fm-nm-db-lib.sh
+. "$SCRIPT_DIR/fm-nm-db-lib.sh"
+NM_DB=${FM_WORKER_WAKE_DB:-$HOME/.no-mistakes/state.sqlite}
 
 QUIET=${FM_WORKER_WAKE_QUIET_SECS:-10}
 DEFER_MAX=${FM_WORKER_WAKE_DEFER_MAX:-900}
@@ -294,25 +301,54 @@ mark() {  # <id> <state> <key> [note]
 }
 
 # Why an entry no longer needs telling to anyone, printed with exit 0, or exit 1
-# when it still does. A hold return is moot once a later nm-run line in the
-# status log shows the run moved on - another return, or the worker's own
-# respond - because that later line is its own entry and the worker needs only
-# the newest. A question is moot once the reviewer's own conversation for that
-# same run no longer holds it open; when the open set cannot be read for that
-# run, it is still delivered, because asking twice beats not asking.
+# when it still does. Checked before every typing, reroute and escalation, so a
+# wake that waited is re-judged when it could finally go. A hold return is moot:
+#   - once a later nm-run line in the status log shows the run moved on (another
+#     return, or the worker's own respond), because that later line is its own
+#     entry and the worker needs only the newest;
+#   - for a gate, once the worker itself recorded after it that it put a decision
+#     to the captain in this window (`needs-decision [key=...]: asked the captain
+#     in this window`), because the review is already in front of him;
+#   - once the pipeline's own database shows a newer run on the task's branch, or,
+#     for a gate or an elapsed wait, shows the run itself ended, since a replaced
+#     or ended run writes no status line of its own here.
+# Measured 2026-12-01 on eln-attachments-as-file-objects-store-ea-72: run
+# 01M8SGM5A5PYGYNFR9734GCK12 parked at 19:32:46, the worker asked the captain at
+# 19:33:05, he answered at 19:38:32, run 01M8SJ8487WSRZ2WN89TBNZ4FY replaced it
+# at 19:45:31, and the wake was still typed at 19:46:48.
+# A question is moot once the reviewer's own conversation for that same run no
+# longer holds it open. When a fact cannot be read (no database, no sqlite3),
+# the entry is still delivered, because asking twice beats not asking.
 entry_stale() {  # <id> <key> <wake-payload>
-  local id=$1 key=$2 wp=$3 line run qid out
+  local id=$1 key=$2 wp=$3 line run qid out kind newest st
   case "$key" in
     gate:*|elapsed:*|outcome:*)
       line=${wp#"signal: $id | "}
-      [ -f "$STATE/$id.status" ] || return 1
-      STOP=$line awk '
-        found { b = $0; sub(/^\[t=[0-9]+\] /, "", b)
-          if (b ~ /^(needs-decision|paused|resolved|blocked) \[key=nm-run\]:/) { s = 1; exit }
-          next }
-        $0 == ENVIRON["STOP"] { found = 1 }
-        END { exit !s }' "$STATE/$id.status" || return 1
-      printf 'a later line in the status log moved the run on'
+      kind=${key%%:*}
+      run=${key#*:}; run=${run%%:*}
+      if [ -f "$STATE/$id.status" ]; then
+        out=$(STOP=$line GATE=$kind awk '
+          found { b = $0; sub(/^\[t=[0-9]+\] /, "", b)
+            if (b ~ /^(needs-decision|paused|resolved|blocked) \[key=nm-run\]:/) { print "moved"; exit }
+            if (ENVIRON["GATE"] == "gate" && b ~ /^needs-decision \[key=[^]]+\]: asked the captain in this window/) { print "asked"; exit }
+            next }
+          $0 == ENVIRON["STOP"] { found = 1 }' "$STATE/$id.status")
+        case "$out" in
+          moved) printf 'a later line in the status log moved the run on'; return 0 ;;
+          asked) printf 'the worker already put this review to the captain in its window'; return 0 ;;
+        esac
+      fi
+      newest=$(fm_nm_db_run_for_branch "$NM_DB" "fm/$id" 2>/dev/null) || return 1
+      if [ "$newest" != "$run" ]; then
+        printf 'the pipeline replaced run %s with run %s' "$run" "$newest"
+        return 0
+      fi
+      [ "$kind" != outcome ] || return 1
+      st=$(sqlite3 "file:$NM_DB?mode=ro" "SELECT status FROM runs WHERE id = '$(fm_nm_db_lit "$run")';" 2>/dev/null) || return 1
+      case "$st" in
+        cancelled|failed|completed) printf 'the pipeline records run %s as %s' "$run" "$st"; return 0 ;;
+      esac
+      return 1
       ;;
     question:*)
       run=${key#question:}; qid=${run#*:}; run=${run%%:*}
