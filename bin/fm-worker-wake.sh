@@ -449,6 +449,15 @@ endpoint_ready() {  # <id>
   esac
 }
 
+# The endpoint's input row as it reads now, for a record that has to say what
+# the classifier saw. tmux only: the other backends' readers are their own.
+input_row() {
+  local y
+  [ "$EP_BACKEND" = tmux ] || { printf 'not read on %s' "$EP_BACKEND"; return 0; }
+  y=$(tmux display-message -p -t "$EP_TARGET" '#{cursor_y}' 2>/dev/null) || { printf 'unreadable'; return 0; }
+  tmux capture-pane -p -t "$EP_TARGET" -S "$y" -E "$y" 2>/dev/null | cut -c1-160
+}
+
 # Record why an entry was not typed this pass, once per distinct reason: a pass
 # runs every watcher cycle, so an unchanged reason is not repeated, and digits
 # are ignored so a keystroke age ticking up is the same reason.
@@ -504,7 +513,7 @@ deliver_task() {  # <id>
     case "$verdict" in
       empty) mark "$id" delivered "$key" "typed into $EP_TARGET" ;;
       send-failed) mark "$id" unsent "$key" "the window refused the text" ;;
-      *) mark "$id" dropped "$key" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}); it is not typed again" ;;
+      *) mark "$id" dropped "$key" "it was typed into the window but the submit was not confirmed (${verdict:-no verdict}; its input row read: $(input_row)); it is not typed again" ;;
     esac
     break
   done < <(pending_of "$f")
@@ -529,6 +538,9 @@ cmd_own() {  # <id> <line|""> <once:0|1>
   fi
   started=$(date +%s)
   while :; do
+    # A queued return is typed first, then the run is read for new questions,
+    # which the same pass then types if the return left the window free.
+    [ -z "$line" ] || deliver_task "$id" || true
     [ "$(route_now "$id")" != deliver ] || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-nm-questions.sh" surface --task "$id" >/dev/null 2>&1 || true
     deliver_task "$id" || true
