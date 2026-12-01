@@ -883,6 +883,7 @@ pass "a reported open PR ends building when its head is an ancestor of the task 
 
 : > "$TMP_ROOT/gh-args.txt"
 reported_read "$R_HOME/open.json" --no-ci
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 [ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.url == null and
   .pr.reported.url != null and .steps[0].status == "unknown"' "$R_HOME/out.json" >/dev/null ||
   fail "the offline refresh queried GitHub or claimed a reported PR was verified"
@@ -890,6 +891,7 @@ pass "an offline refresh keeps reported delivery unverified without querying Git
 
 # Each variant changes one of the identity checks, keeping the same PR URL.
 unrelated=$(git -C "$R_WT" -c user.name=fixture -c user.email=fixture@example.invalid commit-tree 'HEAD^{tree}' -m unrelated)
+# shellcheck disable=SC2016  # $other is jq's own variable, bound by --arg.
 for change in '.headRefName="fm/another"' '.headRepository.nameWithOwner="fork/firstmate"' \
     '.createdAt="2020-01-01T00:00:00Z"' '.headRefOid=$other'; do
   jq --arg other "$unrelated" "$change" "$R_HOME/open.json" > "$R_HOME/mismatch.json"
@@ -902,6 +904,7 @@ pass "a different head branch, fork, earlier run or unrelated commit fails PR ve
 git -C "$R_WT" checkout -qb recycled
 : > "$TMP_ROOT/gh-args.txt"
 reported_read "$R_HOME/open.json"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 [ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0].pr.url == null' "$R_HOME/out.json" >/dev/null ||
   fail "a recycled worktree verified a PR for its previous task"
 pass "a recycled worktree cannot verify an earlier task branch still in the repository"
@@ -911,6 +914,7 @@ printf 'working: quoted a previous done: PR %s\n' "$R_URL" > "$R_STATUS"
 # The prose link is never read; the row's own branch query is the only read, and
 # this fake answers it with a non-list, so the lookup reports itself failed.
 reported_read "$R_HOME/open.json"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 ! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.reported == null and .pr.url == null
   and .pr.lookup.result == "failed"' "$R_HOME/out.json" >/dev/null ||
   fail "a link embedded in status prose was treated as a delivery report"
@@ -990,6 +994,7 @@ n_read "$N_HOME/open-pending.json"
 jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .ci.pr_state == "OPEN"
   and .ci.pending == 1 and .steps[0].status == "completed"' "$N_HOME/out.json" >/dev/null ||
   fail "an open PR reported by a working: line, with a check still pending, did not reach the empty-record row"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 grep -q -- '--repo kirangathani/no-mistakes' "$TMP_ROOT/gh-args.txt" && ! grep -q 'pr list' "$TMP_ROOT/gh-args.txt" ||
   fail "the reported PR was not read by its exact repository and URL alone"
 pass "an empty record shows the PR a working: line reported at open time, checks still pending"
@@ -1010,6 +1015,7 @@ printf '[t=1796146467] working: PR https://github.com/kirangathani/firstmate/pul
 cp "$N_STATUS" "$N_HOME/state/observed.status"
 cp "$N_HOME/state/wrong.status" "$N_STATUS"
 n_read "$N_HOME/merged.json"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 ! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.url == null
   and (.pr.reported.unverified | test("not this task.s repository"))' "$N_HOME/out.json" >/dev/null ||
   fail "a same-number PR in another repository was read or drawn as the task's own"
@@ -1037,6 +1043,7 @@ jq -e '.agents[0] | .pr.url == null and .pr.lookup.result == "failed"
 pass "a failed GitHub lookup is reported apart from a confirmed absence"
 
 n_read "$N_HOME/merged.json" --no-ci
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 [ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.url == null and .pr.lookup == null' "$N_HOME/out.json" >/dev/null ||
   fail "the offline refresh asked GitHub for the branch's PRs"
 pass "an offline refresh makes no branch query"

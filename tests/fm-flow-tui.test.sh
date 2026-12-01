@@ -883,6 +883,7 @@ pass "a merged PR with no checks reports the merge and is not counted ready"
 # "not reached" on its pre-merge cell either: nobody knows whether it is open.
 # The placeholder keeps the viewer's path out of argv[1], which its own
 # entry-point guard reads as "run me" and then exits on the empty stdin.
+# shellcheck disable=SC2016  # the script is JavaScript; bash expands nothing in it.
 zc_verdicts=$(node --input-type=module -e '
   const m = await import(process.argv[2]);
   const unread = JSON.parse(process.argv[3]);
@@ -2259,6 +2260,7 @@ pass "a row with no pipeline carries its upstream wait beside its own caption, a
 # A failed GitHub branch lookup is not a confirmed absence: GitHub could not be
 # read, so the CI caption says the PR is unknown, and only an answered lookup
 # with no PR may say "no PR" (bin/fm-flow-snapshot.sh lookup_branch_pr).
+# shellcheck disable=SC2016  # the script is JavaScript; bash expands nothing in it.
 lookup_captions=$(node --input-type=module -e '
   const m = await import(process.argv[2]);
   const failed = JSON.parse(process.argv[3]);
