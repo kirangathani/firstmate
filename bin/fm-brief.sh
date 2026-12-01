@@ -395,6 +395,11 @@ Follow the guidance no-mistakes itself provides for the mechanics: it loads when
 
 **REVIEW findings are yours to fix, in your own worktree.** You wrote the code, so you fix it: edit, commit and push on your branch while the run is parked at review.
 That push supersedes the parked run and a fresh, cold reviewer re-reads the result, which is the independence the pipeline is actually built on - so a mid-run commit for a review finding is the expected path, not a fault, and you do not need \`--instructions\` for a fix you apply yourself.
+**Check who holds the branch before you edit.** Read \`branch_sync.pipeline\` in \`no-mistakes axi status\` first: a local commit supersedes the run only while \`current_head\` equals \`submitted_head\` or \`pushed_head\`.
+When it differs from both, the pipeline holds unpublished commits of its own (its rebase step merged the base into its private copy, for example), the CLI refuses the next launch, and the gate line and \`--await\` both say so.
+Then do not commit locally: answer the gate with \`$NM_ATTACH_CMD $ID --respond --action fix --findings <ids> --instructions "<the fix and its reasoning>"\`, which keeps the pipeline's commits and this run's pinned intent.
+If you already committed a fix, keep that commit: never reset, amend, rebase, abort or force push to get rid of it.
+Carry its change in the \`--instructions\` of that same response, and once the run publishes, reconcile your branch only through \`no-mistakes axi sync --check\` and the exact \`branch_sync.next_action.command\` it prints; if that is blocked, report \`blocked:\` with the \`branch_sync\` state.
 Everything else the pipeline still owns: a TEST, DOCUMENT or LINT finding is applied by the pipeline's own fixer through the gate, so do not hand-edit those while a run is active.
 Escalating a decision is unchanged whichever kind it is (see the ask-user rules below).
 
@@ -420,6 +425,8 @@ Six firstmate-specific rules layer on top of that guidance:
   So after every returned hold, read the line it appended and go straight on - never stop here and wait to be woken:
   - \`needs-decision [key=nm-run]: run {id} parked at {step}\` - the run will not move until it is answered. Answer it with \`--respond\` (escalating first when the rules above make it the captain's or firstmate's), and that \`--respond\` is itself the next attach.
   - \`paused [key=nm-run]: run {id} still {status} at {step} after {wait}; reattach\` - the wait elapsed with the run still live and healthy. **That line is addressed to YOU, not to firstmate**, which reads a \`paused:\` pane as an external wait that clears on its own and will deliberately leave you alone. Re-attach plainly, at once, with \`$NM_ATTACH_CMD $ID\`.
+  - \`blocked [key=nm-run]: the pipeline refused this attach\` - nothing was started or reattached, so the run it names is not your attach's outcome.
+    Do what the line says (it carries the CLI's own error and next action), never improvise a reset, abort or force push.
   - \`resolved\` or \`blocked [key=nm-run]\` - terminal. The loop is over; carry on with the steps below.
   You never have to weigh up whether a re-attach is wanted, because the owner decides: it refuses a second attach while a hold is still live and prints that hold's pid and log instead. An unnecessary re-attach costs one refused command; a missing one costs the whole run.
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.

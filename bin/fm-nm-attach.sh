@@ -123,8 +123,13 @@
 #       pane must not be escalated as a possible wedge.
 #   blocked [key=nm-daemon]: daemon unreachable while attached to run <id>
 #       Its own key, because a dead daemon is not this run's gate.
+#   blocked [key=nm-run]: the pipeline refused this attach (rc=<n>) and drove no run: <error>; ...
+#       The CLI refused before driving (a nonzero drive with only an error and
+#       no run block, whose status run was not submitted from this commit), so
+#       the status read describes an earlier run and must not become its gate.
+#       It carries the CLI's own next action, and PIPELINE CUSTODY's way forward.
 #
-# This is the brief's `gate:`/`outcome:`/`elapsed:` triple mapped onto verbs the
+# The first five are the brief's `gate:`/`outcome:`/`elapsed:` triple mapped onto verbs the
 # classifier already supports, which the task asked for explicitly; a new class
 # would need both consumers of that library taught about it.
 #

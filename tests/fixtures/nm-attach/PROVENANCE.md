@@ -67,3 +67,10 @@ It is composed because a gate carrying reviewer questions has never been recorde
 
 The description column and the `review-1`/`review-2`/`review-3` rows are placeholders.
 The routing under test reads only the id, severity and action columns.
+
+## A launch refused while the pipeline holds unpublished commits
+
+[F] `axi-drive-refused-pipeline-owned.toon` is the stdout of a real `axi run --intent <pinned> --wait 3h` that exited 1 on no-mistakes v1.85.2-11-ged1a908 on 2026-12-01, with its trailing `help[2]:` block dropped.
+[F] `axi-status-parked-branch-sync.toon` is `axi-status-parked.toon` with a `head_sha:` line and that same `branch_sync:` block inserted before `gate:`, which is where the real status read after that refusal printed it.
+Every identifier is replaced: the branch is this suite's fixture task, the run id is `axi-status-parked.toon`'s, the remote URL is a placeholder, and the heads are the `@LOCAL@`, `@SUBMITTED@`, `@CURRENT@` and `@CURRENT8@` tokens that `tests/fm-nm-attach.test.sh`'s `refusal_case` fills from each case's own throwaway repository.
+The captured project's content and findings are private and are not copied here.
