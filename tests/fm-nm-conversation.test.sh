@@ -51,6 +51,8 @@ write_transcript() {  # <file>
 {"type":"attachment","timestamp":"1970-01-01T00:20:13.000Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Attachments are a follow-up PR, not now.","timestamp":"1970-01-01T00:20:13.000Z"}}
 {"type":"attachment","timestamp":"1970-01-01T00:20:14.000Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"peer"},"isMeta":true,"prompt":"PEER-QUEUED"}}
 {"type":"user","timestamp":"1970-01-01T00:20:15.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"Please   rebase on main\\nand push."}}
+{"type":"assistant","timestamp":"1970-01-01T00:20:16.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"ask1","name":"AskUserQuestion","input":{"questions":[{"question":"When should a snapshot be pinned?","options":[{"label":"Planning done"},{"label":"UNCHOSEN-OPTION"}]}]}}]}}
+{"type":"user","timestamp":"1970-01-01T00:20:17.000Z","toolUseResult":{"answers":{"When should a snapshot be pinned?":"Planning done, marked done and signed"},"annotations":{"When should a snapshot be pinned?":{"notes":"and on sign-off","preview":"OPTION-PREVIEW"}}},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ask1","content":"User has answered your questions"}]}}
 EOF
 }
 
@@ -71,7 +73,7 @@ test_keeps_only_captain_and_dispatcher_words() {
   build "$dir"
   expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
   out=$(cat "$dir/conversation.jsonl")
-  for leak in ASSISTANT-PROPOSAL TOOL-OUTPUT PEER-MESSAGE NOTIFICATION META-RECORD SIDECHAIN-PROMPT EMAIL-BODY ONLY-PASTED PEER-QUEUED /clear 'xoxb-' 'autonomous worker agent'; do
+  for leak in UNCHOSEN-OPTION OPTION-PREVIEW ASSISTANT-PROPOSAL TOOL-OUTPUT PEER-MESSAGE NOTIFICATION META-RECORD SIDECHAIN-PROMPT EMAIL-BODY ONLY-PASTED PEER-QUEUED /clear 'xoxb-' 'autonomous worker agent'; do
     assert_not_contains "$out" "$leak" "the conversation carries '$leak', which must never reach the model"
   done
   out=$(turn_texts "$dir/conversation.jsonl")
@@ -81,6 +83,9 @@ test_keeps_only_captain_and_dispatcher_words() {
   assert_contains "$out" $'captain\tAttachments are a follow-up PR, not now.' "a queued (mid-turn) captain message was lost"
   assert_contains "$out" $'dispatcher\t[firstmate worker-wake] run parked' "a firstmate-marked line was not attributed to the dispatcher"
   assert_contains "$out" 'unverified: no firstmate send ledger' "a captain attribution with no ledger must say it is unverified"
+  assert_contains "$out" $'captain\tPlanning done, marked done and signed\nNote: and on sign-off\tthe captain\'s answer to the coding agent\'s AskUserQuestion prompt' \
+    "the captain's answer to the coding agent's question was lost"
+  assert_grep '"context":"When should a snapshot be pinned?"' "$dir/conversation.jsonl" "the answer lost the question it answers"
   assert_contains "$BUILD_OUT" '1 credential(s) redacted' "the summary must count redactions"
   assert_contains "$BUILD_OUT" '4 unverified attribution(s)' "the summary must count only the kept turns it could not verify"
   assert_not_contains "$BUILD_OUT" 'CLI command' "the summary line must never carry turn text"

@@ -32,8 +32,13 @@
 //               "unverified" when no send ledger exists for the task, because a
 //               firstmate message sent before the ledger existed would then be
 //               indistinguishable from the captain's own typing.
-// Assistant turns, tool output, peer and task-notification records are never
-// read into the output at all.
+// One tool result is the captain's input too: his answer to the coding agent's
+// own AskUserQuestion prompt, which Claude Code records as that tool's result.
+// The answer he picked (and any note he typed) becomes a captain turn; the
+// question goes in the turn's `context`, which no-mistakes shows the reconciler
+// but never accepts as a citation, and the options he did not pick are dropped.
+// Every other tool result, every assistant turn, and peer and task-notification
+// records are never read into the output at all.
 //
 // WHAT IT CHANGES. Pasted material (Claude Code's <pasted_content id=...>
 // blocks: emails, logs, documents) is replaced by a marker, because it is
@@ -159,10 +164,12 @@ function textOf(content) {
 
 const dropped = { assistant: 0, tool: 0, meta: 0, non_human: 0, machine: 0, sidechain: 0, pasted_only: 0, launch_brief: 0 };
 
-// One candidate per human-origin record: {at, text, session}.
+// One candidate per human-origin record: {at, text, session}, plus
+// {at, text, context, answer: true} per AskUserQuestion answer.
 function candidates(file) {
   const out = [];
   const session = path.basename(file, ".jsonl");
+  const askIds = new Set();
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     let e;
@@ -173,6 +180,9 @@ function candidates(file) {
     }
     if (e.type === "assistant") {
       dropped.assistant++;
+      // Only the tool name and id are read, to recognise the answer later.
+      const blocks = e.message && Array.isArray(e.message.content) ? e.message.content : [];
+      for (const b of blocks) if (b && b.type === "tool_use" && b.name === "AskUserQuestion") askIds.add(b.id);
       continue;
     }
     let origin;
@@ -180,6 +190,18 @@ function candidates(file) {
     let at = e.timestamp;
     if (e.type === "user") {
       if (e.toolUseResult !== undefined) {
+        const blocks = e.message && Array.isArray(e.message.content) ? e.message.content : [];
+        const result = blocks.find((b) => b && b.type === "tool_result");
+        const r = e.toolUseResult;
+        if (result && askIds.has(result.tool_use_id) && !result.is_error && r && typeof r.answers === "object" && r.answers) {
+          for (const [question, answer] of Object.entries(r.answers)) {
+            if (typeof answer !== "string" || !answer.trim()) continue;
+            const note = r.annotations && r.annotations[question] && r.annotations[question].notes;
+            const text = typeof note === "string" && note.trim() ? `${answer}\nNote: ${note}` : answer;
+            out.push({ at, text, context: question.slice(0, 2000), answer: true });
+          }
+          continue;
+        }
         dropped.tool++;
         continue;
       }
@@ -279,10 +301,20 @@ const all = transcripts
 
 const turns = [];
 let unverified = 0;
+let answers = 0;
 let first = true;
 for (const c of all) {
   const raw = c.text;
   const lead = raw.trimStart();
+  if (c.answer) {
+    const text = redact(stripPasted(raw)).trim();
+    const context = redact(c.context).trim();
+    const turn = { kind: "turn", role: "captain", text, basis: "the captain's answer to the coding agent's AskUserQuestion prompt", context };
+    if (c.at && !Number.isNaN(Date.parse(c.at))) turn.at = new Date(Date.parse(c.at)).toISOString().replace(/\.\d{3}Z$/, "Z");
+    if (text) turns.push(turn);
+    answers++;
+    continue;
+  }
   const isLaunch = first && briefLead.length >= 20 && normalize(raw).startsWith(briefLead);
   first = false;
   if (isLaunch) {
@@ -329,6 +361,7 @@ const provenance = {
   built_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
   dispatcher_ledger: ledgerPresent ? "present" : "absent",
   unverified_captain_turns: unverified,
+  question_answers: answers,
   pasted_omitted: counts.pasted_omitted,
   redactions: counts.redactions,
   dropped: Object.entries(dropped).map(([k, v]) => `${k}=${v}`).join(" "),
@@ -338,5 +371,6 @@ fs.writeFileSync(args.out, body, { mode: 0o600 });
 const captain = turns.filter((t) => t.role === "captain").length;
 console.log(
   `conversation: ${captain} captain and ${turns.length - captain} dispatcher turn(s) from ${sessions.length} session(s); ` +
+    `${answers} of them answers to the coding agent's questions; ` +
     `${counts.redactions} credential(s) redacted, ${counts.pasted_omitted} pasted block(s) omitted, ${unverified} unverified attribution(s); dropped ${provenance.dropped}`,
 );
