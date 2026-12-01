@@ -354,6 +354,10 @@ endpoint_ready() {  # <id>
   # prompt can never be confirmed there and waiting out the bound would only
   # delay the update.
   [ "$EP_BACKEND" != zellij ] || { EP_WHY="its runtime cannot show whether the input box is empty"; return 2; }
+  # Without the pinned fm-<id> label a tmux name can prefix-resolve to another
+  # task's window once this one is gone, and typing there would wake the wrong
+  # session (fm_backend_expected_label_of_meta).
+  [ -n "$EP_LABEL" ] || { EP_WHY="its window name is not pinned to the task, so it cannot be told apart from another"; return 2; }
   fm_backend_target_exists "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL" \
     || { EP_WHY="its window is gone"; return 2; }
   alive=$(fm_backend_agent_alive "$EP_BACKEND" "$EP_TARGET" "$EP_LABEL")
