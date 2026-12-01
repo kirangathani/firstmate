@@ -307,7 +307,31 @@ test_refill_send_that_fails_exits_instead_of_waiting() {
   pass "fm-send strict: a --refill send that fails exits with its error instead of waiting"
 }
 
+# The send ledger is what lets bin/fm-nm-conversation.mjs tell firstmate's own
+# lines in a crewmate transcript from the captain's, so this drives the real
+# send and then the real builder over a transcript holding that text.
+test_a_send_is_ledgered_so_the_conversation_attributes_it_to_the_dispatcher() {
+  local dir fb home log rc out
+  command -v node >/dev/null 2>&1 || { pass "fm-send strict: ledger round trip skipped, node is not installed"; return; }
+  dir="$TMP_ROOT/ledger"; mkdir -p "$dir/projects/-w"
+  fb=$(make_stubs "$dir"); home=$(setup_home ledger); log="$dir/tmux.log"; : > "$log"
+  mkdir -p "$home/data/lane-ok"
+  fm_write_meta "$home/state/lane-ok.meta" "window=sess:fm-lane-ok" "kind=ship" "harness=claude" "worktree=/w" "spawned_at=0"
+  PATH="$fb:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_TMUX_LOG="$log" FM_SEND_SETTLE=0 FM_ARM_POOL_NO_REFILL=1 \
+    "$SEND" fm-lane-ok "rebase on   main and push" >/dev/null 2>&1; rc=$?
+  expect_code 0 "$rc" "the send failed"
+  assert_present "$home/state/lane-ok.sends" "a successful send to a task left no ledger line"
+  printf '%s\n' '{"type":"user","timestamp":"2026-12-01T10:00:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"rebase on main and push"}}' > "$dir/projects/-w/s1.jsonl"
+  node "$ROOT/bin/fm-nm-conversation.mjs" --task lane-ok --state "$home/state" --data "$home/data" --projects "$dir/projects" --out "$dir/conv.jsonl" >/dev/null \
+    || fail "the conversation builder failed"
+  out=$(cat "$dir/conv.jsonl")
+  assert_contains "$out" '"role":"dispatcher","text":"rebase on main and push","basis":"firstmate send ledger"' \
+    "a line fm-send typed was not attributed to the dispatcher"
+  pass "fm-send strict: a send is ledgered, so the conversation attributes it to the dispatcher"
+}
+
 test_exact_lane_id_send_still_works
+test_a_send_is_ledgered_so_the_conversation_attributes_it_to_the_dispatcher
 test_unset_fm_home_fails
 test_unresolvable_target_does_not_tmux_fallback
 test_prefixless_herdr_pane_id_fails

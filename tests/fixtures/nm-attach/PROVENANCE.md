@@ -67,3 +67,13 @@ It is composed because a gate carrying reviewer questions has never been recorde
 
 The description column and the `review-1`/`review-2`/`review-3` rows are placeholders.
 The routing under test reads only the id, severity and action columns.
+
+`axi-status-parked-intent-records.toon` is `axi-status-parked-questions.toon` with the gate moved to the intent step and its findings table replaced by the intent step's decision-record findings, for `bin/fm-nm-attach.sh --await`'s routing of them.
+It is composed because those findings come from the no-mistakes branch `fm/nm-conversation-intent-sync`, which no installed binary carries yet.
+
+| Composed part | Source |
+| --- | --- |
+| the findings table header and row shape | [F] `axi-status-parked-questions.toon` above |
+| the row ids `decision-record-<n>` | [F] `kirangathani/no-mistakes@071824e:internal/pipeline/steps/intent_reconcile.go` line 254 (`fmt.Sprintf("decision-record-%d", i+1)`) |
+| a repository record's row: severity `warning`, action `auto-fix`, the record as `file` | [F] the same file, line 260 |
+| the dispatcher-brief row: severity `info`, action `no-op`, no file | [F] the same file, line 258 |

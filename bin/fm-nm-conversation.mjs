@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+// Build the conversation file `no-mistakes axi run --conversation` reconciles a
+// run's dispatch intent against: the captain's turns in a crewmate window and
+// firstmate's own instructions to that crewmate. Nothing else.
+//
+// WHY. The run's --intent is the brief's `# Task` section, written at dispatch
+// (bin/fm-nm-intent.sh). The captain refines scope in the crewmate window
+// afterwards, and none of that reached the run: on 2026-12-01 a review scored
+// correct code against an outdated goal and asked the captain about decisions
+// he had already made. no-mistakes' intent step now reconciles the two in a
+// separate agent; this script supplies the conversation half.
+//
+// WHAT IT READS. The crewmate's Claude Code session transcripts,
+// <projects>/<mangled worktree>/<session>.jsonl, for every session that began
+// after the task was spawned (state/<id>.meta spawned_at), or the transcripts
+// named with --transcript. Only Claude Code transcripts are understood.
+//
+// WHAT IT KEEPS, and why authorship is not taken from the role marker alone.
+// A transcript "user" record is also every tool result, hook output, injected
+// reminder, peer-agent message, task notification, and every line firstmate
+// typed into the pane. So a turn is eligible only when Claude Code itself
+// stamped it origin.kind == "human" (typed or queued in the terminal), it is not
+// a tool result, meta record, or sidechain, and it is not machine-shaped text.
+// That proves terminal input, not who typed it, so each eligible turn is then
+// attributed:
+//   dispatcher  its text carries a firstmate marker ([firstmate ...] or the
+//               from-firstmate label), or its digest is in state/<id>.sends,
+//               the ledger bin/fm-send.sh appends for every message it submits
+//   omitted     it is the launch prompt (the brief, which already IS the
+//               dispatch intent)
+//   captain     everything else. Its `basis` says what that rests on, and says
+//               "unverified" when no send ledger exists for the task, because a
+//               firstmate message sent before the ledger existed would then be
+//               indistinguishable from the captain's own typing.
+// Assistant turns, tool output, peer and task-notification records are never
+// read into the output at all.
+//
+// WHAT IT CHANGES. Pasted material (Claude Code's <pasted_content id=...>
+// blocks: emails, logs, documents) is replaced by a marker, because it is
+// evidence, never the captain's instruction, and it is where private
+// correspondence and credentials arrive. Injected <system-reminder> blocks are
+// removed. Credentials are redacted (Slack, Anthropic/OpenAI, GitHub, JWTs,
+// private keys, passwords, URL credentials); no-mistakes redacts again at
+// capture, so this is defense in depth for the file on disk.
+//
+// OUTPUT. JSON Lines at --out (mode 0600), the format no-mistakes documents
+// under `axi run --conversation`: one provenance line binding the file to the
+// task and sessions, then one line per turn, oldest first. stdout gets one
+// summary line of counts and never any turn text. Exit 0 with a file, exit 3
+// when there is nothing to build (no meta, another harness, no transcript, no
+// eligible turn), exit 1 on a real error. bin/fm-nm-attach.sh treats any
+// non-zero exit as "run without a conversation".
+//
+// Usage:
+//   fm-nm-conversation.mjs --task <id> --state <dir> --data <dir> --out <file>
+//                          [--transcript <jsonl>]... [--projects <dir>]
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+
+const args = { transcripts: [] };
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  const v = process.argv[i + 1];
+  if (a === "--help" || a === "-h") {
+    const src = fs.readFileSync(new URL(import.meta.url), "utf8").split("\n");
+    console.log(src.slice(1).filter((l) => l.startsWith("//")).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+    process.exit(0);
+  }
+  if (v === undefined) die(`${a} needs a value`);
+  if (a === "--transcript") args.transcripts.push(v);
+  else if (["--task", "--state", "--data", "--out", "--projects"].includes(a)) args[a.slice(2)] = v;
+  else die(`unknown argument: ${a}`);
+  i++;
+}
+for (const k of ["task", "state", "data", "out"]) if (!args[k]) die(`--${k} is required`);
+
+function die(msg, code = 1) {
+  console.error(`fm-nm-conversation: ${msg}`);
+  process.exit(code);
+}
+const nothing = (msg) => die(msg, 3);
+
+const REDACTIONS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g,
+  /(api[_-]?key|access[_-]?token|secret[_-]?(?:key|token)?|password|passwd|bearer|authorization)\s*[:=]\s*['"]?[A-Za-z0-9_\-./+=]{12,}/gi,
+  /\b(password|passwd|pwd|passphrase)\s*[:=]\s*['"]?[^\s'"]{4,}/gi,
+  /\bpassword\s+is\s+['"][^'"\s]{4,}['"]/gi,
+  /\bbearer\s+[A-Za-z0-9._~+/=-]{20,}/gi,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /sk-[A-Za-z0-9]{20,}/g,
+  /gh[pousr]_[A-Za-z0-9]{20,}/g,
+  /github_pat_[A-Za-z0-9_]{20,}/g,
+  /xox[abeprs]-[A-Za-z0-9-]{10,}/g,
+  /xapp-[A-Za-z0-9-]{10,}/g,
+  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
+];
+
+const counts = { redactions: 0, pasted_omitted: 0, reminders_removed: 0 };
+function redact(text) {
+  for (const re of REDACTIONS) {
+    text = text.replace(re, () => {
+      counts.redactions++;
+      return "[REDACTED]";
+    });
+  }
+  return text;
+}
+
+function stripPasted(text) {
+  text = text.replace(/<pasted_content id="?([^"> ]+)"?[^>]*>[\s\S]*?<\/pasted_content id="?\1"?[^>]*>/g, (m) => {
+    counts.pasted_omitted++;
+    return `[pasted material omitted: ${m.length} characters]`;
+  });
+  // An unterminated block is pasted material to the end of the turn.
+  return text.replace(/<pasted_content[^>]*>[\s\S]*$/g, (m) => {
+    counts.pasted_omitted++;
+    return `[pasted material omitted: ${m.length} characters]`;
+  });
+}
+
+function stripReminders(text) {
+  return text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, () => {
+    counts.reminders_removed++;
+    return "";
+  });
+}
+
+const normalize = (s) => s.replace(/\s+/g, " ").trim();
+const digest = (s) => createHash("sha256").update(normalize(s)).digest("hex");
+
+// Machine-shaped terminal input: slash commands and their output, shell
+// escapes, interrupt notices, notifications that arrived as typed text.
+const MACHINE_PREFIXES = ["<command-", "<local-command", "<bash-", "<task-notification", "<user-prompt-submit-hook", "[Request interrupted", "Caveat: "];
+const FIRSTMATE_PREFIXES = ["[firstmate", "[fm-from-firstmate]"];
+
+function readMeta(file) {
+  const meta = {};
+  if (!fs.existsSync(file)) return null;
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq > 0) meta[line.slice(0, eq)] = line.slice(eq + 1);
+  }
+  return meta;
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  if (content.some((b) => b && b.type === "tool_result")) return null;
+  const parts = content.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text);
+  return parts.length ? parts.join("\n") : null;
+}
+
+const dropped = { assistant: 0, tool: 0, meta: 0, non_human: 0, machine: 0, sidechain: 0, pasted_only: 0, launch_brief: 0 };
+
+// One candidate per human-origin record: {at, text, session}.
+function candidates(file) {
+  const out = [];
+  const session = path.basename(file, ".jsonl");
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e.type === "assistant") {
+      dropped.assistant++;
+      continue;
+    }
+    let origin;
+    let content;
+    let at = e.timestamp;
+    if (e.type === "user") {
+      if (e.toolUseResult !== undefined) {
+        dropped.tool++;
+        continue;
+      }
+      if (e.isSidechain) {
+        dropped.sidechain++;
+        continue;
+      }
+      if (e.isMeta) {
+        dropped.meta++;
+        continue;
+      }
+      origin = e.origin;
+      content = e.message && e.message.content;
+    } else if (e.type === "attachment" && e.attachment && e.attachment.type === "queued_command") {
+      const a = e.attachment;
+      if (a.isMeta) {
+        dropped.meta++;
+        continue;
+      }
+      if (a.commandMode !== "prompt") {
+        dropped.machine++;
+        continue;
+      }
+      origin = a.origin;
+      content = a.prompt;
+      at = a.timestamp || at;
+    } else {
+      continue;
+    }
+    if (!origin || origin.kind !== "human") {
+      dropped.non_human++;
+      continue;
+    }
+    const text = textOf(content);
+    if (text === null) {
+      dropped.tool++;
+      continue;
+    }
+    out.push({ at, text, session });
+  }
+  return out;
+}
+
+function sessionStart(file) {
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line);
+      if (e.timestamp) return Date.parse(e.timestamp) / 1000;
+    } catch {
+      // a partial line; keep looking
+    }
+  }
+  return NaN;
+}
+
+const meta = readMeta(path.join(args.state, `${args.task}.meta`));
+let transcripts = args.transcripts.map((t) => path.resolve(t));
+if (transcripts.length === 0) {
+  if (!meta) nothing(`no meta for ${args.task}`);
+  if (meta.harness !== "claude") nothing(`harness ${meta.harness || "unknown"} has no supported transcript`);
+  if (!meta.worktree) nothing("meta records no worktree");
+  const projects = args.projects || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+  const dir = path.join(projects, meta.worktree.replace(/[^A-Za-z0-9]/g, "-"));
+  if (!fs.existsSync(dir)) nothing(`no transcript directory for ${meta.worktree}`);
+  // A pool worktree is reused across tasks, so only sessions begun after this
+  // task was spawned are its own. 120s of slack covers clock skew between the
+  // spawn stamp and the harness's first record.
+  const spawned = Number(meta.spawned_at || 0);
+  transcripts = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".jsonl"))
+    .map((f) => path.join(dir, f))
+    .filter((f) => fs.statSync(f).isFile() && sessionStart(f) >= spawned - 120);
+}
+if (transcripts.length === 0) nothing("no session transcript for this task");
+
+const ledgerFile = path.join(args.state, `${args.task}.sends`);
+const ledger = new Set();
+if (fs.existsSync(ledgerFile)) {
+  for (const line of fs.readFileSync(ledgerFile, "utf8").split("\n")) {
+    const sha = line.split("\t")[1];
+    if (sha) ledger.add(sha.trim());
+  }
+}
+const ledgerPresent = fs.existsSync(ledgerFile);
+
+let briefLead = "";
+const briefFile = path.join(args.data, args.task, "brief.md");
+if (fs.existsSync(briefFile)) {
+  briefLead = normalize(fs.readFileSync(briefFile, "utf8").split("\n").find((l) => l.trim()) || "");
+}
+
+const all = transcripts
+  .flatMap(candidates)
+  .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+
+const turns = [];
+let unverified = 0;
+let first = true;
+for (const c of all) {
+  const raw = c.text;
+  const lead = raw.trimStart();
+  const isLaunch = first && briefLead.length >= 20 && normalize(raw).startsWith(briefLead);
+  first = false;
+  if (isLaunch) {
+    dropped.launch_brief++;
+    continue;
+  }
+  if (MACHINE_PREFIXES.some((p) => lead.startsWith(p))) {
+    dropped.machine++;
+    continue;
+  }
+  let role = "captain";
+  let basis;
+  if (FIRSTMATE_PREFIXES.some((p) => lead.startsWith(p))) {
+    role = "dispatcher";
+    basis = "firstmate message marker";
+  } else if (ledger.has(digest(raw))) {
+    role = "dispatcher";
+    basis = "firstmate send ledger";
+  } else if (ledgerPresent) {
+    basis = "typed in the crewmate window (origin=human); no firstmate send matched";
+  } else {
+    basis = "typed in the crewmate window (origin=human); unverified: no firstmate send ledger for this task";
+    unverified++;
+  }
+  const text = redact(stripReminders(stripPasted(raw))).trim();
+  if (!text || /^(\[pasted material omitted: \d+ characters\]\s*)+$/.test(text)) {
+    dropped.pasted_only++;
+    continue;
+  }
+  const prev = turns[turns.length - 1];
+  if (prev && prev.role === role && prev.text === text) continue;
+  const turn = { kind: "turn", role, text, basis };
+  if (c.at && !Number.isNaN(Date.parse(c.at))) turn.at = new Date(Date.parse(c.at)).toISOString().replace(/\.\d{3}Z$/, "Z");
+  turns.push(turn);
+}
+if (turns.length === 0) nothing("no captain or dispatcher turn in the transcripts");
+
+const sessions = [...new Set(transcripts.map((t) => path.basename(t, ".jsonl")))];
+const provenance = {
+  kind: "provenance",
+  producer: "firstmate bin/fm-nm-conversation.mjs",
+  task: args.task,
+  sessions: sessions.join(","),
+  built_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+  dispatcher_ledger: ledgerPresent ? "present" : "absent",
+  unverified_captain_turns: unverified,
+  pasted_omitted: counts.pasted_omitted,
+  redactions: counts.redactions,
+  dropped: Object.entries(dropped).map(([k, v]) => `${k}=${v}`).join(" "),
+};
+const body = [provenance, ...turns].map((l) => JSON.stringify(l)).join("\n") + "\n";
+fs.writeFileSync(args.out, body, { mode: 0o600 });
+const captain = turns.filter((t) => t.role === "captain").length;
+console.log(
+  `conversation: ${captain} captain and ${turns.length - captain} dispatcher turn(s) from ${sessions.length} session(s); ` +
+    `${counts.redactions} credential(s) redacted, ${counts.pasted_omitted} pasted block(s) omitted, ${unverified} unverified attribution(s); dropped ${provenance.dropped}`,
+);

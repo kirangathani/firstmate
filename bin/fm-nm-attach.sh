@@ -281,8 +281,20 @@ if [ "$1" = --follow-internal ]; then
     say "attaching: no-mistakes axi respond $* --wait $WAIT"
     drive=(respond "$@")
   else
-    say "attaching: no-mistakes axi run --intent <pinned> --wait $WAIT"
     drive=(run --intent "$1")
+    # The conversation the caller built (bin/fm-nm-conversation.mjs) is handed
+    # over only to a no-mistakes that knows the flag: an older one would refuse
+    # the unknown flag and the run would never start.
+    conversation=""
+    if [ -s "$CAPTURE/conversation.jsonl" ]; then
+      if no-mistakes axi run --help 2>/dev/null | grep -q -- '--conversation'; then
+        conversation="$CAPTURE/conversation.jsonl"
+        drive+=(--conversation "$conversation")
+      else
+        say "conversation not passed: this no-mistakes has no --conversation flag"
+      fi
+    fi
+    say "attaching: no-mistakes axi run --intent <pinned>${conversation:+ --conversation $conversation} --wait $WAIT"
   fi
   SECONDS=0
   no-mistakes axi "${drive[@]}" --wait "$WAIT" | tee "$CAPTURE/drive.stdout"
@@ -412,11 +424,15 @@ gate_findings() {  # <status-file>
 # questions (no-mistakes renders them as ask-user warnings); bin/fm-nm-questions.sh
 # owns putting those to the captain and answering them.
 route_findings() {  # <status-file>
-  local id sev act human='' own='' questions=''
+  local id sev act human='' own='' questions='' records=''
   while IFS=$'\t' read -r id sev act; do
     [ -n "$id" ] || continue
     case "$id" in
       question-*|review-questions-omitted) questions="$questions $id"; continue ;;
+      # The intent step's decision-record gaps: a decision the captain already
+      # made that a repository record does not reflect yet. The info-level
+      # ones name firstmate's own brief, which no repository fix reaches.
+      decision-record-*) [ "$sev" = info ] || records="$records $id"; continue ;;
     esac
     [ "$act" = ask-user ] || continue
     case "$sev" in
@@ -424,6 +440,9 @@ route_findings() {  # <status-file>
       *) own="$own $id" ;;
     esac
   done < <(gate_findings "$1")
+  if [ -n "$records" ]; then
+    echo "Decision records the captain's conversation outran:$records. He already decided each one, so do not ask him; respond through $SCRIPT_DIR/fm-nm-attach.sh $ID --respond --action fix --findings $(printf '%s' "${records# }" | tr ' ' ',') --instructions \"<per finding: the record, the decision in the captain's words, and that it replaces any earlier answer the record holds>\" so the pipeline updates those records before review."
+  fi
   if [ -n "$human" ]; then
     if captain_control; then
       echo "The captain is driving this task ($FM_CAPTAIN_DRIVEN_REASON), so firstmate's monitoring does not relay a needs-decision line from it: the status log is a record nobody reads."
@@ -579,6 +598,22 @@ fi
 mkdir -p "$TASK_TMP"
 CAPTURE=$(mktemp -d "$TASK_TMP/nm-attach-XXXXXXXX")
 LOG="$CAPTURE/nm-attach-$(date +%s).log"
+
+# The conversation the intent step reconciles that intent with: the captain's
+# turns in this task's crewmate window and firstmate's own messages to it, from
+# its one owner, which documents what it keeps, drops, and redacts. Best effort:
+# a task with nothing to build, or a machine without node, runs on the intent
+# alone, and the reason is the attach log's first line.
+if [ "$RESPOND" = run ]; then
+  if command -v node >/dev/null 2>&1; then
+    CONVERSATION_NOTE=$(node "$SCRIPT_DIR/fm-nm-conversation.mjs" --task "$ID" --state "$STATE" \
+      --data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" --out "$CAPTURE/conversation.jsonl" 2>&1) \
+      || { CONVERSATION_NOTE="conversation not built: $CONVERSATION_NOTE"; unlink "$CAPTURE/conversation.jsonl" 2>/dev/null || true; }
+  else
+    CONVERSATION_NOTE="conversation not built: node is not installed"
+  fi
+  printf '%s\n' "$CONVERSATION_NOTE" >> "$LOG"
+fi
 
 # Sending the response is what answers a parked gate, so the keyed decision the
 # previous attach opened is closed here rather than when this hold returns - see

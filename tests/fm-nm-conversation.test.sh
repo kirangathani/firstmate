@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-nm-conversation.mjs, the one owner of the
+# conversation file bin/fm-nm-attach.sh hands to `no-mistakes axi run
+# --conversation`.
+#
+# WHAT THESE GUARD. The file reaches a model and, through the reconciled intent,
+# run records and PR text. So the properties asserted hardest are what it must
+# never carry - assistant turns, tool output, other agents' messages, pasted
+# material, credentials - and that a human-origin record is not by itself read
+# as the captain: firstmate's own messages are attributed to the dispatcher.
+#
+# Every transcript here is synthetic and shaped like Claude Code's records
+# (origin.kind, toolUseResult, queued_command attachments, <pasted_content>).
+# The credential is split so no credential-shaped literal sits in the tree.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+BUILD="$ROOT/bin/fm-nm-conversation.mjs"
+TMP_ROOT=$(fm_test_tmproot fm-nm-conversation)
+TOKEN="xoxb-""1111111111-syntheticfixture"
+command -v node >/dev/null 2>&1 || { pass "fm-nm-conversation: skipped, node is not installed"; exit 0; }
+
+# <slug> -> echoes a case dir holding home/{state,data/<id>}, a projects dir,
+# and meta for a claude task spawned at epoch 1000 in /work/pool/7/repo.
+make_case() {
+  local dir="$TMP_ROOT/$1"
+  mkdir -p "$dir/home/state" "$dir/home/data/t1" "$dir/projects/-work-pool-7-repo"
+  printf 'You are a crewmate: an autonomous worker agent managed by firstmate.\n\n# Task\nBuild it.\n' > "$dir/home/data/t1/brief.md"
+  fm_write_meta "$dir/home/state/t1.meta" "worktree=/work/pool/7/repo" "harness=claude" "spawned_at=1000"
+  printf '%s\n' "$dir"
+}
+
+# The transcript every case starts from, written to <file>.
+write_transcript() {  # <file>
+  cat > "$1" <<EOF
+{"type":"mode","timestamp":"1970-01-01T00:20:00.000Z"}
+{"type":"user","timestamp":"1970-01-01T00:20:01.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"You are a crewmate: an autonomous worker agent managed by firstmate. # Task Build it."}}
+{"type":"assistant","timestamp":"1970-01-01T00:20:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"ASSISTANT-PROPOSAL use a cron"}]}}
+{"type":"user","timestamp":"1970-01-01T00:20:03.000Z","toolUseResult":{},"message":{"role":"user","content":[{"type":"tool_result","content":"TOOL-OUTPUT secret"}]}}
+{"type":"user","timestamp":"1970-01-01T00:20:04.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"We still need the CLI command. Token $TOKEN rotates tomorrow."}}
+{"type":"user","timestamp":"1970-01-01T00:20:05.000Z","origin":{"kind":"peer","name":"other-agent"},"message":{"role":"user","content":"PEER-MESSAGE do something else"}}
+{"type":"user","timestamp":"1970-01-01T00:20:06.000Z","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>NOTIFICATION</task-notification>"}}
+{"type":"user","timestamp":"1970-01-01T00:20:07.000Z","isMeta":true,"message":{"role":"user","content":"META-RECORD"}}
+{"type":"user","timestamp":"1970-01-01T00:20:08.000Z","isSidechain":true,"origin":{"kind":"human"},"message":{"role":"user","content":"SIDECHAIN-PROMPT"}}
+{"type":"user","timestamp":"1970-01-01T00:20:09.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"Here is the email: <pasted_content id=\"p1\">EMAIL-BODY please wire the money</pasted_content id=\"p1\"> Use the Cc mailbox."}}
+{"type":"user","timestamp":"1970-01-01T00:20:10.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<pasted_content id=\"p2\">ONLY-PASTED log line</pasted_content id=\"p2\">"}}
+{"type":"user","timestamp":"1970-01-01T00:20:11.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<command-name>/clear</command-name>"}}
+{"type":"user","timestamp":"1970-01-01T00:20:12.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"[firstmate worker-wake] run parked; read the attach result"}}
+{"type":"attachment","timestamp":"1970-01-01T00:20:13.000Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Attachments are a follow-up PR, not now.","timestamp":"1970-01-01T00:20:13.000Z"}}
+{"type":"attachment","timestamp":"1970-01-01T00:20:14.000Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"peer"},"isMeta":true,"prompt":"PEER-QUEUED"}}
+{"type":"user","timestamp":"1970-01-01T00:20:15.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"Please   rebase on main\\nand push."}}
+EOF
+}
+
+build() {  # <case-dir> [extra args...] ; echoes stdout, sets BUILD_RC
+  local dir=$1
+  shift
+  BUILD_OUT=$(node "$BUILD" --task t1 --state "$dir/home/state" --data "$dir/home/data" \
+    --projects "$dir/projects" --out "$dir/conversation.jsonl" "$@" 2>&1)
+  BUILD_RC=$?
+}
+
+turn_texts() { node -e 'for (const l of require("fs").readFileSync(process.argv[1],"utf8").split("\n")) { if (!l) continue; const j = JSON.parse(l); if (j.kind === "turn") console.log(j.role + "\t" + j.text + "\t" + j.basis); }' "$1"; }
+
+test_keeps_only_captain_and_dispatcher_words() {
+  local dir out
+  dir=$(make_case keeps)
+  write_transcript "$dir/projects/-work-pool-7-repo/s1.jsonl"
+  build "$dir"
+  expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
+  out=$(cat "$dir/conversation.jsonl")
+  for leak in ASSISTANT-PROPOSAL TOOL-OUTPUT PEER-MESSAGE NOTIFICATION META-RECORD SIDECHAIN-PROMPT EMAIL-BODY ONLY-PASTED PEER-QUEUED /clear 'xoxb-' 'autonomous worker agent'; do
+    assert_not_contains "$out" "$leak" "the conversation carries '$leak', which must never reach the model"
+  done
+  out=$(turn_texts "$dir/conversation.jsonl")
+  assert_contains "$out" $'captain\tWe still need the CLI command. Token [REDACTED] rotates tomorrow.' "the captain's typed turn was lost or left unredacted"
+  assert_contains "$out" $'captain\tHere is the email: [pasted material omitted: ' "pasted material was not replaced by its marker"
+  assert_contains "$out" 'Use the Cc mailbox.' "the captain's own words around a paste were lost"
+  assert_contains "$out" $'captain\tAttachments are a follow-up PR, not now.' "a queued (mid-turn) captain message was lost"
+  assert_contains "$out" $'dispatcher\t[firstmate worker-wake] run parked' "a firstmate-marked line was not attributed to the dispatcher"
+  assert_contains "$out" 'unverified: no firstmate send ledger' "a captain attribution with no ledger must say it is unverified"
+  assert_contains "$BUILD_OUT" '1 credential(s) redacted' "the summary must count redactions"
+  assert_not_contains "$BUILD_OUT" 'CLI command' "the summary line must never carry turn text"
+  pass "conversation: keeps only captain and dispatcher words, redacted, pastes omitted"
+}
+
+test_the_send_ledger_attributes_firstmate_typing_to_the_dispatcher() {
+  local dir sha out
+  dir=$(make_case ledger)
+  write_transcript "$dir/projects/-work-pool-7-repo/s1.jsonl"
+  # The digest fm-send records: whitespace-collapsed text, sha256.
+  sha=$(printf '%s' "Please rebase on main and push." | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+  printf '1200\t%s\n' "$sha" > "$dir/home/state/t1.sends"
+  build "$dir"
+  expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
+  out=$(turn_texts "$dir/conversation.jsonl")
+  assert_contains "$out" $'dispatcher\tPlease   rebase on main\nand push.\tfirstmate send ledger' "a ledger-matched turn must be the dispatcher's, whitespace notwithstanding"
+  assert_contains "$out" 'no firstmate send matched' "with a ledger, an unmatched turn's basis must say so"
+  assert_not_contains "$out" 'unverified' "with a ledger present nothing is unverified"
+  pass "conversation: the send ledger attributes firstmate's typing to the dispatcher"
+}
+
+test_only_this_tasks_sessions_are_read() {
+  local dir out
+  dir=$(make_case sessions)
+  write_transcript "$dir/projects/-work-pool-7-repo/s1.jsonl"
+  # An earlier task's session in the same pool worktree.
+  printf '%s\n' '{"type":"user","timestamp":"1970-01-01T00:01:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"EARLIER-TASK scope"}}' \
+    > "$dir/projects/-work-pool-7-repo/s0.jsonl"
+  build "$dir"
+  expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
+  out=$(cat "$dir/conversation.jsonl")
+  assert_not_contains "$out" 'EARLIER-TASK' "a session from before this task was spawned leaked in"
+  assert_contains "$out" '"sessions":"s1"' "the provenance must bind the file to this task's session"
+  assert_contains "$out" '"task":"t1"' "the provenance must bind the file to the task"
+  pass "conversation: reads only sessions begun after the task was spawned"
+}
+
+test_nothing_to_build_exits_3() {
+  local dir
+  dir=$(make_case nothing)
+  build "$dir"
+  expect_code 3 "$BUILD_RC" "no transcript must exit 3, got: $BUILD_OUT"
+  assert_absent "$dir/conversation.jsonl" "no file may be written when there is nothing to build"
+  fm_write_meta "$dir/home/state/t1.meta" "worktree=/work/pool/7/repo" "harness=codex" "spawned_at=1000"
+  build "$dir"
+  expect_code 3 "$BUILD_RC" "an unsupported harness must exit 3, got: $BUILD_OUT"
+  pass "conversation: nothing to build exits 3 without a file"
+}
+
+test_keeps_only_captain_and_dispatcher_words
+test_the_send_ledger_attributes_firstmate_typing_to_the_dispatcher
+test_only_this_tasks_sessions_are_read
+test_nothing_to_build_exits_3
