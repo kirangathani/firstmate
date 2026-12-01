@@ -626,6 +626,60 @@ verify_reported_pr() {  # <url> <task-id> <meta> <worktree>
   FM_REPORTED_CI=$ci
 }
 
+# The task's PR found by asking GitHub for it by BRANCH, for a row that neither
+# the record nor any structured report names: a worker that reported in prose
+# (`working: opened the PR`), a report whose line has scrolled out of reach, or
+# a worker dispatched before the open-time report existed. It is one exact
+# query - this task's own fm/<id> head in the repository its own copy names as
+# origin, never a sweep and never the repository gh would default to, which in
+# a fork's copy is the upstream with unrelated PRs of the same numbers (seen
+# 2026-11-30 on kirangathani/no-mistakes#10). Every PR it lists is still only a
+# candidate: verify_reported_pr is the evidence, newest first.
+#
+# Sets FM_LOOKUP_RESULT to one of:
+#   ""       not asked: the copy names no GitHub origin or is not on fm/<id>, so
+#            no PR of this task's can be found by its branch at all;
+#   found    FM_REPORTED_CI and FM_LOOKUP_URL hold the verified PR;
+#   none     GitHub answered and lists no PR from fm/<id>: a confirmed absence;
+#   failed   GitHub could not be read, so whether a PR exists is NOT known;
+#   unverified  GitHub lists PRs from that branch name and none is this task's;
+#            FM_LOOKUP_URL is the newest and FM_LOOKUP_REASON says why not.
+lookup_branch_pr() {  # <task-id> <meta> <worktree>
+  local id=$1 meta=$2 wt=$3 origin raw urls url first='' first_why=''
+  FM_LOOKUP_RESULT=
+  FM_LOOKUP_REASON=
+  FM_LOOKUP_URL=
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  [ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || true)" = "refs/heads/fm/$id" ] || return 1
+  origin=$(git -C "$wt" remote get-url origin 2>/dev/null || true)
+  [ -n "$origin" ] && fm_pr_remote_parse "$origin" || return 1
+  raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
+    --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  if [ -z "$raw" ] || ! urls=$(printf '%s' "$raw" | jq -r 'if type == "array"
+      then sort_by(.createdAt // "") | reverse | .[].url // empty else error end' 2>/dev/null); then
+    FM_LOOKUP_RESULT=failed
+    FM_LOOKUP_REASON="GitHub could not list this task's branch PRs (gh read failed, timed out or was unreadable)"
+    return 1
+  fi
+  if [ -z "$urls" ]; then
+    FM_LOOKUP_RESULT=none
+    FM_LOOKUP_REASON="GitHub lists no PR from fm/$id"
+    return 1
+  fi
+  while IFS= read -r url; do
+    if verify_reported_pr "$url" "$id" "$meta" "$wt"; then
+      FM_LOOKUP_RESULT=found
+      FM_LOOKUP_URL=$url
+      return 0
+    fi
+    [ -n "$first" ] || { first=$url; first_why=$FM_REPORTED_WHY; }
+  done <<< "$urls"
+  FM_LOOKUP_RESULT=unverified
+  FM_LOOKUP_URL=$first
+  FM_LOOKUP_REASON=$first_why
+  return 1
+}
+
 # Whether the checks GitHub reports for `ci_head` describe a head that the live
 # run, whose own head is `run_head`, will replace when it pushes - and why.
 #
@@ -1085,26 +1139,57 @@ agent_json() {  # <task-json>
   fi
 
   # Where this row's PR comes from: the record (or the run's own `pr:` field),
-  # GitHub after verifying the worker's report, or nowhere. A report that could
-  # not be verified - under --no-ci, or failing any test above - is carried as
-  # `pr.reported` with its reason and is never this row's PR.
-  local pr_source='' pr_created=0 ci_pre='' reported='' reported_why=''
+  # GitHub after verifying the worker's report, GitHub's own answer for the
+  # task's branch, or nowhere. A report that could not be verified - under
+  # --no-ci, or failing any test above - is carried as `pr.reported` with its
+  # reason and is never this row's PR.
+  #
+  # A report naming a DIFFERENT PR from the record is the record lagging: a task
+  # that has moved on to a newer PR, or a record the watcher has not caught up
+  # with. It wins only once verified AND opened later than the recorded one, so
+  # a newer record is never displaced by an older report still in the log.
+  local pr_source='' pr_created=0 ci_pre='' reported='' reported_why='' ci_rec=''
+  local lookup_result='' lookup_reason=''
   [ -z "$pr_url" ] || pr_source=record
-  if [ -z "$pr_url" ]; then
-    reported=$(fm_pr_reported_url "$STATE_DIR/$id.status")
-    if [ -n "$reported" ]; then
-      if [ "$WANT_CI" != 1 ]; then
-        reported_why="GitHub is not read with --no-ci"
-      elif verify_reported_pr "$reported" "$id" "$meta" "$worktree"; then
+  reported=$(fm_pr_reported_url "$STATE_DIR/$id.status")
+  if [ -n "$reported" ] && [ "$reported" = "$pr_url" ]; then
+    reported=
+  elif [ -n "$reported" ]; then
+    if [ "$WANT_CI" != 1 ]; then
+      reported_why="GitHub is not read with --no-ci"
+    elif verify_reported_pr "$reported" "$id" "$meta" "$worktree"; then
+      local rep_created
+      rep_created=$(printf '%s' "$FM_REPORTED_CI" | jq -r '.created_epoch // 0')
+      if [ -n "$pr_url" ]; then
+        ci_rec=$(ci_json "$pr_url" "$id" "$meta")
+      fi
+      if [ -z "$pr_url" ] || [ "$(printf '%s' "$ci_rec" | jq -r '.created_epoch // 0')" -lt "$rep_created" ]; then
         pr_url=$reported
         pr_source=github
         ci_pre=$FM_REPORTED_CI
-        pr_created=$(printf '%s' "$ci_pre" | jq -r '.created_epoch // 0')
-        reported=
+        pr_created=$rep_created
       else
-        reported_why=$FM_REPORTED_WHY
+        ci_pre=$ci_rec
       fi
+      reported=
+    else
+      reported_why=$FM_REPORTED_WHY
     fi
+    # A recorded PR stands over a report that could not displace it.
+    [ -z "$pr_url" ] || { reported=; reported_why=; }
+  fi
+  if [ -z "$pr_url" ] && [ -z "$reported" ] && [ "$WANT_CI" = 1 ] && [ "$mode" != local-only ]; then
+    if lookup_branch_pr "$id" "$meta" "$worktree"; then
+      pr_url=$FM_LOOKUP_URL
+      pr_source=github
+      ci_pre=$FM_REPORTED_CI
+      pr_created=$(printf '%s' "$ci_pre" | jq -r '.created_epoch // 0')
+    elif [ "$FM_LOOKUP_RESULT" = unverified ]; then
+      reported=$FM_LOOKUP_URL
+      reported_why=$FM_LOOKUP_REASON
+    fi
+    lookup_result=$FM_LOOKUP_RESULT
+    lookup_reason=$FM_LOOKUP_REASON
   fi
 
   # The worker's own implementation phase, which no pipeline record describes
@@ -1283,6 +1368,8 @@ agent_json() {  # <task-json>
     --arg pr_source "$pr_source" \
     --arg reported "$reported" \
     --arg reported_why "$reported_why" \
+    --arg lookup_result "$lookup_result" \
+    --arg lookup_reason "$lookup_reason" \
     --arg run_id "$run_id" \
     --arg run_status "$run_status" \
     --arg waiting_on "$waiting_on" \
@@ -1330,7 +1417,8 @@ agent_json() {  # <task-json>
       },
       pr:{url:(if $pr_url == "" then null else $pr_url end), number:$pr_num,
           source:(if $pr_source == "" then null else $pr_source end),
-          reported:(if $reported == "" then null else {url:$reported, unverified:$reported_why} end)},
+          reported:(if $reported == "" then null else {url:$reported, unverified:$reported_why} end),
+          lookup:(if $lookup_result == "" then null else {result:$lookup_result, reason:$lookup_reason} end)},
       collection:{ok:$collect_ok, reason:$collect_reason, source:$collect_source,
                   at:$now_iso, epoch:$now_epoch},
       run:{

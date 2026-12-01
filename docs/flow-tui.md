@@ -603,12 +603,16 @@ Guarantees the renderer is entitled to rely on:
   See "A merged or closed PR is not the captain's decision" below for what is drawn from it.
 - `ci.zero_checks_ok` names the authority that makes a PR reporting nothing that verified it - no checks at all, or only the excused one - absent CI by decision: `no PR CI` for the project's `data/no-pr-ci/<project>` marker, `CI waived` for this task's signed CI skip, and empty for neither.
   They are the two authorities `bin/fm-pr-merge.sh`'s zero-checks gate accepts, asked in its order through the same owners (`fm_signed_ci_skip` for the signature), so a bare `ci_skip=on` line is never one; it is resolved only for such a PR, and `CI_EMPTY` carries it empty.
-- `pr.source` is `record` for a PR in the task metadata or pipeline run, and `github` when the snapshot independently verified a delivery report.
-  When both records lack a URL, the latest structured `done: PR <url>` report identifies a candidate for the bounded GitHub check.
+- `pr.source` is `record` for a PR in the task metadata or pipeline run, and `github` when the snapshot independently verified a PR on GitHub.
+  The latest structured `<state>: PR <url>` report, in any state (`fm_pr_reported_url` in `bin/fm-pr-lib.sh` owns the shape), identifies a candidate for the bounded GitHub check; workers write `working: PR <url> opened` the moment the PR exists, so this holds from opening, whatever CI later does.
   The snapshot checks the head repository, branch, creation time and commit ancestry against the task's origin, checkout and recorded `spawned_at`.
+  A verified report naming a different PR from the record replaces it only when GitHub says it opened later, so a stale record yields to the task's newer PR and a newer record is never displaced by an older report.
+  When no record or report names a PR, the CI-bearing refresh asks GitHub once for PRs whose head is `fm/<id>` in the task origin's own repository (never the repository gh would default to), and verifies each newest first.
+  `pr.lookup` records that branch query: `null` when it was not asked, `{result:"found"}` when it supplied the PR, `"none"` when GitHub answered with no PR from that branch, `"failed"` when GitHub could not be read so existence is unknown, and `"unverified"` when it listed PRs none of which is this task's, whose newest then appears in `pr.reported`.
+  The renderer says "PR unknown" for a failed lookup and reserves "no PR" for an answered one.
   An unverified candidate stays in `pr.reported` with its reason while `pr.url` and `pr.number` stay null.
-  `--no-ci` skips the GitHub read and shows the report as unverified.
-  The snapshot leaves registration to `bin/fm-pr-check.sh`.
+  `--no-ci` skips every GitHub read, the branch query included, and shows the report as unverified.
+  The snapshot leaves registration to `bin/fm-pr-check.sh`, which the watcher runs on the same report line (`bin/fm-watch.sh` `record_reported_pr`), absorbed or not.
 - `ci.superseded` is `null` when the checks describe the head that will land, or the question was not asked - under `--no-ci`, with no run, with a run that has ended or not yet completed its `rebase`, or for a gone worker.
   Otherwise it is `{ "main_moved": bool, "new_commits": bool, "reason": "" }`: whether the two heads sit on different bases against the default branch, and whether the branch's own content changed, read with `git merge-base` and `git patch-id` in the run's own worktree.
   When that comparison could not be made both booleans are `null` and `reason` says why; the renderer then states only what is certain.
