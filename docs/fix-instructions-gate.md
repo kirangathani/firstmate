@@ -8,6 +8,16 @@ This document is the authoritative human-readable contract for the mechanisms th
 
 A crewmate that reaches a no-mistakes gate has exactly three responses: `approve`, `fix`, `skip`.
 `--action fix` hands the work to no-mistakes' own gate agent, which is not the crewmate.
+That is only ever done at a test, document or lint gate.
+
+## Who does each part at a review gate
+
+The original coding worker implements every accepted review fix: the findings it fixes on its own, the warning and error findings once the captain has decided them, and every later review round.
+No Mistakes independently reviews the exact commit that results, by re-reviewing the run that commit supersedes.
+No Mistakes never writes a review fix, so `bin/fm-nm-attach.sh` refuses `--respond --action fix` at a review gate, whatever an older brief says.
+Test, document and lint findings stay with the pipeline's own fixer, through that same `--respond --action fix`.
+When the pipeline holds unpublished commits of its own, the worker's commit cannot supersede the run yet; the worker keeps both copies, never hands the fix to the pipeline's fixer, and reports the blocker with the run's `branch_sync` state.
+`AGENTS.md` section 7, the generated brief and the gate's own directions all state this one rule.
 That agent sees the finding text and the diff, and nothing else.
 
 It cannot see the crewmate's brief, because the brief lives at `data/<id>/brief.md` inside the firstmate home, outside the project repo, while the gate agent runs in a gate worktree of the project.
@@ -266,6 +276,8 @@ A record whose own `branch:` is not `fm/<task-id>` is discarded rather than repo
 - A working directory that is not a git worktree on `fm/<task-id>`. Both `axi run` and `axi status` answer for the worktree they are called in, so a wrong cwd drives another task's run.
 - `--yes` anywhere in the respond arguments, in every spelling Cobra accepts: `--yes`, `--yes=true`, `-y`, and `-y` inside a short-flag cluster. The cluster test is narrowed to a pure dash-and-letters word so an ordinary flag value cannot trip it.
 - A fix round below the substance floor, delegated to `bin/fm-fix-instructions-policy.mjs --fix-instructions-only`. The PreToolUse gate never sees a fix round again, so this is where that floor now lives.
+- A response that does not match the live gate. The wrapper reads `no-mistakes axi status`, and when this branch's run is parked it pins that step onto the response with `--step`, so a gate that moves on before the send is refused by the CLI rather than answered blind; a caller's own `--step` naming another step is refused outright.
+- `--action fix` at a review gate, because the worker implements review fixes itself (see "Who does each part at a review gate").
 - A second attach while one is already alive for the task, pointing at the live log. The marker holds the follower's pid, and a pid that is no longer alive is treated as a dead hold's leftover rather than as a reason to strand the task.
 - A composed intent over the push-option size limit, with the measured size.
 

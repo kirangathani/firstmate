@@ -670,7 +670,10 @@ test_refuses_a_fix_round_with_no_substantive_instructions() {
 test_a_substantive_fix_round_is_sent_and_closes_the_gate() {
   local dir invocations status instructions
   command -v node >/dev/null 2>&1 || { pass "node not installed, skipping"; return; }
-  dir=$(make_case respond-ok "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  # A test-step gate: the pipeline's own fixer applies test, document and lint
+  # fixes, so this is where a fix round is still the right response.
+  sed 's/^  step: review$/  step: test/' "$FIXTURES/axi-status-parked.toon" > "$TMP_ROOT/parked-test-gate.toon"
+  dir=$(make_case respond-ok "$FIXTURE_TASK" "$TMP_ROOT/parked-test-gate.toon" 0)
   instructions='The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.'
   run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings r1 --instructions "$instructions" >/dev/null \
     || fail "a substantive fix round was refused"
@@ -679,6 +682,7 @@ test_a_substantive_fix_round_is_sent_and_closes_the_gate() {
   invocations=$(cat "$dir/invocations")
   assert_contains "$invocations" 'axi respond --action fix --findings r1' "the response did not reach the tool"
   assert_contains "$invocations" '--wait 3h' "the response hold did not carry the long wait"
+  assert_contains "$invocations" '--step test --wait 3h' "the response was not pinned to the live gate's step"
   assert_not_contains "$invocations" 'axi run' "a response must not also start a run"
 
   # Sending the response is what answers the gate the previous hold opened, so
@@ -1073,8 +1077,9 @@ test_a_refused_launch_is_never_reported_as_the_earlier_gate() {
   assert_contains "$line" 'do not make local follow-up commits yet' "the line did not carry the CLI's own error"
   assert_contains "$line" 'continue_active_run (no-mistakes axi status)' "the line did not carry the CLI's next action"
   assert_contains "$line" 'holds unpublished commits of its own (head bbbbbbbb)' "the line did not name the pipeline's custody"
-  assert_contains "$line" '--respond --action fix' "the line did not give the supported way forward"
-  assert_contains "$line" 'no-mistakes axi sync --check' "the line did not say how the branch is reconciled afterwards"
+  assert_contains "$line" 'you still implement the review fix yourself' "the line took the review fix away from the worker"
+  assert_contains "$line" 'blocked [key=nm-custody]' "the line did not say to report the custody blocker"
+  assert_not_contains "$line" '--action fix' "the line handed the review fix to the pipeline fixer"
   pass "attach: a refused launch reports its own error and way forward, never the earlier run's gate"
 }
 
@@ -1139,7 +1144,7 @@ test_await_checks_custody_before_directing_a_review_fix() {
   out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed: $out"
   assert_contains "$out" 'holds unpublished commits of its own (head bbbbbbbb)' \
     "the await directed a review fix without checking the pipeline's custody"
-  assert_contains "$out" '--respond --action fix' "the await did not give the supported way forward"
+  assert_contains "$out" 'never hand the fix to the pipeline fixer' "the await did not keep the review fix with the worker"
   pass "await: a parked review the pipeline holds unpublished commits on routes fixes through the gate"
 }
 
@@ -1156,6 +1161,80 @@ test_an_elapsed_wait_is_never_a_refusal() {
     *) fail "an elapsed wait must stay a declared pause, got: $line" ;;
   esac
   pass "attach: an elapsed wait stays a declared pause whatever commit is checked out"
+}
+
+
+# Who implements a review fix: the original worker, always, captain-decided
+# warnings included. The one response path every worker shares enforces it, so a
+# worker on an older brief that says "let the pipeline apply it" is refused too.
+test_a_review_fix_is_never_handed_to_the_pipeline_fixer() {
+  local dir out rc=0 status
+  dir=$(make_case review-fix-refused "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings review-1 \
+    --instructions 'The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.' 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a review fix round was handed to the pipeline fixer"
+  assert_contains "$out" 'you implement it yourself, captain-decided warning and error findings included' \
+    "the refusal did not say who implements a review fix"
+  assert_contains "$out" "re-attach with" "the refusal did not give the worker's next step"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi respond' "a refused review fix still reached the tool"
+  status=$(status_of "$dir" "$FIXTURE_TASK")
+  [ -z "$status" ] || fail "a refused review fix still closed the gate decision: $status"
+  pass "attach: a review fix is refused at the response path, so the original worker implements it"
+}
+
+test_a_review_approve_is_pinned_to_the_live_step() {
+  local dir
+  dir=$(make_case review-approve "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" --respond --action approve >/dev/null || fail "a review approve was refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 2 || fail "the approve hold never classified its return"
+  assert_contains "$(cat "$dir/invocations")" 'axi respond --action approve --step review --wait 3h' \
+    "the approve was not pinned to the live review step"
+  pass "attach: approving a review gate still works and is pinned to the step that is live"
+}
+
+test_a_response_to_a_gate_that_moved_is_refused() {
+  local dir out rc=0
+  dir=$(make_case moved-gate "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action approve --step test 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a response naming a step that is not live was sent"
+  assert_contains "$out" 'is parked at review, not test' "the refusal did not name the live and the requested step"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi respond' "the mismatched response still reached the tool"
+  pass "attach: a response naming a step other than the live gate is refused"
+}
+
+
+# The same rule at fix-review, on both an ordinary and a private-merge head:
+# fix-review follows a fix round, so a pipeline fixer may already have committed
+# work on the private head. That work stays with the pipeline, the worker's own
+# commit stays on its branch, and the next review edit is still the worker's.
+test_fix_review_keeps_the_next_review_edit_with_the_worker() {
+  local head dir out rc status_file line
+  for head in ordinary private-merge; do
+    dir=$(refusal_case "fix-review-$head" C none)
+    status_file="$TMP_ROOT/fix-review-$head.status.toon"
+    sed -i 's/^    review,awaiting_approval,1,183573$/    review,fix_review,1,183573/; s/^  status: awaiting_approval$/  status: fix_review/' "$status_file"
+    [ "$head" = private-merge ] \
+      || sed -i "s/^    current_head: .*/    current_head: $(git -C "$dir/repo" rev-parse HEAD)/" "$status_file"
+    rc=0
+    out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings review-1 \
+      --instructions 'The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.' 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "a fix-review response handed the next review edit to the pipeline fixer ($head)"
+    assert_contains "$out" 'you implement it yourself' "the fix-review refusal did not keep the edit with the worker ($head)"
+    : > "$dir/run.stdout"
+    run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "the reattach was refused ($head)"
+    await_status "$dir" "$FIXTURE_TASK" 15 || fail "the fix-review gate was never classified ($head)"
+    line=$(status_of "$dir" "$FIXTURE_TASK")
+    case "$line" in
+      "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (fix_review)"*) ;;
+      *) fail "fix-review was not reported as the review gate ($head), got: $line" ;;
+    esac
+    if [ "$head" = private-merge ]; then
+      assert_contains "$line" 'keep both copies' "the private-merge gate did not preserve both copies"
+    else
+      assert_not_contains "$line" 'unpublished commits' "an ordinary fix-review head was reported as pipeline-owned"
+    fi
+  done
+  pass "attach: at fix-review on ordinary and private-merge heads the next review edit stays with the worker"
 }
 
 test_monitoring_return
@@ -1212,4 +1291,8 @@ test_a_reattach_by_the_submitted_commit_still_reports_its_gate
 test_ordinary_supersession_carries_no_custody_warning
 test_await_checks_custody_before_directing_a_review_fix
 test_an_elapsed_wait_is_never_a_refusal
+test_a_review_fix_is_never_handed_to_the_pipeline_fixer
+test_a_review_approve_is_pinned_to_the_live_step
+test_a_response_to_a_gate_that_moved_is_refused
+test_fix_review_keeps_the_next_review_edit_with_the_worker
 test_scripts_are_shellcheck_clean
