@@ -1,0 +1,33 @@
+error: the pipeline head has moved but has not been successfully pushed; do not make local follow-up commits yet
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: @LOCAL@
+    clean: true
+  pipeline:
+    run: "01KZRQJJ2JX66ECFBTNPKPSKGH"
+    status: running
+    phase: pre_push
+    submitted_head: @SUBMITTED@
+    current_head: @CURRENT@
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: "git@github.com:example/repo.git"
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: unknown
+  safety: blocked_pipeline_owned
+  pr_state: none
+  note: the pipeline head has moved but has not been successfully pushed; do not make local follow-up commits yet
+  next_action:
+    code: continue_active_run
+    command: no-mistakes axi status

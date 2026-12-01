@@ -771,6 +771,17 @@ test_review_findings_are_the_authors_to_fix() {
     "the ship brief gave away the fixes the pipeline still owns"
   assert_no_grep "Do not hand-edit, commit, or fix findings yourself while a run is active" "$brief" \
     "the ship brief still carries the blanket no-mid-run-fix rule the ruling replaced"
+  # Captain's confirmation of 2026-12-01: the original worker also implements
+  # captain-decided warning and error findings, and No Mistakes only reviews the
+  # resulting commit, including when the pipeline holds a private head.
+  assert_grep "implement every accepted review fix" "$brief" \
+    "the ship brief does not say the original worker implements every accepted review fix"
+  assert_grep "implement it yourself exactly as decided" "$brief" \
+    "the ship brief does not give captain-decided review findings to the original worker"
+  assert_no_grep "let the pipeline apply it" "$brief" \
+    "the ship brief still hands decided review findings to the pipeline's fixer"
+  assert_grep "blocked [key=nm-custody]" "$brief" \
+    "the ship brief does not say to report a custody blocker instead of handing the fix over"
   pass "fm-brief.sh: the ship brief gives review fixes to the author and keeps the rest with the pipeline"
 }
 
