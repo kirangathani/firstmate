@@ -1061,7 +1061,9 @@ export function ciTally(agent) {
       ? `PR reported, not verified: ${agent.pr.reported.unverified || "no reason recorded"}`
       : agent.collection?.ok === false
         ? "PR unknown: could not read this task's pipeline"
-        : "no PR";
+        : lookupFailed(agent)
+          ? `PR unknown: ${agent.pr.lookup.reason || "GitHub could not be read"}`
+          : "no PR";
   return `CI checks:  ${counts}  (${why})`;
 }
 
@@ -1171,8 +1173,17 @@ function reportedOnly(agent) {
   return !agent?.pr?.url && !!agent?.pr?.reported?.url;
 }
 
+// The collector asked GitHub for this task's branch PRs and got no answer, so
+// whether a PR exists is not known - a different fact from GitHub confirming
+// there is none (`pr.lookup.result` "none").
+function lookupFailed(agent) {
+  return !agent?.pr?.url && agent?.pr?.lookup?.result === "failed";
+}
+
 function missingPRMessage(agent) {
-  return reportedOnly(agent) ? "reported PR is unverified" : "no PR recorded for this task yet";
+  if (reportedOnly(agent)) return "reported PR is unverified";
+  if (lookupFailed(agent)) return "GitHub could not be read for this task's PR";
+  return "no PR recorded for this task yet";
 }
 
 const DEFAULT_OPEN_HINT = "enter: open this worker's window";

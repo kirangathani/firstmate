@@ -881,12 +881,14 @@ pass "a merged PR with no checks reports the merge and is not counted ready"
 
 # A recorded PR whose checks nobody read - `--no-ci`, or a failed read - is not
 # "not reached" on its pre-merge cell either: nobody knows whether it is open.
+# The placeholder keeps the viewer's path out of argv[1], which its own
+# entry-point guard reads as "run me" and then exits on the empty stdin.
 zc_verdicts=$(node --input-type=module -e '
-  const m = await import(process.argv[1]);
-  const unread = JSON.parse(process.argv[2]);
-  const waived = JSON.parse(process.argv[3]);
+  const m = await import(process.argv[2]);
+  const unread = JSON.parse(process.argv[3]);
+  const waived = JSON.parse(process.argv[4]);
   process.stdout.write(`${m.premergeVerdict(unread)} ${m.ciVerdict(waived)} ${m.premergeVerdict(waived)}`);
-' "$TUI" "$(agent_with zc-unread "$(steps_all completed)" \
+' _ "$TUI" "$(agent_with zc-unread "$(steps_all completed)" \
     '{"pr":{"url":"https://github.com/kirangathani/firstmate/pull/139","number":139}}')" \
   "$(zero_pr "CI waived" OPEN)" 2>/dev/null </dev/null)
 [ "$zc_verdicts" = "unknown no-checks ready" ] ||
@@ -2253,3 +2255,21 @@ JS
 node "$TMP_ROOT/upstream.mjs" "$TUI" ||
   fail "a standing upstream wait is not drawn on a row with no pipeline, or its state reads wrong"
 pass "a row with no pipeline carries its upstream wait beside its own caption, and a wait over a failing check reads stale rather than waiting"
+
+# A failed GitHub branch lookup is not a confirmed absence: GitHub could not be
+# read, so the CI caption says the PR is unknown, and only an answered lookup
+# with no PR may say "no PR" (bin/fm-flow-snapshot.sh lookup_branch_pr).
+lookup_captions=$(node --input-type=module -e '
+  const m = await import(process.argv[2]);
+  const failed = JSON.parse(process.argv[3]);
+  const none = JSON.parse(process.argv[4]);
+  process.stdout.write(`${m.ciTally(failed)}\n${m.ciTally(none)}`);
+' _ "$TUI" "$(agent_with lk-failed "$(steps_all completed)" \
+    '{"pr":{"url":null,"number":null,"lookup":{"result":"failed","reason":"GitHub could not list this task'"'"'s branch PRs"}}}')" \
+  "$(agent_with lk-none "$(steps_all completed)" \
+    '{"pr":{"url":null,"number":null,"lookup":{"result":"none","reason":"GitHub lists no PR from fm/lk-none"}}}')" 2>/dev/null </dev/null)
+assert_contains "$(printf '%s' "$lookup_captions" | head -1)" "PR unknown: GitHub could not list" \
+  "a failed GitHub lookup was captioned as if the PR were known"
+assert_contains "$(printf '%s' "$lookup_captions" | tail -1)" "(no PR)" \
+  "an answered lookup with no PR did not say no PR"
+pass "a failed GitHub lookup reads PR unknown, and only an answered one reads no PR"

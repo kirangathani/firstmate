@@ -258,7 +258,7 @@ brief_skip_state() {
 # Sets SETUP_REGION, RULE_REGION, DOD_REGION.
 render_ship_regions() {
   local mode=$1 local_skip=$2 ci_skip=$3
-  local pr_order done_head done_loop round_order ci_section setup2 rule1 dod
+  local pr_order open_report done_head done_loop round_order ci_section setup2 rule1 dod
 
   # The definition-of-done sentence and the waiver handshake must not each give
   # their own PR order. The handshake is the only authority when it applies: the
@@ -290,6 +290,16 @@ render_ship_regions() {
   # a stale red is worse than no result, because it looks like a genuine failure
   # and invites debugging code that is already fixed.
   done_head='The task is complete only when your work is PUSHED and the PR carrying it is green. A commit is not done.'
+
+  # THE PR IS REPORTED WHEN IT OPENS, not when it goes green. Measured
+  # 2026-11-30 on kirangathani/no-mistakes#10: the worker's only mention of its
+  # PR was a free-form `working:` note, its CI was then cancelled so no `done:`
+  # ever came, and the task carried no PR record through its squash-merge.
+  # This line is what bin/fm-watch.sh records the PR from (fm_pr_reported_url in
+  # bin/fm-pr-lib.sh owns its shape); it says nothing about readiness, which
+  # stays the `done:` line's alone.
+  # shellcheck disable=SC2016 # the backticks are literal brief text, not expansions.
+  open_report='The moment the PR exists, append `working: PR {url} opened` with its full https link, before any check has run, and carry on: it records which PR is this task'"'"'s whatever CI later does, and it is not a readiness report.'
 
   # The loop's own push order defers to the waiver handshake for the same reason
   # the DOD sentence does: on a waived task a later push needs its fresh line in
@@ -343,6 +353,7 @@ EOF
 This project ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 $done_head
 When it is first implemented and committed, $pr_order
+$open_report
 $done_loop
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 $ci_section
@@ -375,6 +386,7 @@ That skip is enforced, not requested - the \`no-mistakes\` on your PATH is a shi
 Nothing is broken. Do not look for another copy of it, do not install one, do not change your PATH, and do not touch the shared daemon.
 $done_head
 When it is first implemented and committed, $pr_order
+$open_report
 $done_loop
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 $ci_section
@@ -455,7 +467,8 @@ The \`ci\` step is held by an ordinary attach like every other step, so the re-a
 2. When that read exits 0 it prints \`green: {url} {sha} {n} checks\`. Run that \`rerun-check\`, then append \`done: PR {url} checks green at {sha}\` quoting the exact sha it printed, and stop. You are finished.
 
 # The pipeline's review is worth telling the PR about
-The moment the pipeline's \`pr\` step has opened the PR, append \`review-attest needed for {full-40-char-sha} on {owner}/{repo}\` to the status file, with the PR's head commit and the owner/repo, and carry straight on driving the run - this is a note to firstmate, not a stop.
+The moment the pipeline's \`pr\` step has opened the PR, append \`working: PR {url} opened\` with its full https link, so the task records which PR is its own before any check runs.
+Then append \`review-attest needed for {full-40-char-sha} on {owner}/{repo}\` to the status file, with the PR's head commit and the owner/repo, and carry straight on driving the run - this is a note to firstmate, not a stop.
 Firstmate replies by publishing a signed line into the PR body recording that this pipeline already reviewed that exact commit, so the project's own AI review job can stand down instead of reviewing the same diff again.
 Write that sentence exactly, with the full 40-character commit and the owner/repo: firstmate issues the attestation straight from this line, and a reworded or abbreviated one cannot be read.
 Ask as early as you can, because a review job that has already started reads the body as it was when it started.

@@ -742,7 +742,7 @@ got=$(zero_read)
 [ "$got" = "true/0/OPEN/no PR CI" ] ||
   fail "the captain's no-pr-ci marker was not stated for a PR with no checks: $got"
 pass "a PR with no checks states the project no-pr-ci marker as its authority"
-got=$(jq -r '.ci.zero_checks_ok' <<<"$(sed -n "s/^CI_EMPTY='\(.*\)'$/\1/p" "$SNAPSHOT")")
+got=$(jq -r '.zero_checks_ok' <<<"$(sed -n "s/^CI_EMPTY='\(.*\)'$/\1/p" "$SNAPSHOT")")
 [ "$got" = "" ] || fail "the unread CI object does not carry an empty zero_checks_ok: $got"
 pass "an unread CI object carries an empty zero-checks authority"
 
@@ -908,10 +908,165 @@ pass "a recycled worktree cannot verify an earlier task branch still in the repo
 
 git -C "$R_WT" checkout -q "fm/$R_ID"
 printf 'working: quoted a previous done: PR %s\n' "$R_URL" > "$R_STATUS"
+# The prose link is never read; the row's own branch query is the only read, and
+# this fake answers it with a non-list, so the lookup reports itself failed.
 reported_read "$R_HOME/open.json"
-[ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.reported == null and .pr.url == null' "$R_HOME/out.json" >/dev/null ||
+! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.reported == null and .pr.url == null
+  and .pr.lookup.result == "failed"' "$R_HOME/out.json" >/dev/null ||
   fail "a link embedded in status prose was treated as a delivery report"
 pass "a quoted delivery report in status prose does not trigger a GitHub read"
+
+# --- a PR recorded from the moment it opens, and re-read on every reload ------
+#
+# kirangathani/no-mistakes#10, 2026-12-01. A direct-PR worker reported its PR
+# only as `working: PR <url> open` while its replay continued, then `blocked:
+# infrastructure` when macOS CI was cancelled; the task carried no PR record and
+# a GitHub-enabled refresh still drew `building` and `no PR` after the captain
+# squash-merged it. The status lines below are that task's real ones, and the
+# GitHub replies are real captures made the same day from the merged PR with
+# `gh pr view 10 --repo kirangathani/no-mistakes --json <the ci_json fields>`
+# (gh-nm-pr-10-merged.json) and `gh pr list --repo kirangathani/no-mistakes
+# --head fm/nm-behavior-review-replay --state all --limit 5 --json url,createdAt`
+# (gh-nm-pr-list-branch.json). The OPEN states are derived from the merged
+# capture by jq, as is the head commit, swapped for this disposable repository's.
+# The same worktree's own gh defaulted to the upstream repository, whose #10 is
+# unrelated, so every read here must name kirangathani/no-mistakes explicitly.
+N_HOME="$TMP_ROOT/open-pr-home"
+N_WT="$TMP_ROOT/open-pr-repo"
+N_ID=nm-behavior-review-replay
+N_URL=https://github.com/kirangathani/no-mistakes/pull/10
+N_META="$N_HOME/state/$N_ID.meta"
+N_STATUS="$N_HOME/state/$N_ID.status"
+N_FIX="$ROOT/tests/fixtures/flow-snapshot"
+mkdir -p "$N_HOME/state" "$N_HOME/views"
+fm_git_init_commit "$N_WT"
+git -C "$N_WT" checkout -qb "fm/$N_ID"
+git -C "$N_WT" remote add origin https://github.com/kirangathani/no-mistakes.git
+n_head=$(git -C "$N_WT" rev-parse HEAD)
+printf 'project=%s\nworktree=%s\nmode=direct-PR\nspawned_at=1796143335\n' "$N_WT" "$N_WT" > "$N_META"
+cat > "$N_STATUS" <<'STATUS'
+[t=1796144577] working: deep first review implemented with focused tests; answer key frozen; starting blind replay
+[t=1796146467] working: PR https://github.com/kirangathani/no-mistakes/pull/10 open; replay single arm done, deep arm running
+[t=1796148921] blocked: infrastructure - infrastructure: test (macos-latest) - it reported that it timed out, was cancelled, went stale, or failed to start (PR https://github.com/kirangathani/no-mistakes/pull/10 at c5df727; all other checks pass)
+STATUS
+n_fleet() {  # [recorded-url]
+  jq -n --arg id "$N_ID" --arg wt "$N_WT" --arg meta "$N_META" --arg pr "${1-}" '{tasks:[
+    {id:$id,kind:"ship",mode:"direct-PR",project:$wt,
+     paths:{worktree:{path:$wt},meta:{path:$meta,present:true}},
+     endpoint:{target:"fm:9",exists:true},
+     pr:{url:(if $pr == "" then null else $pr end)}}]}' > "$N_HOME/fleet.json"
+}
+jq --arg sha "$n_head" '.headRefOid=$sha' "$N_FIX/gh-nm-pr-10-merged.json" > "$N_HOME/merged.json"
+jq '.state="OPEN" | .statusCheckRollup |= map(if .name == "test (macos-latest)"
+  then .status="IN_PROGRESS" | .conclusion="" else . end)' "$N_HOME/merged.json" > "$N_HOME/open-pending.json"
+jq '.state="OPEN"' "$N_HOME/merged.json" > "$N_HOME/open-cancelled.json"
+cat > "$FAKEBIN/gh" <<SH
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "\$*" >> "$TMP_ROOT/gh-args.txt"
+if [ "\$1 \$2" = "pr list" ]; then
+  [ "\${FM_TEST_LIST_FAIL:-0}" != 1 ] || exit 1
+  cat "\${FM_TEST_LIST:-\${FM_TEST_ROLLUP:-$TMP_ROOT/ci-rollup.json}}"
+  exit 0
+fi
+if [ "\$1 \$2" = "pr view" ] && [ -n "\${FM_TEST_VIEW_DIR:-}" ] && [ -f "\$FM_TEST_VIEW_DIR/\$3.json" ]; then
+  cat "\$FM_TEST_VIEW_DIR/\$3.json"
+  exit 0
+fi
+cat "\${FM_TEST_ROLLUP:-$TMP_ROOT/ci-rollup.json}"
+SH
+chmod +x "$FAKEBIN/gh"
+n_read() {  # <view-json> [snapshot args...]
+  local view=$1
+  shift
+  : > "$TMP_ROOT/gh-args.txt"
+  PATH="$FAKEBIN:$PATH" FM_HOME="$N_HOME" FM_STATE_OVERRIDE="$N_HOME/state" \
+    FM_TEST_ROLLUP="$view" FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$N_HOME/fleet.json" "$SNAPSHOT" "$@" > "$N_HOME/out.json"
+}
+
+n_fleet
+n_read "$N_HOME/open-pending.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .ci.pr_state == "OPEN"
+  and .ci.pending == 1 and .steps[0].status == "completed"' "$N_HOME/out.json" >/dev/null ||
+  fail "an open PR reported by a working: line, with a check still pending, did not reach the empty-record row"
+grep -q -- '--repo kirangathani/no-mistakes' "$TMP_ROOT/gh-args.txt" && ! grep -q 'pr list' "$TMP_ROOT/gh-args.txt" ||
+  fail "the reported PR was not read by its exact repository and URL alone"
+pass "an empty record shows the PR a working: line reported at open time, checks still pending"
+
+n_read "$N_HOME/open-cancelled.json"
+jq -e '.agents[0] | .pr.number == 10 and .ci.pr_state == "OPEN" and .ci.failed >= 1' "$N_HOME/out.json" >/dev/null ||
+  fail "a cancelled check at opening hid the open PR"
+pass "a cancelled check at opening leaves the open PR on the row with its failure counted"
+
+n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .ci.pr_state == "MERGED" and .steps[0].status == "completed"' "$N_HOME/out.json" >/dev/null ||
+  fail "the reload after the squash-merge did not show the PR merged"
+pass "the reload after the merge shows the same PR merged"
+
+# Same number, wrong repository: the upstream's unrelated #10 is what a bare
+# `gh pr view 10` in that worktree resolves to. It is refused before any read.
+printf '[t=1796146467] working: PR https://github.com/kirangathani/firstmate/pull/10 open\n' > "$N_HOME/state/wrong.status"
+cp "$N_STATUS" "$N_HOME/state/observed.status"
+cp "$N_HOME/state/wrong.status" "$N_STATUS"
+n_read "$N_HOME/merged.json"
+! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.url == null
+  and (.pr.reported.unverified | test("not this task.s repository"))' "$N_HOME/out.json" >/dev/null ||
+  fail "a same-number PR in another repository was read or drawn as the task's own"
+pass "a same-number PR in another repository is refused without a GitHub read"
+
+# The old reporting format: no structured PR line at all. The reload asks GitHub
+# by this task's exact branch, in its origin's repository, and verifies the hit.
+printf '[t=1796146467] working: opened the PR; replay running\n' > "$N_STATUS"
+FM_TEST_LIST="$N_FIX/gh-nm-pr-list-branch.json" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .pr.lookup.result == "found"
+  and .ci.pr_state == "MERGED"' "$N_HOME/out.json" >/dev/null ||
+  fail "a worker that never reported its PR in the structured form was not recovered from its branch"
+grep -q -- "pr list --repo kirangathani/no-mistakes --head fm/$N_ID" "$TMP_ROOT/gh-args.txt" ||
+  fail "the branch query did not name the task's own repository and branch"
+pass "an unreported PR is recovered by an exact branch query, including after it merged"
+
+printf '[]\n' > "$N_HOME/empty-list.json"
+FM_TEST_LIST="$N_HOME/empty-list.json" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.url == null and .pr.lookup.result == "none"' "$N_HOME/out.json" >/dev/null ||
+  fail "GitHub listing no PR for the branch was not reported as a confirmed absence"
+FM_TEST_LIST_FAIL=1 n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.url == null and .pr.lookup.result == "failed"
+  and (.pr.lookup.reason | length > 0)' "$N_HOME/out.json" >/dev/null ||
+  fail "a failed GitHub lookup was not distinguished from a confirmed absence"
+pass "a failed GitHub lookup is reported apart from a confirmed absence"
+
+n_read "$N_HOME/merged.json" --no-ci
+[ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.url == null and .pr.lookup == null' "$N_HOME/out.json" >/dev/null ||
+  fail "the offline refresh asked GitHub for the branch's PRs"
+pass "an offline refresh makes no branch query"
+
+# A stale record names an older PR of the same task: the newer verified report
+# wins. A newer record is never displaced by an older report still in the log.
+cp "$N_HOME/state/observed.status" "$N_STATUS"
+jq '.createdAt="2026-12-01T17:00:00Z" | .state="CLOSED"' "$N_HOME/merged.json" > "$N_HOME/views/9.json"
+jq '.createdAt="2026-12-01T18:30:00Z" | .state="OPEN"' "$N_HOME/merged.json" > "$N_HOME/views/11.json"
+cp "$N_HOME/merged.json" "$N_HOME/views/10.json"
+n_fleet https://github.com/kirangathani/no-mistakes/pull/9
+FM_TEST_VIEW_DIR="$N_HOME/views" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .ci.pr_state == "MERGED"' "$N_HOME/out.json" >/dev/null ||
+  fail "a stale record of an older PR outranked the newer PR the task reported"
+n_fleet https://github.com/kirangathani/no-mistakes/pull/11
+FM_TEST_VIEW_DIR="$N_HOME/views" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 11 and .pr.source == "record" and .ci.pr_state == "OPEN"
+  and .pr.reported == null' "$N_HOME/out.json" >/dev/null ||
+  fail "an older reported PR displaced a newer recorded one"
+pass "a newer verified report replaces a stale record, and never the reverse"
+
+# The shared parser reads the open-time line in every state, keyed or not, and
+# still refuses a link quoted inside prose.
+got=$(bash -c '. "$1/bin/fm-pr-lib.sh"; fm_pr_reported_url "$2"' _ "$ROOT" "$N_HOME/state/observed.status")
+[ "$got" = "$N_URL" ] || fail "the observed working: PR line was not read as a PR report: $got"
+printf 'needs-decision [key=ci]: PR %s/ open\n' "$N_URL" > "$N_HOME/state/keyed.status"
+printf 'blocked [key=ci]: PR %s.\n' "$N_URL" > "$N_HOME/state/keyed.status"
+got=$(bash -c '. "$1/bin/fm-pr-lib.sh"; fm_pr_reported_url "$2"' _ "$ROOT" "$N_HOME/state/keyed.status")
+[ "$got" = "$N_URL" ] || fail "a keyed blocked: PR line was not read as a PR report: $got"
+pass "the PR report parser reads any state's PR line, keyed or not"
 
 # --- which LLM is doing the work --------------------------------------------
 #
