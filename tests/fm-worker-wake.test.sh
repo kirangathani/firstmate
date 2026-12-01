@@ -207,9 +207,12 @@ PARKED="needs-decision [key=nm-run]: run $RUN parked at review (awaiting_approva
 
 wake_lines() { grep -c '^\[firstmate worker-wake\]' "$C/submitted.log" 2>/dev/null || true; }
 
+# Bounds are generous on purpose: the watcher-driven case waits on a real poll,
+# a grace period and the fake worker's own turn, and a loaded machine stretches
+# all three. A passing case returns as soon as the line lands.
 wait_wake_lines() {  # <n>
   local i=0
-  while [ "$i" -lt 60 ]; do
+  while [ "$i" -lt 300 ]; do
     [ "$(wake_lines)" -ge "$1" ] && return 0
     sleep 0.1; i=$((i + 1))
   done
@@ -218,7 +221,7 @@ wait_wake_lines() {  # <n>
 
 wait_file_has() {  # <file> <text>
   local i=0
-  while [ "$i" -lt 80 ]; do
+  while [ "$i" -lt 300 ]; do
     grep -F -- "$2" "$1" >/dev/null 2>&1 && return 0
     sleep 0.1; i=$((i + 1))
   done
