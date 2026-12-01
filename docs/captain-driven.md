@@ -81,6 +81,11 @@ It types only into an idle worker whose input row is empty, outside copy mode, a
 It holds the event while a captain pause or upstream wait stands, and hands it to firstmate, with the reason, when his control ends first, when the window or its agent is gone, when a delivery was interrupted or not confirmed, or when the window could not take it within its bound.
 A run that fails, an unreachable daemon, and the worker's own blockers still reach firstmate through the blocker route above.
 
+Verified 2026-12-01 on Claude Code 2.1.333 with `FM_CLAUDE_LIVE_E2E=1 tests/fm-worker-wake-claude-live-e2e.test.sh`, a real interactive claude worker on a private tmux server under a signed record.
+Idle at its prompt, it received the parked-review line, ran the await it named, and put `review-1 (warning, main.go)` to the captain as a decision, while firstmate's queue stayed empty.
+Busy in a 25-second foreground tool call, it showed `esc to interrupt` throughout: 21 delivery passes deferred, and its transcript orders the tool call, then its own reply, then the update as a separate prompt.
+`tests/fm-worker-wake.test.sh` replays the same incident on every run without credentials, through the real attach owner and the real watcher.
+
 Five stages are distinct, and only the last reaches a person:
 1. The hold records the line.
 2. The watcher absorbs it and queues it for the worker's window.
