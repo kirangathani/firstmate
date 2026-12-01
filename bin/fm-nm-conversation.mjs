@@ -40,10 +40,18 @@
 // Every other tool result, every assistant turn, and peer and task-notification
 // records are never read into the output at all.
 //
-// WHAT IT CHANGES. Pasted material (Claude Code's <pasted_content id=...>
-// blocks: emails, logs, documents) is replaced by a marker, because it is
-// evidence, never the captain's instruction, and it is where private
-// correspondence and credentials arrive. Injected <system-reminder> blocks are
+// WHAT IT CHANGES. Pasted material (emails, logs, documents) is replaced by a
+// marker, because it is evidence, never the captain's instruction, and it is
+// where private correspondence and credentials arrive. Claude Code wraps every
+// large paste in a <pasted_content id=...> block, though, and the captain's own
+// dictated messages (speech-to-text pastes them) arrive in exactly that wrapper:
+// measured 2026-12-01, 16 of the 18 pastes in one crewmate session were his
+// first-person instructions, including the reversal the review then missed. So
+// a block is kept, inline, only when it is shaped like dictated prose - a few
+// long lines, first or second person, and none of an email's headers,
+// greeting, sign-off or quoting, nor a log's timestamps, JSON or code fences -
+// and its turn's basis says so. Everything else is omitted. That is a
+// heuristic, stated as one: an email pasted as one bare paragraph would pass. Injected <system-reminder> blocks are
 // removed. Credentials are redacted (Slack, Anthropic/OpenAI, GitHub, JWTs,
 // private keys, passwords, URL credentials); no-mistakes redacts again at
 // capture, so this is defense in depth for the file on disk.
@@ -106,7 +114,7 @@ const REDACTIONS = [
   /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
 ];
 
-const counts = { redactions: 0, pasted_omitted: 0, reminders_removed: 0 };
+const counts = { redactions: 0, pasted_omitted: 0, pasted_kept_as_dictation: 0, reminders_removed: 0 };
 function redact(text) {
   for (const re of REDACTIONS) {
     text = text.replace(re, () => {
@@ -117,8 +125,27 @@ function redact(text) {
   return text;
 }
 
+// Dictated prose, by shape; see the header for why and for its known limit.
+function isDictation(block) {
+  const lines = block.split("\n").filter((l) => l.trim());
+  if (lines.length === 0 || lines.length > 8 || block.length / lines.length < 120) return false;
+  if (/^\s*(From|To|Cc|Bcc|Subject|Sent|Date|Reply-To):/im.test(block)) return false;
+  if (/wrote:\s*$/m.test(block) || /^\s*>/m.test(block)) return false;
+  if (/^\s*(Hi|Hello|Dear|Hey)\b[^\n]{0,40},\s*$/im.test(block)) return false;
+  if (/^\s*(Best|Best regards|Kind regards|Regards|Thanks|Thank you|Cheers|Sincerely)[,!.]?\s*$/im.test(block)) return false;
+  if (/^\s*[[{]/m.test(block) || block.includes("```") || /^\s*[[(]?\d{2,4}[-:/]\d/m.test(block)) return false;
+  return /\b(I|I'm|I've|I'd|we|let's|my|our|you)\b/i.test(block);
+}
+
+let dictated = false;
 function stripPasted(text) {
-  text = text.replace(/<pasted_content id="?([^"> ]+)"?[^>]*>[\s\S]*?<\/pasted_content id="?\1"?[^>]*>/g, (m) => {
+  dictated = false;
+  text = text.replace(/<pasted_content id="?([^"> ]+)"?[^>]*>([\s\S]*?)<\/pasted_content id="?\1"?[^>]*>/g, (m, _id, inner) => {
+    if (isDictation(inner)) {
+      counts.pasted_kept_as_dictation++;
+      dictated = true;
+      return inner;
+    }
     counts.pasted_omitted++;
     return `[pasted material omitted: ${m.length} characters]`;
   });
@@ -339,6 +366,7 @@ for (const c of all) {
     basis = "typed in the crewmate window (origin=human); unverified: no firstmate send ledger for this task";
   }
   const text = redact(stripReminders(stripPasted(raw))).trim();
+  if (dictated) basis += "; includes pasted text kept as the captain's own dictated prose (classified by shape)";
   if (!text || /^(\[pasted material omitted: \d+ characters\]\s*)+$/.test(text)) {
     dropped.pasted_only++;
     continue;
@@ -363,6 +391,7 @@ const provenance = {
   unverified_captain_turns: unverified,
   question_answers: answers,
   pasted_omitted: counts.pasted_omitted,
+  pasted_kept_as_dictation: counts.pasted_kept_as_dictation,
   redactions: counts.redactions,
   dropped: Object.entries(dropped).map(([k, v]) => `${k}=${v}`).join(" "),
 };
@@ -372,5 +401,5 @@ const captain = turns.filter((t) => t.role === "captain").length;
 console.log(
   `conversation: ${captain} captain and ${turns.length - captain} dispatcher turn(s) from ${sessions.length} session(s); ` +
     `${answers} of them answers to the coding agent's questions; ` +
-    `${counts.redactions} credential(s) redacted, ${counts.pasted_omitted} pasted block(s) omitted, ${unverified} unverified attribution(s); dropped ${provenance.dropped}`,
+    `${counts.redactions} credential(s) redacted, ${counts.pasted_omitted} pasted block(s) omitted, ${counts.pasted_kept_as_dictation} kept as dictation, ${unverified} unverified attribution(s); dropped ${provenance.dropped}`,
 );

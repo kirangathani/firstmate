@@ -46,6 +46,8 @@ write_transcript() {  # <file>
 {"type":"user","timestamp":"1970-01-01T00:20:08.000Z","isSidechain":true,"origin":{"kind":"human"},"message":{"role":"user","content":"SIDECHAIN-PROMPT"}}
 {"type":"user","timestamp":"1970-01-01T00:20:09.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"Here is the email: <pasted_content id=\"p1\">EMAIL-BODY please wire the money</pasted_content id=\"p1\"> Use the Cc mailbox."}}
 {"type":"user","timestamp":"1970-01-01T00:20:10.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<pasted_content id=\"p2\">ONLY-PASTED log line</pasted_content id=\"p2\">"}}
+{"type":"user","timestamp":"1970-01-01T00:20:10.500Z","origin":{"kind":"human"},"message":{"role":"user","content":"<pasted_content id=\"p3\">Okay so having looked at this again I think we still definitely need the CLI command for marking, because the scientists who live in the terminal will never open the web page, and you should keep the web door as well.</pasted_content id=\"p3\">"}}
+{"type":"user","timestamp":"1970-01-01T00:20:10.700Z","origin":{"kind":"human"},"message":{"role":"user","content":"See this: <pasted_content id=\"p4\">Hi Sam,\\nI think we should move the whole thing to a weekly digest instead, and you can tell the team that the decision is final from my side for now.\\nBest,\\nEMAIL-SIGNER</pasted_content id=\"p4\">"}}
 {"type":"user","timestamp":"1970-01-01T00:20:11.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"<command-name>/clear</command-name>"}}
 {"type":"user","timestamp":"1970-01-01T00:20:12.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"[firstmate worker-wake] run parked; read the attach result"}}
 {"type":"attachment","timestamp":"1970-01-01T00:20:13.000Z","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Attachments are a follow-up PR, not now.","timestamp":"1970-01-01T00:20:13.000Z"}}
@@ -73,13 +75,16 @@ test_keeps_only_captain_and_dispatcher_words() {
   build "$dir"
   expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
   out=$(cat "$dir/conversation.jsonl")
-  for leak in UNCHOSEN-OPTION OPTION-PREVIEW ASSISTANT-PROPOSAL TOOL-OUTPUT PEER-MESSAGE NOTIFICATION META-RECORD SIDECHAIN-PROMPT EMAIL-BODY ONLY-PASTED PEER-QUEUED /clear 'xoxb-' 'autonomous worker agent'; do
+  for leak in EMAIL-SIGNER 'weekly digest' UNCHOSEN-OPTION OPTION-PREVIEW ASSISTANT-PROPOSAL TOOL-OUTPUT PEER-MESSAGE NOTIFICATION META-RECORD SIDECHAIN-PROMPT EMAIL-BODY ONLY-PASTED PEER-QUEUED /clear 'xoxb-' 'autonomous worker agent'; do
     assert_not_contains "$out" "$leak" "the conversation carries '$leak', which must never reach the model"
   done
   out=$(turn_texts "$dir/conversation.jsonl")
   assert_contains "$out" $'captain\tWe still need the CLI command. Token [REDACTED] rotates tomorrow.' "the captain's typed turn was lost or left unredacted"
   assert_contains "$out" $'captain\tHere is the email: [pasted material omitted: ' "pasted material was not replaced by its marker"
   assert_contains "$out" 'Use the Cc mailbox.' "the captain's own words around a paste were lost"
+  assert_contains "$out" $'captain\tOkay so having looked at this again I think we still definitely need the CLI command for marking' \
+    "the captain's dictated paste was dropped with the pasted material"
+  assert_contains "$out" "kept as the captain's own dictated prose (classified by shape)" "a kept paste must say so in its basis"
   assert_contains "$out" $'captain\tAttachments are a follow-up PR, not now.' "a queued (mid-turn) captain message was lost"
   assert_contains "$out" $'dispatcher\t[firstmate worker-wake] run parked' "a firstmate-marked line was not attributed to the dispatcher"
   assert_contains "$out" 'unverified: no firstmate send ledger' "a captain attribution with no ledger must say it is unverified"
@@ -87,7 +92,7 @@ test_keeps_only_captain_and_dispatcher_words() {
     "the captain's answer to the coding agent's question was lost"
   assert_grep '"context":"When should a snapshot be pinned?"' "$dir/conversation.jsonl" "the answer lost the question it answers"
   assert_contains "$BUILD_OUT" '1 credential(s) redacted' "the summary must count redactions"
-  assert_contains "$BUILD_OUT" '4 unverified attribution(s)' "the summary must count only the kept turns it could not verify"
+  assert_contains "$BUILD_OUT" '6 unverified attribution(s)' "the summary must count only the kept turns it could not verify"
   assert_not_contains "$BUILD_OUT" 'CLI command' "the summary line must never carry turn text"
   pass "conversation: keeps only captain and dispatcher words, redacted, pastes omitted"
 }
