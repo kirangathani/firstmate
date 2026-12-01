@@ -433,7 +433,13 @@ route_findings() {  # <status-file>
     fi
   fi
   [ -z "$own" ] || echo "Yours to answer under your brief, unless one is security-shaped:$own."
-  [ -z "$questions" ] || echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Firstmate puts each to the captain once and answers it through bin/fm-nm-questions.sh, so do nothing at this gate for them."
+  if [ -n "$questions" ]; then
+    if captain_control; then
+      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own firstmate worker-wake line saying how to put it to the captain and answer it, so do nothing at this gate for them."
+    else
+      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Firstmate puts each to the captain once and answers it through bin/fm-nm-questions.sh, so do nothing at this gate for them."
+    fi
+  fi
   echo "Escalate a security-shaped finding whatever its severity."
 }
 
@@ -469,8 +475,17 @@ if [ "$RESPOND" = await ]; then
     # shellcheck disable=SC2012 # mktemp names are [A-Za-z0-9], so ls -t is safe here.
     capture=$(ls -t "$TASK_TMP"/nm-attach-*/nm-attach-*.log 2>/dev/null | head -1)
     capture=${capture%/*}
-    echo "no attach is live for $ID. The latest hold's record follows as evidence only: it may already be answered, so ask nothing from it, and read 'no-mistakes axi status' for the run's current gate before acting."
-    rc=2
+    # A hold bin/fm-worker-wake.sh woke this worker for (its `woken` marker) is
+    # still unanswered by construction, so the first await after the wake claims
+    # it exactly as a waiting await would have.
+    if [ -n "$capture" ] && [ -f "$capture/woken" ] && [ -f "$capture/result.line" ] \
+        && ( set -C; date +%s > "$capture/received" ) 2>/dev/null; then
+      evidence=0
+      rc=0
+    else
+      echo "no attach is live for $ID. The latest hold's record follows as evidence only: it may already be answered, so ask nothing from it, and read 'no-mistakes axi status' for the run's current gate before acting."
+      rc=2
+    fi
   fi
   if [ -z "$capture" ] || [ ! -f "$capture/result.line" ]; then
     echo "no attach result is recorded for $ID"
@@ -619,7 +634,7 @@ printf '%s\n%s\n' "$FOLLOWER_PID" "$LOG" > "$MARKER"
 
 echo "attached in the background (pid $FOLLOWER_PID), --wait $WAIT: $LOG"
 if captain_control; then
-  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so firstmate's monitoring does not relay it: that line is a record nobody reads. Run $0 $ID --await now and keep it running until it returns; it prints the result to you."
+  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so firstmate's monitoring does not relay it to firstmate: it types one [firstmate worker-wake] line into this window instead, naming $0 $ID --await, which prints the result to you. End your turn and wait for that line or the captain."
 else
   echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait; that line is what wakes firstmate. Do not poll this - read $LOG or 'no-mistakes axi status' if you want a look."
 fi

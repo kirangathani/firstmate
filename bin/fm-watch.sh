@@ -169,6 +169,7 @@ SIGNAL_APPENDED_MAX_LINES=${FM_SIGNAL_APPENDED_MAX_LINES:-6}
 # wants to throttle it.
 NM_QUESTIONS_INTERVAL=${FM_NM_QUESTIONS_INTERVAL:-0}
 NM_QUESTIONS_TIMEOUT=${FM_NM_QUESTIONS_TIMEOUT:-20}  # seconds bounding one review-question sweep
+WORKER_WAKE_TIMEOUT=${FM_WORKER_WAKE_TIMEOUT:-30}  # seconds bounding one captain-driven worker-wake delivery sweep
 SIGNAL_GRACE=${FM_SIGNAL_GRACE:-30}   # seconds to linger after a signal so trailing
                                       # signals (a status write, then the same turn's
                                       # turn-end hook) coalesce into one wake
@@ -680,17 +681,42 @@ signal_payload() {  # <seen-file> <status-file> <current sig>
 # While away, retain just the open blocker lines: the daemon classifies the
 # last status line and could otherwise relay a later, captain-owned question.
 # Its first normal successor can deliver them even if nobody writes again.
-captain_blockers() {  # <seen-file> <sig> <status-file> <id> <all|deferred-only>
-  local sf=$1 size=${2%%:*} f=$3 id=$4 scope=$5 prev offset unread open key verb report payload
-  local deferred="${3%.status}.captain-blockers" retained='' away=0
+# The bytes <status-file> gained since <seen-file>'s signature, bounded by the
+# size in <sig>, so a line appended after the scan is left for the next pass.
+signal_unread_bytes() {  # <seen-file> <sig> <status-file>
+  local sf=$1 size=${2%%:*} f=$3 prev offset unread
   local LC_ALL=C  # Signatures and substring lengths are byte counts.
-  afk_present && away=1
   prev=$(cat "$sf" 2>/dev/null || true)
   offset=${prev%%:*}
   case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+  case "$size" in ''|*[!0-9]*) size=0 ;; esac
   [ "$offset" -le "$size" ] || offset=0
   unread=$(tail -c "+$((offset + 1))" "$f") || return 1
-  unread=${unread:0:size-offset}
+  printf '%s' "${unread:0:size-offset}"
+}
+
+# A captain-driven worker's own pipeline events, from the same unread bytes: each
+# hold return goes to bin/fm-worker-wake.sh, which wakes that worker's window
+# instead of firstmate. This runs before the seen signature advances, and the
+# owner's queue is keyed, so a pass killed in between repeats harmlessly.
+captain_worker_wakes() {  # <seen-file> <sig> <status-file> <id>
+  local unread line
+  unread=$(signal_unread_bytes "$1" "$2" "$3") || return 1
+  while IFS= read -r line; do
+    case "$(status_line_body "$line")" in
+      'needs-decision [key=nm-run]: run '*|'paused [key=nm-run]: run '*|'resolved [key=nm-run]: run '*) ;;
+      *) continue ;;
+    esac
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-worker-wake.sh" hold "$4" "$line" >/dev/null || return 1
+  done <<< "$unread"
+}
+
+captain_blockers() {  # <seen-file> <sig> <status-file> <id> <all|deferred-only>
+  local sf=$1 f=$3 id=$4 scope=$5 unread open key verb report payload
+  local deferred="${3%.status}.captain-blockers" retained='' away=0
+  local LC_ALL=C
+  afk_present && away=1
+  unread=$(signal_unread_bytes "$sf" "$2" "$f") || return 1
   open=$(set -o pipefail
     {
       if [ -s "$deferred" ]; then cat "$deferred" || exit 1; fi
@@ -738,6 +764,7 @@ triage_suspended_signals() {  # <pending-rows> -> pending, blocker_files, blocke
       if [[ $FM_SUSPENDED_SOURCE == signed || $FM_SUSPENDED_SOURCE == attached ]] &&
           ! fm_captain_paused "$STATE" "$id" && ! fm_upstream_waiting "$STATE" "$id"; then
         captain_blockers "$sf" "$sig" "$f" "$id" all || return 1
+        captain_worker_wakes "$sf" "$sig" "$f" "$id" || return 1
       elif [ -s "${f%.status}.captain-blockers" ]; then
         if [ "$suspended" = 1 ]; then
           rm -f "${f%.status}.captain-blockers" || return 1
@@ -1356,6 +1383,26 @@ while :; do
     # signature for each file, including appends made during the grace period.
     triage_suspended_signals "$(scan_signals)" || exit 1
   fi
+
+  # Captain-driven worker wakes, EVERY cycle and only when one is pending: the
+  # events the partition above handed to bin/fm-worker-wake.sh are typed into
+  # the worker's own window there, so firstmate is not woken for them. That
+  # owner holds what it cannot deliver yet, and prints only an event it had to
+  # give back to firstmate - already in the durable queue - so a wake here is
+  # exactly that reroute. Bounded like the other sweeps; a delivery cut short is
+  # rerouted rather than typed twice (the owner's header).
+  for _ww in "$STATE"/*.worker-wake; do
+    [ -f "$_ww" ] || continue
+    if command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available; then
+      worker_wake_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        fm_bounded_run "$WORKER_WAKE_TIMEOUT" "$SCRIPT_DIR/fm-worker-wake.sh" deliver 2>/dev/null || true)
+    else
+      worker_wake_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        "$SCRIPT_DIR/fm-worker-wake.sh" deliver 2>/dev/null || true)
+    fi
+    [ -z "$worker_wake_out" ] || wake "$(printf '%s' "$worker_wake_out" | head -1)"
+    break
+  done
   if [ -n "$pending" ]; then
     files=""
     while IFS=$(printf '\t') read -r sf sig f; do

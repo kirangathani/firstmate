@@ -36,6 +36,15 @@ SQL
 
 QUESTIONS="$ROOT/bin/fm-nm-questions.sh"
 
+# The sweep asks whether the captain is driving each task, and the attached half
+# of that reads tmux's client list; a fake that lists nobody keeps every case off
+# the machine's real tmux server.
+TMUX_FAKE_DIR="$TMP_ROOT/tmuxbin"
+mkdir -p "$TMUX_FAKE_DIR"
+fm_fake_tmux_clients "$TMUX_FAKE_DIR"
+PATH="$TMUX_FAKE_DIR:$PATH"
+export PATH
+
 # The task's own isolated copy: the answer command resolves its repository from
 # the directory it runs in, so the reader must run it there and nowhere else.
 # It is a real git repository on the task's ship branch, because the answer that
@@ -361,6 +370,52 @@ test_surface_skips_a_scout() {
   pass "the sweep is silent for a kind that runs no validation of its own"
 }
 
+# While the captain drives the worker, its reviewer's question belongs in that
+# worker's own window, not with firstmate (bin/fm-worker-wake.sh). It is queued
+# for the window, recorded as surfaced so it is not queued again, and the moment
+# his control ends the next new question reaches firstmate as before.
+test_a_captain_driven_question_goes_to_the_worker_window() {
+  write_questions <<'JSON'
+{"id":"q1","kind":"question","question":"Keep the legacy route?","options":["Keep","Remove"],"weight":"major"}
+JSON
+  : > "$CONV/answers.ndjson"
+  rm -f "$STATE/t1.nm-questions" "$STATE/t1.worker-wake"
+  mkdir -p "$HOME_DIR/config"
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$HOME_DIR/config/ci-waiver-secret"
+  chmod 600 "$HOME_DIR/config/ci-waiver-secret"
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-monitor.sh" --exempt t1 --reason "Captain is driving this worker." >/dev/null 2>&1 \
+    || fail "could not mint a signed exemption for t1"
+  local out
+  out=$(run_q surface)
+  [ -z "$out" ] || fail "a captain-driven worker's question woke firstmate: $out"
+  assert_grep "question:R1:q1" "$STATE/t1.worker-wake" "the question was not queued for the worker's window"
+  assert_grep "NM QUESTION: t1 is waiting on an answer to review question q1" "$STATE/t1.worker-wake" \
+    "the queued question does not carry the wake firstmate gets if control ends first"
+  assert_grep "q1" "$STATE/t1.nm-questions" "the queued question was not recorded as surfaced"
+  out=$(run_q surface)
+  [ -z "$out" ] || fail "an unchanged conversation surfaced again: $out"
+
+  # Answered before the window could take it: the queued question is dropped,
+  # never typed and never handed to firstmate, so the captain is not asked twice.
+  printf '%s\n' '{"id":"q1","answer":"Keep","answered_by":"captain"}' > "$CONV/answers.ndjson"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_NM_QUESTIONS_DB="$DB" \
+    FM_NM_QUESTIONS_EVIDENCE_ROOT="$EVIDENCE" "$ROOT/bin/fm-worker-wake.sh" deliver 2>&1)
+  [ -z "$out" ] || fail "a question answered before delivery was handed on: $out"
+  assert_grep $'dropped\tquestion:R1:q1' "$STATE/t1.worker-wake" "a question answered before delivery was not dropped"
+  : > "$CONV/answers.ndjson"
+
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-monitor.sh" --unexempt t1 >/dev/null 2>&1 || fail "could not lift the exemption"
+  cat >> "$CONV/questions.ndjson" <<'JSON'
+{"id":"q2","kind":"question","question":"Is the cache bound deliberate?","options":["Deliberate","Raise it"],"weight":"major"}
+JSON
+  out=$(run_q surface)
+  assert_contains "$out" "NM QUESTION: t1 is waiting on an answer to review question q2" \
+    "a question asked after the captain stopped driving did not reach firstmate"
+  [ "$(grep -c 'queued' "$STATE/t1.worker-wake")" = 1 ] || fail "an ordinary worker's question was queued for its window"
+  rm -f "$STATE/t1.worker-wake" "$STATE/t1.monitor-exempt"
+  pass "a captain-driven worker's review question goes to its own window, and firstmate gets the next one once he stops"
+}
+
 # --- the composed answer steer ----------------------------------------------
 
 # The captain's ruling of 2026-09-15: "the answer need to GO DIRECTLY TO THE
@@ -586,6 +641,7 @@ test_a_question_is_printed_before_it_is_marked_surfaced
 test_an_unchanged_questions_file_is_not_re_read
 test_an_appended_question_is_read_on_the_next_sweep
 test_surface_skips_a_scout
+test_a_captain_driven_question_goes_to_the_worker_window
 test_answer_goes_straight_to_the_reviewer_and_is_recorded
 test_an_answer_with_a_quote_reaches_the_reviewer_verbatim
 test_a_failed_delivery_is_reported_and_not_called_success

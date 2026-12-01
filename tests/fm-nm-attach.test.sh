@@ -846,6 +846,31 @@ test_await_keeps_reviewer_questions_with_their_one_owner() {
   pass "await: a reviewer's live questions stay with firstmate's question owner, and findings are routed by severity"
 }
 
+# bin/fm-worker-wake.sh wakes a captain-driven worker after its hold has
+# returned, so nothing is live by the time the worker runs the await it was told
+# to. The `woken` marker that owner leaves in the hold's capture directory is
+# what lets that first await claim the hold rather than read it as old evidence,
+# and the same `received` claim still makes a second await evidence only.
+test_an_await_after_a_worker_wake_claims_that_hold() {
+  local dir out rc=0 capture
+  dir=$(make_case await-woken "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  grant_captain_control "$dir" "$FIXTURE_TASK"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  sleep 1
+  for capture in "$dir"/tmp/nm-attach-*; do :; done
+  printf 'gate:woken\n' > "$capture/woken"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 0 "$rc" "the await after a worker wake did not claim the returned hold"
+  assert_not_contains "$out" 'evidence only' "the await after a worker wake read its hold as old evidence"
+  assert_contains "$out" 'to the captain in this window now' "the await after a worker wake did not route the decision"
+  rc=0
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 2 "$rc" "a second await after the wake claimed the hold again"
+  assert_not_contains "$out" 'in this window now' "a second await after the wake asked the decision again"
+  pass "await: the first await after a worker wake claims that hold once, and a later one is evidence"
+}
+
 test_await_bound_reports_a_hold_still_running() {
   local dir out rc=0 pid started elapsed
   dir=$(make_case await-bound "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 30)
@@ -1040,6 +1065,7 @@ test_await_hands_a_captain_driven_worker_its_parked_review
 test_await_routes_an_ordinary_worker_to_firstmate
 test_await_with_no_live_hold_reports_the_latest_result
 test_await_bound_reports_a_hold_still_running
+test_an_await_after_a_worker_wake_claims_that_hold
 test_a_second_await_after_the_answer_does_not_ask_again
 test_await_keeps_reviewer_questions_with_their_one_owner
 test_await_rejects_anything_but_max

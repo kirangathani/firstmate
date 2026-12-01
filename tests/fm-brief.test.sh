@@ -852,6 +852,30 @@ test_captain_driven_review_decisions_go_to_the_window() {
   pass "fm-brief.sh: under captain control review decisions go to the window, with a received result and a keyed record"
 }
 
+# 2026-12-01: a captain-driven worker sat idle at an empty prompt while its hold
+# recorded a parked review nobody read. bin/fm-worker-wake.sh now types a line
+# into its window instead, so the brief must say what that line is, that the
+# worker ends its turn rather than waiting in the foreground, and how a
+# reviewer's question is answered from the window without the raw answer verb.
+test_captain_driven_worker_is_woken_in_its_window() {
+  local home id brief
+  home="$TMP_ROOT/worker-wake-home"
+  mkdir -p "$home/data"
+  id="brief-worker-wake-a1"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj >/dev/null 2>&1
+  brief="$home/data/$id/brief.md"
+  assert_present "$brief" "brief was not scaffolded"
+  assert_grep "firstmate types one \`[firstmate worker-wake]\` line into this window when the hold returns" "$brief" \
+    "the ship brief does not tell a captain-driven worker how the hold's return reaches it"
+  assert_grep "end your turn after every start, reattach and respond, and run that await when the line arrives" "$brief" \
+    "the ship brief still keeps a captain-driven worker waiting in the foreground for its hold"
+  assert_grep "command that line gives, which records his answer and tells the reviewer directly" "$brief" \
+    "the ship brief does not say how a captain-driven worker answers the reviewer's question"
+  assert_grep "so still never run \`axi answer\` yourself" "$brief" \
+    "the ship brief lets a captain-driven worker run the raw answer verb"
+  pass "fm-brief.sh: a captain-driven worker is told its run's updates arrive as a line in its own window"
+}
+
 test_skip_matrix_has_exactly_one_owner
 test_script_parses
 test_help_includes_entire_header
@@ -959,3 +983,4 @@ test_captain_driven_review_decisions_go_to_the_window
 test_pr_briefs_define_done_as_pushed_and_verified
 test_local_only_brief_still_stops_at_committed
 test_waived_brief_states_one_push_order_for_later_rounds
+test_captain_driven_worker_is_woken_in_its_window
