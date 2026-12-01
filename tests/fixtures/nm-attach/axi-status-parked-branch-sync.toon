@@ -1,0 +1,57 @@
+run:
+  id: "01KZRQJJ2JX66ECFBTNPKPSKGH"
+  branch: fm/eln-drop-variables-w7
+  status: running
+  head: @CURRENT8@
+  head_sha: @CURRENT@
+  pr: "https://github.com/kirangathani/eln/pull/19"
+  findings: 1 warning
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,12
+    rebase,completed,0,2596
+    review,awaiting_approval,1,183573
+    test,pending,0,0
+    document,pending,0,0
+    lint,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: @LOCAL@
+    clean: true
+  pipeline:
+    run: "01KZRQJJ2JX66ECFBTNPKPSKGH"
+    status: running
+    phase: pre_push
+    submitted_head: @SUBMITTED@
+    current_head: @CURRENT@
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: "git@github.com:example/repo.git"
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: unknown
+  safety: blocked_pipeline_owned
+  pr_state: none
+  note: the pipeline head has moved but has not been successfully pushed; do not make local follow-up commits yet
+  next_action:
+    code: continue_active_run
+    command: no-mistakes axi status
+gate:
+  step: review
+  status: awaiting_approval
+  summary: 1 blocking issue
+  note: Review auto-fix is disabled by default (`auto_fix.review: 0`; a repo or global `auto_fix.review > 0` override re-enables it), so blocking and ask-user review findings park for your decision rather than being silently self-fixed.
+  findings[1]{id,severity,file,action,description}:
+    review-1,warning,main.go,ask-user,"calls os.Exit, leaks fd"

@@ -1028,6 +1028,136 @@ test_the_transport_denies_on_the_grok_payload() {
   pass "gate: denies through the grok stdin transport"
 }
 
+
+# --- a launch the pipeline refused ------------------------------------------
+#
+# The incident shape (no-mistakes v1.85.2, 2026-12-01): a run started from
+# commit A, its rebase step merged the base into its private copy at B without
+# publishing it, and the worker committed its review fixes at C on top of A.
+# The relaunch exited 1 with a branch_sync refusal, the status read that followed
+# succeeded and described the earlier run still parked at review, and the hold
+# reported that old gate as the new launch's outcome. The two fixtures are that
+# capture's field structure with every identifier replaced (PROVENANCE.md).
+#
+# <slug> <submitted:A|C> <drive:refused|none> [respond] -> echoes the case dir.
+# The worktree holds A (seed) and C (a local fix on top); B is a synthetic head
+# the pipeline holds but never published.
+refusal_case() {
+  local slug=$1 submitted=$2 drive=$3 dir a c b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sub
+  dir=$(make_case "$slug" "$FIXTURE_TASK" "$TMP_ROOT/$slug.status.toon" 0 1)
+  ( cd "$dir/repo" && echo fix > fix.txt && git add fix.txt && git commit -qm 'review fix' )
+  a=$(git -C "$dir/repo" rev-parse HEAD~1)
+  c=$(git -C "$dir/repo" rev-parse HEAD)
+  sub=$a; [ "$submitted" = A ] || sub=$c
+  render() { sed -e "s/@LOCAL@/$c/" -e "s/@SUBMITTED@/$sub/" -e "s/@CURRENT@/$b/" -e "s/@CURRENT8@/${b:0:8}/" "$1"; }
+  render "$FIXTURES/axi-status-parked-branch-sync.toon" > "$TMP_ROOT/$slug.status.toon"
+  if [ "$drive" = refused ]; then
+    render "$FIXTURES/axi-drive-refused-pipeline-owned.toon" > "$dir/${4:-run}.stdout"
+  fi
+  printf '%s\n' "$dir"
+}
+
+test_a_refused_launch_is_never_reported_as_the_earlier_gate() {
+  local dir line
+  dir=$(refusal_case refused-launch A refused)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the refused launch was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  printf '# refused: %s\n' "$line"
+  [ "$(printf '%s\n' "$line" | wc -l)" = 1 ] || fail "more than one line: $line"
+  case "$line" in
+    "blocked [key=nm-run]: the pipeline refused this attach (rc=1) and drove no run: "*) ;;
+    *) fail "a refused launch must report the refusal, got: $line" ;;
+  esac
+  assert_not_contains "$line" 'parked at' "the earlier run's gate was reported as the refused launch's outcome"
+  assert_contains "$line" 'do not make local follow-up commits yet' "the line did not carry the CLI's own error"
+  assert_contains "$line" 'continue_active_run (no-mistakes axi status)' "the line did not carry the CLI's next action"
+  assert_contains "$line" 'holds unpublished commits of its own (head bbbbbbbb)' "the line did not name the pipeline's custody"
+  assert_contains "$line" '--respond --action fix' "the line did not give the supported way forward"
+  assert_contains "$line" 'no-mistakes axi sync --check' "the line did not say how the branch is reconciled afterwards"
+  pass "attach: a refused launch reports its own error and way forward, never the earlier run's gate"
+}
+
+test_a_refused_respond_is_never_reported_as_the_same_gate() {
+  local dir line
+  command -v node >/dev/null 2>&1 || { pass "node not installed, skipping"; return; }
+  dir=$(refusal_case refused-respond A refused respond)
+  run_attach "$dir" "$FIXTURE_TASK" --respond --action approve >/dev/null || fail "respond refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 2 || fail "the refused respond was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
+  case "$line" in
+    "blocked [key=nm-run]: the pipeline refused this attach (rc=1)"*) ;;
+    *) fail "a refused respond must report the refusal, got: $line" ;;
+  esac
+  pass "attach: a refused respond is reported as refused rather than as the gate it tried to answer"
+}
+
+# Counterexamples: the same nonzero error-only drive is NOT a refusal when the
+# status run is the one this commit submitted - an intentional reattach, or a
+# new run whose internal head has since legitimately moved on.
+test_a_reattach_by_the_submitted_commit_still_reports_its_gate() {
+  local dir line
+  dir=$(refusal_case reattach-own C refused)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the reattach was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (awaiting_approval)"*) ;;
+    *) fail "a run this commit submitted must still report its gate, got: $line" ;;
+  esac
+  assert_contains "$line" 'holds unpublished commits of its own (head bbbbbbbb)' \
+    "the gate did not warn that a local commit cannot supersede this run"
+  pass "attach: a run the launched commit submitted reports its gate even after its internal head moved"
+}
+
+test_ordinary_supersession_carries_no_custody_warning() {
+  local dir line out
+  dir=$(refusal_case ordinary-supersede C none)
+  sed -i "s/^    current_head: .*/    current_head: $(git -C "$dir/repo" rev-parse HEAD)/" "$TMP_ROOT/ordinary-supersede.status.toon"
+  : > "$dir/run.stdout"
+  echo 0 > "$dir/status.rc"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the gate was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (awaiting_approval) - respond through "*) ;;
+    *) fail "an ordinary parked review must open its gate, got: $line" ;;
+  esac
+  assert_not_contains "$line" 'unpublished commits' "a run with no commits of its own was reported as pipeline-owned"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || true
+  assert_not_contains "$out" 'unpublished commits' "the await forbade an ordinary superseding commit"
+  pass "attach: a parked review whose head the pipeline has not moved keeps ordinary supersession"
+}
+
+test_await_checks_custody_before_directing_a_review_fix() {
+  local dir out
+  dir=$(refusal_case await-custody C none)
+  : > "$dir/run.stdout"
+  # A two-second hold, so the await below is the one that receives it.
+  sed -i 's/^sleep 0$/sleep 2/' "$dir/bin/no-mistakes"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed: $out"
+  assert_contains "$out" 'holds unpublished commits of its own (head bbbbbbbb)' \
+    "the await directed a review fix without checking the pipeline's custody"
+  assert_contains "$out" '--respond --action fix' "the await did not give the supported way forward"
+  pass "await: a parked review the pipeline holds unpublished commits on routes fixes through the gate"
+}
+
+test_an_elapsed_wait_is_never_a_refusal() {
+  local dir line
+  dir=$(refusal_case elapsed-not-refused A none)
+  echo 'error: wait of 1s elapsed while driving the run' > "$dir/run.stdout"
+  sed -i 's/^    review,awaiting_approval,1,183573$/    review,running,0,0/; /^gate:$/,$d' "$TMP_ROOT/elapsed-not-refused.status.toon"
+  FM_NM_ATTACH_WAIT=1s run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the elapsed hold was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "paused [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH still running at review"*) ;;
+    *) fail "an elapsed wait must stay a declared pause, got: $line" ;;
+  esac
+  pass "attach: an elapsed wait stays a declared pause whatever commit is checked out"
+}
+
 test_monitoring_return
 test_monitoring_counterexamples
 test_every_appended_line_is_stamped
@@ -1076,4 +1206,10 @@ test_the_denial_names_the_exact_wrapper_command
 test_the_fix_instructions_only_mode_allows_the_raw_attach
 test_the_transport_denies_on_the_claude_payload
 test_the_transport_denies_on_the_grok_payload
+test_a_refused_launch_is_never_reported_as_the_earlier_gate
+test_a_refused_respond_is_never_reported_as_the_same_gate
+test_a_reattach_by_the_submitted_commit_still_reports_its_gate
+test_ordinary_supersession_carries_no_custody_warning
+test_await_checks_custody_before_directing_a_review_fix
+test_an_elapsed_wait_is_never_a_refusal
 test_scripts_are_shellcheck_clean
