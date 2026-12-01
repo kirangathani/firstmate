@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# tests/fm-worker-wake.test.sh - end-to-end tests for bin/fm-worker-wake.sh, the
+# owner of waking a captain-driven worker's own window for its run's updates.
+#
+# THE INCIDENT THESE REPLAY (2026-12-01, eln-email-visibility, signed record):
+# the detached hold appended `needs-decision [key=nm-run]: run ... parked at
+# review (awaiting_approval)`, the watcher absorbed it because the captain was
+# driving the task, and the worker sat idle at an empty prompt. Nobody was told.
+# test_a_parked_review_wakes_the_idle_worker_and_not_firstmate replays that
+# shape through the REAL attach owner, the REAL watcher and a real tmux pane.
+#
+# Isolation: every tmux call goes to a private server (`tmux -L`) through a shim
+# first on PATH, exactly as tests/fm-afk-inject-e2e.test.sh does, so the live
+# fleet's windows and the captain's own clients are never read or touched. The
+# worker is a small composer loop run by a copy of bash named `claude`, so the
+# pane's current command reads as a live agent the way a real claude pane does
+# (tmux reports argv[0] of the pane's foreground process). It draws claude's
+# prompt glyph, shows a busy footer while it "works", logs every submitted line
+# verbatim, and runs the one owner command a wake line names, which is what
+# proves the delivered line is actionable rather than merely typed.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v tmux >/dev/null 2>&1 || { echo "skip: tmux not found"; exit 0; }
+
+REAL_TMUX=$(command -v tmux)
+SOCKET="fm-worker-wake-$$"
+TMP_ROOT=$(fm_test_tmproot fm-worker-wake)
+WAKE="$ROOT/bin/fm-worker-wake.sh"
+ATTACH="$ROOT/bin/fm-nm-attach.sh"
+WATCH="$ROOT/bin/fm-watch.sh"
+FIXTURES="$ROOT/tests/fixtures/nm-attach"
+# The branch the parked fixture was captured on; the follower refuses another.
+TASK=eln-drop-variables-w7
+RUN=01KZRQJJ2JX66ECFBTNPKPSKGH
+WATCH_PIDS=()
+
+cleanup_all() {
+  local p
+  for p in "${WATCH_PIDS[@]:-}"; do
+    [ -n "$p" ] && kill -KILL "$p" 2>/dev/null
+  done
+  "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  fm_test_cleanup
+}
+trap cleanup_all EXIT
+
+# --- the private tmux server and the fake worker ------------------------------
+
+SHIM="$TMP_ROOT/shim"
+mkdir -p "$SHIM"
+# FM_TEST_CLIENTS replaces the attached-client list with a file's rows, for the
+# cases that need a keystroke at a chosen time; FM_TEST_SWALLOW drops every
+# Enter, for the unconfirmed-submit case. Everything else is the real server.
+cat > "$SHIM/tmux" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = list-clients ] && [ -n "\${FM_TEST_CLIENTS:-}" ]; then
+  cat "\$FM_TEST_CLIENTS" 2>/dev/null
+  exit 0
+fi
+if [ "\${1:-}" = send-keys ] && [ -n "\${FM_TEST_SWALLOW:-}" ] && [ -f "\$FM_TEST_SWALLOW" ]; then
+  for _a in "\$@"; do [ "\$_a" = Enter ] && exit 0; done
+fi
+exec "$REAL_TMUX" -L "$SOCKET" "\$@"
+SH
+chmod +x "$SHIM/tmux"
+PATH="$SHIM:$PATH"
+export PATH
+
+AGENTBIN="$TMP_ROOT/agentbin"
+mkdir -p "$AGENTBIN"
+cp "$(command -v bash)" "$AGENTBIN/claude"
+
+LOOP="$TMP_ROOT/agent-loop.sh"
+cat > "$LOOP" <<'LOOP'
+#!/usr/bin/env bash
+# A worker's composer: `❯ <typed>` on the cursor row, a busy footer while a
+# submitted line is being worked on (and while $DIR/busy exists), then the prompt
+# again. Every submitted line is appended to $DIR/submitted.log, and the unsent
+# input is mirrored to $DIR/buffer, because a long line wraps and the pane rows
+# alone cannot show how many copies of it sit in the composer.
+DIR=$1
+stty -echo -icanon min 1 time 0 2>/dev/null
+buf=
+draw() { printf '\r\033[K\342\235\257 %s' "$buf"; printf '%s' "$buf" > "$DIR/buffer"; }
+turn() {
+  local line=$1 cmd
+  printf '\r\033[K\342\234\273 Working\342\200\246 (esc to interrupt)'
+  sleep 0.3
+  while [ -f "$DIR/busy" ]; do sleep 0.1; done
+  case "$line" in
+    '[firstmate worker-wake]'*)
+      cmd=$(printf '%s' "$line" | grep -o "FM_HOME='[^']*' '[^']*fm-nm-attach.sh' [A-Za-z0-9._-]* --await" | head -1)
+      [ -n "$cmd" ] || cmd=$(printf '%s' "$line" | grep -o "FM_HOME='[^']*' '[^']*fm-nm-questions.sh' list [A-Za-z0-9._-]*" | head -1)
+      if [ -n "$cmd" ]; then
+        { printf '$ %s\n' "$cmd"; eval "$cmd"; printf 'exit %s\n' "$?"; } >> "$DIR/acted.out" 2>&1
+      fi
+      ;;
+  esac
+  printf '\r\033[K\342\227\217 turn done\n'
+  draw
+}
+submit() {
+  local line=$buf
+  printf '%s\n' "$line" >> "$DIR/submitted.log"
+  buf=
+  printf '\r\033[K\n'
+  turn "$line"
+}
+draw
+while IFS= read -r -n 1 ch; do
+  case "$ch" in
+    ''|$'\r'|$'\n') submit ;;
+    $'\177'|$'\b') buf=${buf%?}; draw ;;
+    $'\033') ;;
+    *) buf="$buf$ch"; draw ;;
+  esac
+done
+LOOP
+chmod +x "$LOOP"
+
+"$REAL_TMUX" -L "$SOCKET" new-session -d -s base -x 400 -y 50
+
+# --- case builder -----------------------------------------------------------
+#
+# One firstmate home per case, with its task window in its own tmux session so
+# the cases cannot see each other's panes. Sets C (case dir), H (home), ST
+# (state), TGT (the recorded window target). <agent> is `agent` for the composer
+# loop or `shell` for a pane whose agent has exited to a plain shell.
+new_case() {  # <slug> [agent|shell]
+  local slug=$1 kind=${2:-agent}
+  C="$TMP_ROOT/$slug"; H="$C/home"; ST="$H/state"
+  mkdir -p "$ST" "$H/data/$TASK" "$H/config" "$C/tmp" "$C/bin"
+  TGT="$slug:fm-$TASK"
+  if [ "$kind" = agent ]; then
+    "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$slug" -x 400 -y 50 -n "fm-$TASK" \
+      "exec env FM_TASK_TMP_OVERRIDE='$C/tmp' PATH='$PATH' '$AGENTBIN/claude' --norc --noprofile '$LOOP' '$C'"
+  else
+    "$REAL_TMUX" -L "$SOCKET" new-session -d -s "$slug" -x 400 -y 50 -n "fm-$TASK"
+  fi
+  "$REAL_TMUX" -L "$SOCKET" set-option -w -t "$TGT" automatic-rename off >/dev/null
+  "$REAL_TMUX" -L "$SOCKET" set-option -w -t "$TGT" allow-rename off >/dev/null
+  fm_write_meta "$ST/$TASK.meta" "window=$TGT" 'kind=ship' 'harness=claude' 'mode=no-mistakes' \
+    'yolo=off' 'tmux_window_pinned=1' "tasktmp=$C/tmp"
+  cat > "$H/data/$TASK/brief.md" <<'EOF'
+You are a crewmate.
+
+# Task
+Make the uploader retry a transient 503 so a batch is never lost.
+EOF
+  : > "$C/submitted.log"
+  wait_prompt
+}
+
+# The composer is drawn and empty.
+wait_prompt() {
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    case "$(cursor_row)" in "❯"*) return 0 ;; esac
+    sleep 0.1; i=$((i + 1))
+  done
+  return 0
+}
+
+# Each case's session goes when the case ends, so the watcher's pane sweep in a
+# later case never sees an earlier case's window.
+end_case() {
+  tmux kill-session -t "${TGT%%:*}" >/dev/null 2>&1 || true
+}
+
+cursor_row() {
+  local y
+  y=$(tmux display-message -p -t "$TGT" '#{cursor_y}' 2>/dev/null) || return 0
+  tmux capture-pane -p -t "$TGT" -S "$y" -E "$y" 2>/dev/null
+}
+
+# Sign the captain's monitoring exemption through the owner that mints it.
+grant() {
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$H/config/ci-waiver-secret"
+  chmod 600 "$H/config/ci-waiver-secret"
+  FM_HOME="$H" "$ROOT/bin/fm-monitor.sh" --exempt "$TASK" \
+    --reason "Captain requested direct control and will drive this session." >/dev/null 2>&1 \
+    || fail "could not mint a signed exemption"
+}
+
+ww() {  # <args...>
+  FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_QUIET_SECS=0 \
+    FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" "$@"
+}
+
+# A hold's own capture directory, exactly as bin/fm-nm-attach.sh's follower
+# leaves it, with the status line also appended to the task's status log.
+fake_hold() {  # <status-fixture> <line-body>
+  local cap line
+  cap=$(mktemp -d "$C/tmp/nm-attach-XXXXXXXX")
+  line="[t=$(date +%s)] $2"
+  cp "$1" "$cap/status.stdout"
+  printf '%s\n' "$line" > "$cap/result.line"
+  : > "$cap/nm-attach-$(date +%s).log"
+  printf '%s\n' "$line" >> "$ST/$TASK.status"
+  HOLD_LINE=$line
+}
+
+PARKED="needs-decision [key=nm-run]: run $RUN parked at review (awaiting_approval) - respond through $ATTACH $TASK --respond"
+
+wake_lines() { grep -c '^\[firstmate worker-wake\]' "$C/submitted.log" 2>/dev/null || true; }
+
+wait_wake_lines() {  # <n>
+  local i=0
+  while [ "$i" -lt 60 ]; do
+    [ "$(wake_lines)" -ge "$1" ] && return 0
+    sleep 0.1; i=$((i + 1))
+  done
+  return 1
+}
+
+wait_file_has() {  # <file> <text>
+  local i=0
+  while [ "$i" -lt 80 ]; do
+    grep -F -- "$2" "$1" >/dev/null 2>&1 && return 0
+    sleep 0.1; i=$((i + 1))
+  done
+  return 1
+}
+
+# The real attach owner against a fake no-mistakes serving the parked fixture.
+real_hold() {
+  git init -q "$C/repo"
+  fm_git_identity "$C/repo"
+  ( cd "$C/repo" && echo seed > seed.txt && git add seed.txt && git commit -qm seed && git checkout -qb "fm/$TASK" )
+  cat > "$C/bin/no-mistakes" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then cat "$FIXTURES/axi-status-parked.toon"; exit 0; fi
+exit 0
+EOF
+  chmod +x "$C/bin/no-mistakes"
+  ( cd "$C/repo" && PATH="$C/bin:$PATH" FM_HOME="$H" FM_TASK_TMP_OVERRIDE="$C/tmp" "$ATTACH" "$TASK" ) \
+    > "$C/attach.out" 2>&1 || fail "the attach owner refused the hold: $(cat "$C/attach.out")"
+  wait_file_has "$ST/$TASK.status" 'parked at review' || fail "the hold never recorded its return"
+}
+
+start_watch() {
+  : > "$C/watch.out"
+  PATH="$SHIM:$PATH" FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" \
+    FM_POLL=0.5 FM_SIGNAL_GRACE=0.5 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_NM_QUESTIONS_DB="$C/no-such.sqlite" FM_NM_QUESTIONS_EVIDENCE_ROOT="$C/evidence" \
+    FM_WORKER_WAKE_QUIET_SECS=0 FM_WORKER_WAKE_SLEEP=0.4 "$WATCH" > "$C/watch.out" 2>"$C/watch.err" &
+  WATCH_PID=$!
+  WATCH_PIDS+=("$WATCH_PID")
+}
+
+stop_watch() {
+  local i=0
+  kill -TERM "$WATCH_PID" 2>/dev/null || true
+  while kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -KILL "$WATCH_PID" 2>/dev/null || true
+  wait "$WATCH_PID" 2>/dev/null || true
+}
+
+# --- the incident, end to end -----------------------------------------------
+
+test_a_parked_review_wakes_the_idle_worker_and_not_firstmate() {
+  new_case incident
+  grant
+  real_hold
+  start_watch
+  wait_wake_lines 1 || { stop_watch; fail "the idle captain-driven worker was never woken: $(cat "$C/watch.out" "$C/watch.err")"; }
+  wait_file_has "$C/acted.out" 'exit ' || { stop_watch; fail "the woken worker did not run the command its wake named"; }
+  sleep 2
+  kill -0 "$WATCH_PID" 2>/dev/null || fail "the watcher woke firstmate for an event the worker received: $(cat "$C/watch.out")"
+  stop_watch
+  [ ! -s "$ST/.wake-queue" ] || fail "firstmate's durable queue holds the event the worker received: $(cat "$ST/.wake-queue")"
+  [ "$(wake_lines)" = 1 ] || fail "the worker was woken other than exactly once"
+  assert_contains "$(cat "$C/submitted.log")" "Your no-mistakes run $RUN is parked at review (awaiting_approval)" \
+    "the wake did not name the parked gate"
+  assert_contains "$(cat "$C/acted.out")" 'review-1,warning,main.go,ask-user' \
+    "the worker's await did not show it the finding"
+  assert_contains "$(cat "$C/acted.out")" 'to the captain in this window now' \
+    "the worker's await did not route the warning to the captain's window"
+  assert_not_contains "$(cat "$C/acted.out")" 'evidence only' "the woken await read its own hold as old evidence"
+  ls "$C"/tmp/nm-attach-*/received >/dev/null 2>&1 || fail "the woken await did not claim the hold"
+
+  # A second watcher pass over the same history is a duplicate observation.
+  rm -f "$ST"/.seen-*
+  start_watch
+  sleep 3
+  stop_watch
+  [ "$(wake_lines)" = 1 ] || fail "a restarted watcher woke the worker again for the same hold"
+  [ ! -s "$ST/.wake-queue" ] || fail "a restarted watcher handed the delivered hold to firstmate"
+  end_case
+  pass "a parked review wakes the idle captain-driven worker once, it reads and routes it, and firstmate is not woken"
+}
+
+# The ordinary route is untouched: the same hold with nobody driving wakes
+# firstmate, and nothing is typed into the worker's window.
+test_an_ordinary_worker_still_wakes_firstmate() {
+  new_case ordinary
+  real_hold
+  start_watch
+  local i=0
+  while kill -0 "$WATCH_PID" 2>/dev/null && [ "$i" -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+  stop_watch
+  assert_contains "$(cat "$C/watch.out")" 'parked at review (awaiting_approval)' \
+    "an ordinary worker's parked review no longer wakes firstmate"
+  assert_grep 'parked at review' "$ST/.wake-queue" "an ordinary worker's parked review is not in firstmate's queue"
+  [ "$(wake_lines)" = 0 ] || fail "an ordinary worker's window was typed into"
+  assert_absent "$ST/$TASK.worker-wake" "an ordinary worker's event was queued for its window"
+  end_case
+  pass "an ordinary worker's parked review still wakes firstmate and its window is left alone"
+}
+
+# --- a busy worker, a draft, a keystroke, copy mode -----------------------------
+
+test_a_busy_worker_receives_the_update_when_its_turn_ends() {
+  new_case busy
+  grant
+  touch "$C/busy"
+  tmux send-keys -t "$TGT" -l 'captain asks something'
+  tmux send-keys -t "$TGT" Enter
+  sleep 0.5
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a worker that was mid-turn"
+  assert_contains "$(ww list "$TASK")" 'queued' "the deferred wake was not kept pending"
+  rm -f "$C/busy"
+  sleep 1
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the update never reached the worker after its turn ended"
+  [ "$(grep -c . "$C/submitted.log")" = 2 ] || fail "the captain's line and the wake did not arrive as two separate submissions"
+  end_case
+  pass "a busy worker gets the update as its own prompt once its turn ends"
+}
+
+test_a_captain_draft_is_never_merged_or_submitted() {
+  new_case draft
+  grant
+  tmux send-keys -t "$TGT" -l 'half a thought'
+  sleep 0.3
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  ww deliver >/dev/null
+  [ ! -s "$C/submitted.log" ] || fail "the captain's draft was submitted or merged: $(cat "$C/submitted.log")"
+  [ "$(cursor_row)" = "❯ half a thought" ] || fail "the captain's draft was changed: $(cursor_row)"
+  tmux send-keys -t "$TGT" Enter
+  sleep 1
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the update never arrived after the captain sent his draft"
+  [ "$(head -1 "$C/submitted.log")" = 'half a thought' ] || fail "the captain's own message was altered"
+  end_case
+  pass "a captain's unsent draft is left exactly as typed, and the update follows it as its own prompt"
+}
+
+test_a_recent_keystroke_or_copy_mode_defers_the_update() {
+  new_case keys
+  grant
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$TGT" 'keys:0' '@1' > "$C/clients"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
+  [ "$(wake_lines)" = 0 ] || fail "a wake was typed while the captain was pressing keys in the window"
+  tmux copy-mode -t "$TGT"
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=0 \
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" "$WAKE" deliver >/dev/null
+  [ "$(wake_lines)" = 0 ] || fail "a wake was typed into a window scrolled back in copy mode"
+  [ "$(tmux display-message -p -t "$TGT" '#{pane_in_mode}')" = 1 ] || fail "the delivery disturbed copy mode"
+  tmux send-keys -t "$TGT" -X cancel
+  printf '%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 60 ))" "$TGT" 'keys:0' '@1' > "$C/clients"
+  FM_TEST_CLIENTS="$C/clients" FM_WORKER_WAKE_QUIET_SECS=10 \
+    FM_HOME="$H" FM_STATE_OVERRIDE="$ST" FM_TASK_TMP_OVERRIDE="$C/tmp" FM_WORKER_WAKE_SLEEP=0.4 "$WAKE" deliver >/dev/null
+  wait_wake_lines 1 || fail "the update never arrived once the window was quiet and out of copy mode"
+  end_case
+  pass "a keystroke inside the quiet window or copy mode defers the update, and it arrives once both clear"
+}
+
+# A real attached client: the delivery never moves the captain's view.
+test_delivery_never_moves_the_captains_view() {
+  command -v script >/dev/null 2>&1 || { echo "skip: script(1) not found for the attached-client case"; return 0; }
+  new_case focus
+  grant
+  tmux new-window -d -t focus -n elsewhere
+  ( script -qfc "$REAL_TMUX -L $SOCKET attach -t focus:elsewhere" /dev/null </dev/null >/dev/null 2>&1 & )
+  local i=0
+  while [ -z "$(tmux list-clients -F '#{window_name}' 2>/dev/null)" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(tmux list-clients -F '#{window_name}')" = elsewhere ] || fail "could not attach a client to the other window"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the update was not delivered while the captain looked at another window"
+  [ "$(tmux list-clients -F '#{window_name}')" = elsewhere ] || fail "the delivery switched the captain's client to the worker's window"
+  tmux detach-client -a >/dev/null 2>&1 || true
+  end_case
+  pass "delivering to the worker's window leaves the captain's attached view where it was"
+}
+
+# --- control changes, dead windows, restarts, failures -------------------------
+
+test_ending_captain_control_hands_the_update_to_firstmate() {
+  new_case control
+  grant
+  touch "$C/busy"
+  tmux send-keys -t "$TGT" -l x
+  tmux send-keys -t "$TGT" Enter
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  ww deliver >/dev/null
+  FM_HOME="$H" "$ROOT/bin/fm-monitor.sh" --unexempt "$TASK" >/dev/null 2>&1 || fail "could not lift the exemption"
+  rm -f "$C/busy"
+  sleep 1
+  local out
+  out=$(ww deliver)
+  assert_contains "$out" "signal: $TASK | $HOLD_LINE" "the rerouted wake is not the status line firstmate would have had"
+  assert_contains "$out" 'the captain is no longer driving this worker' "the reroute did not say why"
+  assert_grep "$HOLD_LINE" "$ST/.wake-queue" "the rerouted wake is not in firstmate's durable queue"
+  [ "$(wake_lines)" = 0 ] || fail "the worker was woken after the captain stopped driving it"
+  [ -z "$(ww deliver)" ] || fail "the rerouted wake was handed over twice"
+  end_case
+  pass "a pending update goes to firstmate when the captain stops driving before it is delivered"
+}
+
+test_a_paused_worker_holds_the_update() {
+  new_case paused
+  grant
+  printf '%s\tworking\n' "$(date +%s)" > "$ST/$TASK.captain-pause"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  [ -z "$(ww deliver)" ] || fail "a paused worker's update was rerouted"
+  [ "$(wake_lines)" = 0 ] || fail "a worker paused on the captain's order was woken"
+  rm -f "$ST/$TASK.captain-pause"
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the held update was not delivered after the pause was lifted"
+  end_case
+  pass "a captain pause holds the update without losing it, and it arrives on resume"
+}
+
+test_a_window_with_no_agent_hands_the_update_to_firstmate() {
+  new_case dead shell
+  grant
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  local out
+  out=$(ww deliver)
+  assert_contains "$out" 'no agent is running in its window' "a window with no agent was not handed back to firstmate"
+  assert_grep "$HOLD_LINE" "$ST/.wake-queue" "the undeliverable update is not in firstmate's queue"
+  end_case
+  pass "a window whose agent has exited hands the update to firstmate at once"
+}
+
+test_an_interrupted_delivery_is_never_typed_twice() {
+  new_case restart
+  grant
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  local key out
+  key=$(ww list "$TASK" | cut -f1)
+  printf '%s\tsending\t%s\t\n' "$(date +%s)" "$key" >> "$ST/$TASK.worker-wake"
+  out=$(ww deliver)
+  assert_contains "$out" 'may or may not be on screen' "an interrupted delivery was not handed to firstmate as in doubt"
+  [ "$(wake_lines)" = 0 ] || fail "an interrupted delivery was typed again"
+  end_case
+  pass "a delivery interrupted mid-send is handed to firstmate as in doubt and never retyped"
+}
+
+test_an_unconfirmed_submit_is_not_retyped() {
+  new_case swallow
+  grant
+  touch "$C/swallow"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  local out
+  out=$(FM_TEST_SWALLOW="$C/swallow" ww deliver)
+  assert_contains "$out" 'submit was not confirmed' "a swallowed submit was not handed to firstmate"
+  FM_TEST_SWALLOW="$C/swallow" ww deliver >/dev/null
+  [ "$(grep -o 'firstmate worker-wake' "$C/buffer" | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the unconfirmed text was typed into the composer again"
+  end_case
+  pass "an unconfirmed submit is handed to firstmate and the text is never typed a second time"
+}
+
+test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate() {
+  new_case late
+  grant
+  tmux send-keys -t "$TGT" -l 'a draft left behind'
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  ww hold "$TASK" "$HOLD_LINE" >/dev/null
+  local out
+  out=$(FM_WORKER_WAKE_DEFER_MAX=0 ww deliver)
+  assert_contains "$out" 'its input box holds text nobody has sent' "the late reroute did not say what blocked delivery"
+  [ "$(cursor_row)" = "❯ a draft left behind" ] || fail "the late reroute touched the captain's draft"
+  end_case
+  pass "an update the window cannot take within the bound reaches firstmate with the reason, draft untouched"
+}
+
+# --- what counts as a new event ---------------------------------------------
+
+test_changed_findings_wake_and_duplicates_do_not() {
+  new_case events
+  grant
+  local alt="$C/alt.toon"
+  sed 's/review-1,warning,main.go,ask-user,/review-1,warning,main.go,ask-user,CHANGED /' \
+    "$FIXTURES/axi-status-parked.toon" > "$alt"
+  cmp -s "$alt" "$FIXTURES/axi-status-parked.toon" && fail "the changed-findings fixture did not change"
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "the first parked gate was not queued"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'already' "the same observation was queued twice"
+  sleep 1
+  fake_hold "$FIXTURES/axi-status-parked.toon" "$PARKED"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'already' "a re-attach returning the same gate was queued as new"
+  sleep 1
+  fake_hold "$alt" "$PARKED"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "changed findings at the same gate were not queued"
+  printf '[t=%s] resolved [key=nm-run]: responded to the gate for %s; attaching again\n' "$(date +%s)" "$TASK" >> "$ST/$TASK.status"
+  sleep 1
+  fake_hold "$alt" "$PARKED"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a re-park after the worker responded was not queued"
+  [ -z "$(ww hold "$TASK" "[t=1] blocked [key=nm-run]: run $RUN failed: boom")" ] \
+    || fail "a failed run was taken from firstmate's blocker route"
+  [ -z "$(ww hold "$TASK" "[t=1] resolved [key=nm-run]: responded to the gate for $TASK; attaching again")" ] \
+    || fail "the worker's own respond line was queued as an event"
+  end_case
+  pass "changed findings or a re-park after a respond wake the worker, a repeated observation does not"
+}
+
+test_a_reviewer_question_reaches_the_captain_driven_window() {
+  new_case question
+  grant
+  local out
+  out=$(ww question "$TASK" "$RUN" q1 "check: NM QUESTION: $TASK is waiting on an answer to review question q1: keep it?")
+  assert_contains "$out" 'queued' "the reviewer's question was not queued"
+  assert_contains "$(ww question "$TASK" "$RUN" q1 x)" 'already' "the same question was queued twice"
+  ww deliver >/dev/null
+  wait_wake_lines 1 || fail "the reviewer's question never reached the worker"
+  assert_contains "$(cat "$C/submitted.log")" "fm-nm-questions.sh' answer $TASK --question q1" \
+    "the question wake did not name the answer owner"
+  assert_contains "$(cat "$C/submitted.log")" '--by captain' "the question wake did not record the captain as the one answering"
+  end_case
+  pass "a reviewer question reaches the captain-driven worker's window with the command that answers it"
+}
+
+test_a_parked_review_wakes_the_idle_worker_and_not_firstmate
+test_an_ordinary_worker_still_wakes_firstmate
+test_a_busy_worker_receives_the_update_when_its_turn_ends
+test_a_captain_draft_is_never_merged_or_submitted
+test_a_recent_keystroke_or_copy_mode_defers_the_update
+test_delivery_never_moves_the_captains_view
+test_ending_captain_control_hands_the_update_to_firstmate
+test_a_paused_worker_holds_the_update
+test_a_window_with_no_agent_hands_the_update_to_firstmate
+test_an_interrupted_delivery_is_never_typed_twice
+test_an_unconfirmed_submit_is_not_retyped
+test_an_update_that_cannot_be_delivered_in_time_reaches_firstmate
+test_changed_findings_wake_and_duplicates_do_not
+test_a_reviewer_question_reaches_the_captain_driven_window
