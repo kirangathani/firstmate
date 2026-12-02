@@ -140,8 +140,20 @@ test_pi_snippet_uses_effective_extension_path() {
   pass "pi supervision snippet renders the effective extension path"
 }
 
+test_pool_mode_follows_the_harness_selection() {
+  local h out
+  [ "$("$RENDER" --harness claude --pool-mode)" = dormant-pool ] || fail "claude must run a dormant-arm pool"
+  for h in codex opencode pi grok; do
+    out=$("$RENDER" --harness "$h" --pool-mode)
+    [ "$out" = none ] || fail "$h must not run a dormant-arm pool, got: $out"
+  done
+  [ "$("$RENDER" --harness not-real --pool-mode)" = unknown ] || fail "an unverified harness must report an unknown pool mode"
+  pass "pool-mode names the dormant-arm pool from the harness selection alone"
+}
+
 test_selected_harness_block_only
 test_unknown_fallback
+test_pool_mode_follows_the_harness_selection
 test_conditional_stanzas
 test_repair_lines
 test_ordinary_wake_lines_are_distinct_from_repair
