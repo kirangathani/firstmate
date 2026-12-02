@@ -182,6 +182,7 @@ setsid_bin=$(command -v setsid 2>/dev/null) || die "setsid is required so teardo
 # pane tree; see WHO FINISHES THE TEARDOWN above.
 (
   cd / || exit 1
+  # shellcheck disable=SC2016 # expanded by the inner bash, from its own argv
   env -u GOTMPDIR FM_HOME="$FM_HOME" FM_DETACH_LOG="$log" FM_TEARDOWN_RETURN_VIEWERS_FROM="$TMUX_PANE" \
     "$setsid_bin" bash -c '"$1" "$2" "$3"; echo $? > "$4.tmp" && mv "$4.tmp" "$4"' _ \
     "$FM_ROOT/bin/fm-detach-run.sh" "$FM_ROOT/bin/fm-teardown.sh" "$ID" "$rc" \

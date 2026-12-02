@@ -375,6 +375,7 @@ When the captain invokes `/mergegreen`, or asks for every green PR to be landed,
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 
 Tear down a ship task only after landing is confirmed.
+The captain can also run that same guarded teardown from a worker's own window with `! crewmate-teardown`, which returns his terminal to the pipeline view (`bin/fm-crewmate-teardown.sh`); its verdict arrives like any teardown's.
 A teardown refusal is a stop-and-investigate result, never an obstacle to bypass, and it names what to do instead.
 Never force teardown without explicit discard authority.
 After successful teardown, record completion, retain only the configured recent Done history, re-evaluate queued work, and dispatch newly cleared items immediately under the intake dispatch rule.
