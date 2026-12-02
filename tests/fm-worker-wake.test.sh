@@ -519,7 +519,10 @@ test_delivery_never_moves_the_captains_view() {
   new_case focus
   grant
   tmux new-window -d -t focus -n elsewhere
-  ( script -qfc "$REAL_TMUX -L $SOCKET attach -t focus:elsewhere" /dev/null </dev/null >/dev/null 2>&1 & )
+  # The stand-in captain terminal names its own type: tmux refuses to open a client
+  # on an unset or dumb TERM ("terminal does not support clear"), which is what a
+  # GitHub runner and any non-interactive shell hand it.
+  ( script -qfc "TERM=xterm-256color $REAL_TMUX -L $SOCKET attach -t focus:elsewhere" /dev/null </dev/null >/dev/null 2>&1 & )
   local i=0
   while [ -z "$(tmux list-clients -F '#{window_name}' 2>/dev/null)" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   [ "$(tmux list-clients -F '#{window_name}')" = elsewhere ] || fail "could not attach a client to the other window"

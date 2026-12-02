@@ -1587,6 +1587,11 @@ test_pid_identity_parses_real_process_with_odd_comm() {
   # The synthetic parse above, against a genuine kernel-written stat line: comm is
   # the executable's basename, so a copy named 'a b)c' reproduces both hazards at
   # once. Skipped off Linux, where there is no /proc for the parse to run against.
+  # The copy is bash, not sleep: on a multi-call coreutils (uutils, the default
+  # from Ubuntu 26.04, GitHub's ubuntu-latest since 2026-11) sleep dispatches on
+  # its own name and a copy named 'a b)c' exits at once with "unknown program".
+  # The builtin read blocks on a FIFO held open read-write, so the shell never
+  # forks or execs and its comm stays 'a b)c' for the whole read.
   local dir odd live identity ticks
   if [ ! -r /proc/self/stat ]; then
     pass "real-process odd-comm parse skipped: host has no /proc/<pid>/stat"
@@ -1594,16 +1599,22 @@ test_pid_identity_parses_real_process_with_odd_comm() {
   fi
   dir=$(make_case odd-comm)
   odd="$dir/a b)c"
-  cp "$(command -v sleep)" "$odd" || fail "could not stage an odd-comm executable"
-  "$odd" 300 &
+  cp "$(command -v bash)" "$odd" || fail "could not stage an odd-comm executable"
+  mkfifo "$dir/hold" || fail "could not stage the odd-comm FIFO"
+  "$odd" -c 'read -rt 300' <> "$dir/hold" &
   live=$!
+  # The kernel names the process only once the exec completes.
+  for _ in $(seq 1 50); do
+    [ "$(cat "/proc/$live/comm" 2>/dev/null)" = 'a b)c' ] && break
+    sleep 0.1
+  done
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   ticks=$(bash -c '. "$1"; fm_pid_start_ticks "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
   wait "$live" 2>/dev/null || true
   [ -n "$ticks" ] || fail "fm_pid_start_ticks read nothing for a process whose comm holds a space and a paren"
   case "$ticks" in ''|*[!0-9]*) fail "fm_pid_start_ticks returned a non-numeric value '$ticks'" ;; esac
-  [ "$identity" = "proc-starttime:$ticks $odd 300" ] || fail "fm_pid_identity built '$identity', want 'proc-starttime:$ticks $odd 300'"
+  [ "$identity" = "proc-starttime:$ticks $odd -c read -rt 300" ] || fail "fm_pid_identity built '$identity', want 'proc-starttime:$ticks $odd -c read -rt 300'"
   pass "fm_pid_identity parses a real process whose comm holds a space and a paren"
 }
 

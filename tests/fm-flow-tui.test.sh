@@ -978,7 +978,7 @@ skip_predicates() {  # <agent-json> -> "<authority>|<legend>"
     const a = JSON.parse(process.env.FM_TEST_AGENT);
     process.stdout.write((m.skipAuthority(a) || "-") + "|" +
       (m.drawsSkippedStages(a) ? "legend" : "no-legend"));
-  ' "$TUI"
+  ' "$TUI" </dev/null  # the import runs main(); see the probes at the top
 }
 
 RAN_AGENT=$(agent_with ex6 "$PIPELINE_STEPS" '{"mode":"direct-PR"}')
@@ -1645,7 +1645,7 @@ pass "a since-PR duration that fits the cell reads in plain words, rounded to it
 # not a column.
 STAGE_COUNT=$(node --input-type=module -e \
   'const m = await import(process.argv[1]); process.stdout.write(String(m.STEPS.length))' \
-  "$TUI")
+  "$TUI" </dev/null)  # the import runs main(); see the probes at the top
 [ "$STAGE_COUNT" = 8 ] ||
   fail "the stage row grew or lost a cell: $STAGE_COUNT stages, want 8"
 pass "the post-PR marker adds no stage to the row"

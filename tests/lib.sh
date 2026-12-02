@@ -56,6 +56,17 @@ export FM_NM_QUESTIONS_DB="${FM_NM_QUESTIONS_DB:-/nonexistent/fm-tests-no-nm-dat
 # it explicitly for its own invocation, which wins over this baseline.
 unset CLAUDE_PID
 
+# Scrub the operator's own fleet and terminal for the same reason. bin/fm-spawn.sh
+# exports FM_HOME into every worker, and a terminal shell carries TMUX/TMUX_PANE,
+# so a suite file run directly from either inherits the captain's LIVE home and
+# tmux server: an explicit FM_HOME outranks every fixture default, which made
+# fm-flow-snapshot read a scout's state from the live home and fm-watcher-lock
+# miss its fixture config, and an inherited TMUX hung fm-watcher-lock outright
+# (evidence 2026-12-01, both green with these unset). bin/fm-test.sh already
+# unsets them for every shard; this covers a file run on its own. A case whose
+# subject needs one sets it for its own invocation, which wins over this baseline.
+unset FM_HOME TMUX TMUX_PANE
+
 # Keep the self-latency ledger (bin/fm-latency-lib.sh) out of the operator's own
 # home. Several suites run the real hooks and the real fm-send/fm-ack/fm-peek,
 # and on a plain checkout those resolve to the captain's REAL data/latency.tsv,

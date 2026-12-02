@@ -615,6 +615,8 @@ printf 'fm-test.sh: local: %s of %s test files selected from %s changed file(s) 
 # parallel shards cannot collide on a fixture path or on a session name inside a
 # shared tmux server. TMUX is unset for the same reason: a shard's tests must
 # talk to that shard's own server, not to whatever terminal launched the run.
+# FM_HOME likewise: every worker inherits the live home's, which outranks each
+# fixture's default, so a run from a worker shell would read the live fleet.
 pids=''
 sids=''
 while IFS="$TAB" read -r sid members; do
@@ -623,7 +625,7 @@ while IFS="$TAB" read -r sid members; do
   mkdir -p "$TMP/tmp.$sid" "$TMP/mux.$sid"
   (
     export TMPDIR="$TMP/tmp.$sid" TMUX_TMPDIR="$TMP/mux.$sid"
-    unset TMUX
+    unset TMUX TMUX_PANE FM_HOME
     rc=0
     run_files "$TMP/run.$sid" "$TMP/transcript.$sid" "$TMP/verdicts.$sid" || rc=$?
     printf '%s\n' "$rc" >"$TMP/rc.$sid"
