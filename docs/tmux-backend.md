@@ -250,6 +250,53 @@ And a worker that leaves a background process running after it has genuinely fin
 That last one is bounded rather than closed, by the watcher's own wedge escalation (`FM_STALE_ESCALATE_SECS`, `bin/fm-watch.sh`), which still surfaces a provably-working stale once it has been quiet too long.
 It is also why `bin/fm-ack-lib.sh` refuses to clear an unanswered report on this source: a leftover process is evidence that something is executing, not that the agent moved past the state it reported.
 
+## Teardown: the window closes before the worktree return (2026-12-02)
+
+`bin/fm-teardown.sh` owns the order and the ownership rules (its "stopping the worker's processes" section); this records the evidence behind them.
+All runs below were on treehouse v2.0.0 and tmux 3.4, in a private pool (`HOME` pointed at a scratch directory) and a private tmux server (`TMUX_TMPDIR` pointed at a scratch directory), through the real `bin/fm-teardown.sh` with `FM_HOME` set to a scratch home.
+Each worker was laid out as `bin/fm-spawn.sh` lays one out: a pinned `fm-<id>` window opened in the project, `treehouse get` typed into it, then `export GOTMPDIR=/tmp/fm-<id>/gotmp` and a stand-in agent with a background job, a `setsid` job working in `/tmp/fm-<id>`, and a second split pane running its own job.
+
+The incident shape, reproduced before the fix on a 20000-file repository, from the teardown log:
+
+```text
+🌳 Terminated lingering processes: bash (3468226), bash (3469141), sleep (3469145), sleep (3476924)
+failed to return worktree: git reset --hard refs/remotes/origin/main: 
+error: treehouse return failed for worktree .../home/.treehouse/proj-9d570d/1/proj; teardown aborted
+```
+
+The task's own pane, captured afterwards, shows the pane's `treehouse get` running a second return that killed teardown's git command:
+
+```text
+...esses: git (3478683)
+🌳 Worktree returned to pool.
+kiran@kiran-laptop:.../fx2/proj$
+```
+
+The window stayed open with both panes, `treehouse status` read the slot `available`, the record was kept, and `bin/fm-flow-snapshot.sh --json --no-ci` drew the worker:
+
+```text
+{"agents":[{"id":"t1","endpoint_alive":true,"agent_alive":"dead"}],"omitted":[]}
+```
+
+The same unfixed script failed 2 of 4 runs on that fixture, and each of its 2 successful runs still left the `setsid` job running.
+
+Facts the fix rests on, each measured directly:
+
+- `tmux kill-window` on a pane running `treehouse get` killed `get` without any return: the slot stayed `in-use` and `.fm-task` and an untracked file were still in the worktree.
+- A background job (`bash -c "sleep 1000" &`) in the worktree subshell survived `kill-window`, reparented away from the pane, and was terminated only by the later `treehouse return`.
+- `treehouse return --force` on a slot already `available` printed `🌳 Worktree returned to pool.` and exited 0.
+- `treehouse return --force` kept a file listed in `info/exclude` (`.fm-task`), so teardown has to remove its own marker.
+- `/proc/<pid>/environ` holds a process's environment as of its exec, so the shells `GOTMPDIR` was typed into do not carry it, and only what they start afterwards does; the pane tree is what covers those shells.
+
+After the fix, the 20000-file fixture completed 3 of 3 teardowns with no `Terminated lingering processes` line, because nothing of the task's was still working in the worktree, and left no window, pane, job, or record behind.
+A return forced to fail still closed the window and stopped every owned process, kept the record, and restored `.fm-task`.
+Flow then listed the worker under `omitted` with `"reason":"recorded window no longer exists"`, and a retry completed even with three other records naming the same slot.
+An operator shell in the project repository, a second live worker in the same project, the holder of a recycled slot, and a process carrying the task's `GOTMPDIR` while working outside its directories all survived; the last was named in the log.
+
+What it cannot attribute: a job that detaches itself (`setsid`, a double fork) from a pane that never received the task's `GOTMPDIR` export, such as a pane the worker split off, has left the pane tree and carries no marker, so it survives teardown.
+Measured: `setsid sleep 3032 &` typed into a split pane outlived the teardown, while a `^Z`-stopped job and a `nohup ... & disown` job in the same pane were stopped.
+Every other backend has no verified pane pid, so only the `GOTMPDIR` proof and the backend's own close apply there.
+
 ## Limitations
 
 None specific to tmux for the reference path itself - it is the fully verified reference backend, while Orca and cmux are the backends without secondmate support.
