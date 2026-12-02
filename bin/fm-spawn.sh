@@ -1293,6 +1293,35 @@ mkdir -p "$STATE"
 STATE_REAL=$(cd "$STATE" && pwd -P)
 TURNEND="$STATE_REAL/$ID.turn-ended"
 FIXCHECK="$FM_ROOT/bin/fm-fix-instructions-check.sh"
+
+# Scout promotion seatbelt (docs/scout-guard.md). A scout's harness hooks also
+# carry bin/fm-scout-guard.sh with this task's meta and home baked in, so while
+# the meta says kind=scout a write outside the scout's lab is refused before it
+# runs; bin/fm-promote.sh flipping the meta is what lifts it. The scout pane
+# also gets `promote-to-crewmate` on its PATH, a shim for exactly this task's
+# promotion, so the captain can authorize it from the window by typing
+# `! promote-to-crewmate` - a `!` command never reaches the agent's tool hooks,
+# while the agent's own call of it is refused by the guard. Same ownership and
+# permission rules as the --local-skip shim above: it lives under this task's
+# validated temp root, mode 700, removed with it at teardown.
+SCOUT_BIN=
+SCOUT_ARGV_JSON=null
+if [ "$KIND" = scout ]; then
+  SCOUT_BIN="$TASK_TMP/scout-bin"
+  mkdir -p "$SCOUT_BIN"
+  chmod 700 "$SCOUT_BIN"
+  cat > "$SCOUT_BIN/promote-to-crewmate" <<EOF
+#!/usr/bin/env bash
+# Firstmate scout promotion for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! promote-to-crewmate\` in this window; see docs/scout-guard.md.
+exec env FM_PROMOTE_IN_WINDOW=1 FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-promote.sh") $(shell_quote "$ID")
+EOF
+  chmod 755 "$SCOUT_BIN/promote-to-crewmate"
+  SCOUTCHECK="$FM_ROOT/bin/fm-scout-guard.sh"
+  SCOUT_HOME_REAL=$(cd "$FM_HOME" && pwd -P)
+  SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
+  SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
+fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
 # content one side introduced (docs/merge-resolution-gate.md). Installed for
@@ -1333,8 +1362,10 @@ if [ "$KIND" != secondmate ]; then
       # not the control: it only covers this one harness and a model can still
       # type the trailer by hand. docs/attribution-gate.md says which layer is
       # actually load-bearing.
+      SCOUT_CLAUDE_HOOK=
+      [ "$KIND" != scout ] || SCOUT_CLAUDE_HOOK=",{\"matcher\":\"Bash|Edit|Write|MultiEdit|NotebookEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$SCOUT_CMD --claude")\"}]}"
       cat > "$WT/.claude/settings.local.json" <<EOF
-{"attribution":{"commit":"","pr":"","sessionUrl":false},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch '$TURNEND'"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$(json_escape "$FIXCHECK") --claude"}]}]}}
+{"attribution":{"commit":"","pr":"","sessionUrl":false},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch '$TURNEND'"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$(json_escape "$FIXCHECK") --claude"}]}$SCOUT_CLAUDE_HOOK]}}
 EOF
       exclude_path '.claude/settings.local.json'
       ;;
@@ -1358,11 +1389,30 @@ function runFixCheck(command) {
   })
 }
 
-export const FmTurnEnd = async ({ \$ }) => ({
+// Scout write guard (docs/scout-guard.md); null unless this task is a scout.
+const SCOUT_ARGV = $SCOUT_ARGV_JSON
+
+function runScoutGuard(payload) {
+  return new Promise((resolve) => {
+    const child = spawn(SCOUT_ARGV[0], SCOUT_ARGV.slice(1), { stdio: ["pipe", "ignore", "pipe"] })
+    let stderr = ""
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString() })
+    child.on("error", () => resolve({ code: 0, stderr: "" }))
+    child.on("close", (code) => resolve({ code: code ?? 0, stderr }))
+    child.stdin.on("error", () => {})
+    child.stdin.end(JSON.stringify(payload))
+  })
+}
+
+export const FmTurnEnd = async ({ \$, directory }) => ({
   event: async ({ event }) => {
     if (event.type === "session.idle") await \$\`touch $TURNEND\`
   },
   "tool.execute.before": async (input, output) => {
+    if (SCOUT_ARGV) {
+      const guard = await runScoutGuard({ tool_name: input?.tool ?? "", tool_input: output?.args ?? {}, cwd: directory ?? "" })
+      if (guard.code === 2) throw new Error(guard.stderr.trim() || "denied by the scout write guard")
+    }
     if (input?.tool !== "bash") return
     const command = output?.args?.command
     if (!command || typeof command !== "string") return
@@ -1397,9 +1447,26 @@ function runFixCheck(command: string): Promise<{ code: number; stderr: string }>
     child.on("close", (code) => resolveResult({ code: code ?? 0, stderr }));
   });
 }
+// Scout write guard (docs/scout-guard.md); null unless this task is a scout.
+const SCOUT_ARGV: string[] | null = $SCOUT_ARGV_JSON;
+function runScoutGuard(payload: unknown): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolveResult) => {
+    const child = spawn(SCOUT_ARGV![0], SCOUT_ARGV!.slice(1), { stdio: ["pipe", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.on("error", () => resolveResult({ code: 0, stderr: "" }));
+    child.on("close", (code) => resolveResult({ code: code ?? 0, stderr }));
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
 export default function (pi: any) {
   pi.on("turn_end", () => execFile("touch", ["$TURNEND"]));
   pi.on("tool_call", async (event: any) => {
+    if (event.type === "tool_call" && SCOUT_ARGV) {
+      const guard = await runScoutGuard({ tool_name: event.toolName ?? "", tool_input: event.input ?? {}, cwd: process.cwd() });
+      if (guard.code === 2) return { block: true, reason: guard.stderr.trim() || "denied by the scout write guard" };
+    }
     if (event.type !== "tool_call" || event.toolName !== "bash") return {};
     const command = String(event.input?.command ?? "");
     if (!command) return {};
@@ -1422,9 +1489,15 @@ EOF
       # launch_template's codex comment and docs/fix-instructions-gate.md. UNVERIFIED:
       # codex is not installed here, so that the flag makes this hook fire is an
       # inference from codex's documented trust gate, not a measurement.
+      # The scout guard entry is wired the same way, and the same caveat holds
+      # more strongly: on codex-cli 0.172.0 (2026-12-02) a probe hook logging
+      # every PreToolUse never fired from an untrusted folder even with
+      # --dangerously-bypass-hook-trust (docs/scout-guard.md "Coverage").
+      SCOUT_CODEX_HOOK=
+      [ "$KIND" != scout ] || SCOUT_CODEX_HOOK=",{\"matcher\":\"Bash|apply_patch\",\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$SCOUT_CMD")\",\"timeout\":10}]}"
       mkdir -p "$WT/.codex"
       cat > "$WT/.codex/hooks.json" <<EOF
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash -lc 'payload=\$(cat 2>/dev/null || true); [ -n \"\$payload\" ] || exit 0; printf \"%s\" \"\$payload\" | $(json_escape "$(shell_quote "$FIXCHECK")")'","timeout":10}]}]}}
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash -lc 'payload=\$(cat 2>/dev/null || true); [ -n \"\$payload\" ] || exit 0; printf \"%s\" \"\$payload\" | $(json_escape "$(shell_quote "$FIXCHECK")")'","timeout":10}]}$SCOUT_CODEX_HOOK]}}
 EOF
       exclude_path '.codex/hooks.json'
       ;;
@@ -1484,6 +1557,12 @@ EOF
       # Every $VAR in a grok hook command string must carry an inline :-default or
       # the hook fails to load at all (docs/arm-pretool-check.md).
       sq_fixcheck=$(shell_quote "$FIXCHECK")
+      # The scout guard rides the same shared script after the fix-instructions
+      # check: the registry entry names this task's turn-ended path, whose
+      # sibling .meta is the guard's input, and the guard returns at once for
+      # anything that is not a scout. Bash only - grok's edit-tool names and
+      # payload are unverified here (docs/scout-guard.md "Coverage").
+      sq_scoutcheck=$(shell_quote "$FM_ROOT/bin/fm-scout-guard.sh")
       cat > "$GROK_HOOKS_DIR/fm-pretool-check.sh" <<EOF
 #!/usr/bin/env bash
 set -u
@@ -1501,6 +1580,11 @@ case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
 [ -f "\$auth_dir/\$token" ] || exit 0
 printf '%s' "\$payload" | $sq_fixcheck
+[ "\$?" -ne 2 ] || exit 2
+t=\$(cat "\$auth_dir/\$token" 2>/dev/null) || exit 0
+case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
+meta=\${t%.turn-ended}.meta
+printf '%s' "\$payload" | $sq_scoutcheck --meta "\$meta" --home "\$(dirname "\$(dirname "\$meta")")"
 EOF
       chmod +x "$GROK_HOOKS_DIR/fm-pretool-check.sh"
       pretool_command=$(json_escape "bash $(shell_quote "$GROK_HOOKS_DIR/fm-pretool-check.sh")")
@@ -1639,6 +1723,12 @@ fi
 # launch command so the environment is already in place when the agent starts.
 if [ -n "$SKIP_BIN" ]; then
   spawn_send_text_line "$T" "export PATH=$(shell_quote "$SKIP_BIN"):\$PATH"
+  sleep 0.3
+fi
+# A scout pane resolves `promote-to-crewmate` to this task's own shim, so the
+# captain's `! promote-to-crewmate` in the window promotes exactly this task.
+if [ -n "$SCOUT_BIN" ]; then
+  spawn_send_text_line "$T" "export PATH=$(shell_quote "$SCOUT_BIN"):\$PATH"
   sleep 0.3
 fi
 spawn_send_literal "$T" "$LAUNCH"
