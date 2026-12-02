@@ -1258,6 +1258,12 @@ export function runEnd(agent) {
   return reason ? `run ${status}: ${reason}` : `run ${status}`;
 }
 
+// The name the captain gave this worker with `! crewmate-rename`, else its id.
+// Display only: every command this view runs is still handed the id.
+function shownName(agent) {
+  return typeof agent.name === "string" && agent.name !== "" ? agent.name : agent.id;
+}
+
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const cells = STEPS.map((s) => stepBox(agent, s, anim));
   cells.push(ciBox(agent, anim));
@@ -1299,8 +1305,8 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const onHead = selected && cell < 0;
   const marker = selected ? greenBold("▸") : " ";
   const name = (onHead
-    ? `${ESC}7m Agent ${n}  ${agent.id} ${R}`
-    : `${cyan(`Agent ${n}`)}  ${white(agent.id)}`) + runCounter(agent);
+    ? `${ESC}7m Agent ${n}  ${shownName(agent)} ${R}`
+    : `${cyan(`Agent ${n}`)}  ${white(shownName(agent))}`) + runCounter(agent);
   const authority = skipAuthority(agent);
   const notes = [];
   if (authority) notes.push(blue(authority));
@@ -1557,8 +1563,8 @@ export function compactState(agent) {
 function compactBlock(agent, n, selected, openHint) {
   const marker = selected ? greenBold("▸") : " ";
   const name = (selected
-    ? `${ESC}7m Agent ${n}  ${agent.id} ${R}`
-    : `${cyan(`Agent ${n}`)}  ${white(agent.id)}`) + runCounter(agent);
+    ? `${ESC}7m Agent ${n}  ${shownName(agent)} ${R}`
+    : `${cyan(`Agent ${n}`)}  ${white(shownName(agent))}`) + runCounter(agent);
   const notes = [];
   // Only reachable under the collector's --include-dead; the live view holds
   // these back. Drawn the same way the pipeline block draws it, so the captain

@@ -935,9 +935,12 @@ row_common() {  # <task-json>
   # Presence is the whole answer for the record - the signature inside it is
   # bin/fm-monitor.sh's own thing to verify, and this view only draws a marker,
   # never an authority - while the attached reading needs no signature at all.
+  # The captain's name for this worker after `! crewmate-rename`, or empty
+  # (bin/fm-crewmate-rename.sh). Emitted only when set, so a record that was
+  # never renamed snapshots byte-identically to before.
+  FM_ROW_NAME=$(grep '^display_name=' "$STATE_DIR/$FM_ROW_ID.meta" 2>/dev/null | tail -n1 | cut -d= -f2-)
   FM_ROW_CAPTAIN_DRIVING=false
-  if [ -e "$STATE_DIR/$FM_ROW_ID.monitor-exempt" ] \
-     || fm_captain_attached "$STATE_DIR" "$FM_ROW_ID"; then
+  if fm_captain_driving_marker "$STATE_DIR" "$FM_ROW_ID"; then
     FM_ROW_CAPTAIN_DRIVING=true
   fi
   # The sibling standing declaration: firstmate verified this task has nothing
@@ -1385,6 +1388,7 @@ agent_json() {  # <task-json>
     --argjson pr_num "${pr_num:-null}" \
     --argjson rework "$rework" \
     --argjson captain_driving "$FM_ROW_CAPTAIN_DRIVING" \
+    --arg display_name "$FM_ROW_NAME" \
     --argjson upstream_waiting "$FM_ROW_UPSTREAM_WAITING" \
     --arg upstream_action "$FM_ROW_UPSTREAM_ACTION" \
     --argjson skip_local "$skip_local" \
@@ -1431,7 +1435,7 @@ agent_json() {  # <task-json>
       steps:$steps,
       active_steps:$actives,
       ci:$ci
-    }'
+    } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
 
 # A live worker that runs no no-mistakes pipeline: a scout, a secondmate.
@@ -1508,6 +1512,7 @@ compact_json() {  # <task-json>
     --argjson endpoint_alive "$FM_ROW_ENDPOINT_ALIVE" \
     --argjson state "$state" \
     --argjson captain_driving "$FM_ROW_CAPTAIN_DRIVING" \
+    --arg display_name "$FM_ROW_NAME" \
     --argjson upstream_waiting "$FM_ROW_UPSTREAM_WAITING" \
     --arg upstream_action "$FM_ROW_UPSTREAM_ACTION" \
     --argjson ci "$CI_EMPTY" \
@@ -1536,7 +1541,7 @@ compact_json() {  # <task-json>
       steps:[],
       active_steps:[],
       ci:($ci | .collection.reason = "this worker opens no PR")
-    }'
+    } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
 
 if [ -n "${FM_FLOW_SNAPSHOT_FLEET_JSON:-}" ]; then

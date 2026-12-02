@@ -1318,6 +1318,16 @@ if [ "$SLOT_LOST" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   fi
 fi
 
+# Every refusal gate has passed. When the teardown was started from the
+# worker's own window (bin/fm-crewmate-teardown.sh), put each terminal the
+# pipeline view sent there back on the view before the window closes. Earlier
+# would move the captain away from a refusal he needs to read; later and the
+# window is already gone. A failure here costs only the convenience.
+if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
+  "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
+    || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
+fi
+
 # The last moment every record of this task still exists. Everything below
 # removes them, and the durations they encode - dispatch to merged PR, and each
 # stage in between - are readable nowhere else afterwards, so they are written to
@@ -1389,6 +1399,13 @@ fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
+# Release the display name `! crewmate-rename` claimed, only if this task still
+# holds it (bin/fm-crewmate-rename.sh owns the claim).
+teardown_name=$(grep '^display_name=' "$META" 2>/dev/null | tail -n1 | cut -d= -f2-)
+if [ -n "$teardown_name" ] && fm_task_id_path_safe "$teardown_name" \
+  && [ "$(cat "$STATE/.crew-names/$teardown_name/owner" 2>/dev/null)" = "$ID" ]; then
+  rm -rf "${STATE:?}/.crew-names/$teardown_name"
+fi
 rm -f "$STATE/$ID.status" "$STATE/$ID.turn-ended" "$STATE/$ID.meta" "$STATE/$ID.pi-ext.ts" "$STATE/$ID.grok-turnend-token" "$STATE/$ID.acted" "$STATE/$ID.stale-base-ack" "$STATE/$ID.monitor-exempt" "$STATE/$ID.upstream-wait" "$STATE/$ID.captain-pause" "$STATE/$ID.captain-blockers" "$STATE/$ID.captain-blockers.tmp" "$STATE/.upstream-rechecked-$ID" "$STATE/.unactioned-$ID" "$STATE/$ID.nm-progress" "$STATE/$ID.nm-stall-ack" "$STATE/$ID.nm-questions" "$STATE/$ID.worker-wake" "$STATE/$ID.merge-green-rounds" "$STATE/$ID.nm-attach"
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   # FM_INLINE: teardown's own refresh, part of this teardown rather than a
