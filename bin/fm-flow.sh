@@ -248,5 +248,6 @@ fi
   --open-hint "$OPEN_HINT" \
   --open-pr-cmd "$(printf '%q' "$SCRIPT_DIR/fm-open-url.sh") \"\$FM_FLOW_PR\"" \
   --open-pr-hint "enter: open this PR in your browser" \
+  --colours-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/flow-bar-colours.json" \
   <"$first"
 exit $?
