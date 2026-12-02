@@ -44,9 +44,7 @@
 #
 #   --json        emit the snapshot (default; accepted explicitly for symmetry
 #                 with bin/fm-fleet-snapshot.sh)
-#   --no-ci       skip every GitHub read, so the whole snapshot is local. The
-#                 fast collector cadence uses this; only the slow cadence pays
-#                 for the network.
+#   --no-ci       skip every GitHub read, so the whole snapshot is local.
 #   --task <id>   restrict the snapshot to one task, for a targeted refresh
 #                 rather than a whole-fleet sweep.
 #   --include-dead  keep tasks whose recorded endpoint no longer resolves. They
@@ -940,7 +938,7 @@ row_common() {  # <task-json>
   # The captain's name for this worker after `! crewmate-rename`, or empty
   # (bin/fm-crewmate-rename.sh). Emitted only when set, so a record that was
   # never renamed snapshots byte-identically to before.
-  FM_ROW_NAME=$(grep '^display_name=' "$STATE_DIR/$FM_ROW_ID.meta" 2>/dev/null | tail -n1 | cut -d= -f2-)
+  fm_meta_var FM_ROW_NAME "$STATE_DIR/$FM_ROW_ID.meta" display_name
   FM_ROW_CAPTAIN_DRIVING=false
   if fm_captain_driving_marker "$STATE_DIR" "$FM_ROW_ID"; then
     FM_ROW_CAPTAIN_DRIVING=true
@@ -1075,7 +1073,7 @@ agent_json() {  # <task-json>
     case ${run_updated:-} in ''|*[!0-9]*) run_updated=0 ;; esac
     case ${run_created:-} in ''|*[!0-9]*) run_created=0 ;; esac
     local axi_err
-    axi_err="${TMPDIR:-/tmp}/fm-flow-axi-err.$$.$id"
+    axi_err="$ROWS_DIR/axi-err.$id"
     axi=$(axi_read "$project" "$run_id" "$axi_err")
     rc=$?
     if [ $rc -ne 0 ] || [ -z "$axi" ]; then
@@ -1110,7 +1108,7 @@ agent_json() {  # <task-json>
       # returned nothing in FM_NM_DB_REASON, and a substitution runs in a
       # subshell, so that assignment dies with it and the captain is handed a
       # bare `db: ` where the reason should be.
-      local db_out="${TMPDIR:-/tmp}/fm-flow-db.$$.$id"
+      local db_out="$ROWS_DIR/db.$id"
       if fm_nm_db_toon "$NM_DB" "$run_id" > "$db_out" 2>/dev/null; then
         axi=$(cat "$db_out")
         collect_source=db
@@ -1598,23 +1596,60 @@ else
   ]')
 fi
 
-AGENTS_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-flow-agents.XXXXXX")
-trap 'rm -f "$AGENTS_FILE"' EXIT INT TERM
-printf '[' > "$AGENTS_FILE"
-FIRST=1
+# Every scratch file of this run, the rows' own included, lives in ROWS_DIR, so
+# a run the viewer stops part way leaves nothing behind.
+ROWS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-flow-agents.XXXXXX")
+AGENTS_FILE="$ROWS_DIR/agents.json"
+trap 'rm -rf "$ROWS_DIR"' EXIT
+# A signal ends the run. A trap that only cleaned up would let bash carry on
+# with the next row, and the viewer stops a superseded refresh with SIGTERM.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+row_json() {  # <task-json>
+  if [ "$(printf '%s' "$1" | jq -r '.kind // ""')" = ship ]; then
+    agent_json "$1" | jq -c '.'
+  else
+    compact_json "$1" | jq -c '.'
+  fi
+}
+
+# Rows are collected concurrently, because each row's time is mostly a GitHub
+# or daemon read that waits on something else: one after another, nine rows
+# took 7.5-15 s, about 4 s of it six GitHub reads in a row (docs/flow-tui.md
+# "Cost"). Each row writes only its own numbered file and is joined in number
+# order, so the wire order is still the draw order. The run-index column probe
+# is primed here so the rows inherit it rather than each repeating it.
+# ponytail: a fixed cap of 8 rows at once, a knob if a fleet ever needs another.
+ROW_JOBS=8
+if [ -f "$NM_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+  run_index_has id || true
+fi
+ROWS=0
+ROW_PIDS=()
 while IFS= read -r task; do
   [ -n "$task" ] || continue
-  [ "$FIRST" = 1 ] || printf ',' >> "$AGENTS_FILE"
-  FIRST=0
-  if [ "$(printf '%s' "$task" | jq -r '.kind // ""')" = ship ]; then
-    agent_json "$task" | jq -c '.' >> "$AGENTS_FILE"
-  else
-    compact_json "$task" | jq -c '.' >> "$AGENTS_FILE"
+  ROWS=$((ROWS + 1))
+  row_json "$task" > "$ROWS_DIR/$ROWS" &
+  ROW_PIDS+=("$!")
+  if [ "${#ROW_PIDS[@]}" -ge "$ROW_JOBS" ]; then
+    wait "${ROW_PIDS[0]}"
+    ROW_PIDS=("${ROW_PIDS[@]:1}")
   fi
 done <<EOF
 $TASKS
 EOF
-printf ']' >> "$AGENTS_FILE"
+wait
+{
+  printf '['
+  i=1
+  while [ "$i" -le "$ROWS" ]; do
+    [ "$i" = 1 ] || printf ','
+    cat "$ROWS_DIR/$i"
+    i=$((i + 1))
+  done
+  printf ']'
+} > "$AGENTS_FILE"
 
 # The agents array is passed by FILE, never as an argv string. fm-fleet-snapshot.sh
 # passes its whole document through a single --argjson argument, so it stops

@@ -67,7 +67,7 @@
 
 import fs from "node:fs";
 import tty from "node:tty";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 
 const ESC = "\x1b[";
 const R = `${ESC}0m`;
@@ -1690,7 +1690,7 @@ export function headerLine(segs, cols) {
 export function render(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
-    flash = "", note = "", openHint = "", openPrHint = "",
+    flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
   } = opts;
   const agents = snap.agents ?? [];
   const lay = layout(cols, cell < 0 ? 0 : cell);
@@ -1730,6 +1730,9 @@ export function render(snap, opts) {
     // otherwise, so it names something the captain can actually see.
     { s: agents.some(drawsSkippedStages) ? blue("skipped") : "", pri: 2 },
     { s: dim(`updated ${ageSec}s ago`), pri: 2 },
+    // The answer to "did my key land": shown from a refresh key until the run
+    // it started returns, so a slow collector is visibly working, never idle.
+    { s: refreshing ? cyan("refreshing") : "", pri: 1 },
     // Belongs beside the age, not in the key hints: an age that keeps climbing
     // while nothing on screen changes needs its reason on the same line.
     { s: note ? magenta(note) : "", pri: 1 },
@@ -2071,6 +2074,7 @@ function watch(snap0, cols0, rows0, opts) {
       openHint: opts.openHint,
       openPrHint: opts.openPrHint,
       ageSeconds: ageOf(snap),
+      refreshing: keyWait,
     });
     let buf = "\x1b[?2026h";
     const n = Math.max(prev.length, next.length);
@@ -2095,32 +2099,59 @@ function watch(snap0, cols0, rows0, opts) {
   // snapshot and that command from one array, so the two cannot diverge.
   // Without the flag the view stays honestly static and says so.
   //
-  // Refreshes never overlap, but a KEYPRESS during one is not dropped: that
-  // collector started before the key, so its document can predate whatever the
-  // captain pressed refresh to see - a PR recorded a second after it began. The
-  // key earns exactly one follow-up run once the current one returns. A timer
-  // tick during one is still dropped, so a slow collector sets the cadence.
-  let refreshing = false;
-  let refreshAgain = false;
+  // Refreshes never overlap. A timer tick during one is dropped, so a slow
+  // collector sets the cadence. A KEYPRESS during one stops it and starts a
+  // fresh run at once: that run began before the key, so its document can
+  // predate whatever the captain pressed refresh to see, and waiting for it
+  // and then for a whole second run made the key cost two collector runs
+  // (measured 29 s on 2026-12-02, docs/flow-tui.md). The header says
+  // `refreshing` from the key until the run it started lands.
+  //
+  // The collector runs in its own process group, so stopping it reaches every
+  // process it started rather than only the shell, and a superseded run's
+  // answer is discarded rather than drawn or reported. That takes spawn():
+  // execFile() silently drops `detached`, leaving the collector in this
+  // process's own group where a group kill cannot single it out.
+  let child = null;
+  let keyWait = false;
+  const stop = (c) => {
+    try { process.kill(-c.pid, "SIGTERM"); } catch { /* already gone */ }
+  };
+  process.on("exit", () => { if (child) stop(child); });
   const refresh = (byKey = false) => {
     if (!opts.refreshCmd) return;
-    if (refreshing) { if (byKey) refreshAgain = true; return; }
-    refreshing = true;
-    execFile(
-      "/bin/sh",
-      ["-c", opts.refreshCmd],
-      { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 60000, killSignal: "SIGKILL" },
-      (err, stdout, stderr) => {
-        refreshing = false;
-        if (refreshAgain) { refreshAgain = false; refresh(); }
-        if (err) { setFlash(`refresh failed: ${firstLine(stderr) || err.message}`); paint(); return; }
-        const { snap: next, error } = parseSnapshot(stdout);
-        if (error) { setFlash(`refresh failed: snapshot is ${error}`); paint(); return; }
-        snap = next;
-        sel = Math.max(0, Math.min(sel, (snap.agents ?? []).length - 1));
-        paint();
-      },
-    );
+    if (child) {
+      if (!byKey) return;
+      stop(child);
+    }
+    if (byKey) keyWait = true;
+    let timedOut = false, out = "", err = "", done = false;
+    const c = spawn("/bin/sh", ["-c", opts.refreshCmd], {
+      detached: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const timer = setTimeout(() => { timedOut = true; stop(c); }, 60000);
+    c.stdout.setEncoding("utf8").on("data", (d) => { out += d; });
+    c.stderr.setEncoding("utf8").on("data", (d) => { err += d; });
+    const finish = (failure) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (child !== c) return;
+      child = null;
+      keyWait = false;
+      if (timedOut) { setFlash("refresh failed: the snapshot took longer than 60s"); paint(); return; }
+      if (failure) { setFlash(`refresh failed: ${firstLine(err) || failure}`); paint(); return; }
+      const { snap: next, error } = parseSnapshot(out);
+      if (error) { setFlash(`refresh failed: snapshot is ${error}`); paint(); return; }
+      snap = next;
+      sel = Math.max(0, Math.min(sel, (snap.agents ?? []).length - 1));
+      paint();
+    };
+    c.on("error", (e) => finish(e.message));
+    c.on("close", (code, signal) => {
+      finish(code === 0 ? "" : signal ? `killed by ${signal}` : `exit ${code}`);
+    });
+    child = c;
   };
 
   // Hand the terminal to one command and take it back afterwards. Shared by

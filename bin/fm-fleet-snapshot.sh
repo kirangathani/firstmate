@@ -418,12 +418,20 @@ task_endpoint_read() {  # <meta> <id> <kind> <backend> <target>
 # reading must be added here too.
 flow_task_json_lines() {
   local meta id kind backend target worktree meta_present worktree_present endpoint_exists agent_alive
+  local harness mode project pr
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
-    id=$(basename "$meta" .meta)
-    kind=$(meta_value "$meta" kind)
+    id=${meta##*/}
+    id=${id%.meta}
+    # Fields are read with fm_meta_var, in this shell: a `$(...)` per field was
+    # a subshell each, about 300 a refresh at 28 records (docs/flow-tui.md "Cost").
+    fm_meta_var kind "$meta" kind
     [ -n "$kind" ] || kind=ship
-    worktree=$(meta_value "$meta" worktree)
+    fm_meta_var worktree "$meta" worktree
+    fm_meta_var harness "$meta" harness
+    fm_meta_var mode "$meta" mode
+    fm_meta_var project "$meta" project
+    fm_meta_var pr "$meta" pr
     backend=$(fm_backend_of_meta "$meta")
     target=$(fm_backend_target_of_meta "$meta")
     task_endpoint_read "$meta" "$id" "$kind" "$backend" "$target"
@@ -434,12 +442,12 @@ flow_task_json_lines() {
     jq -cn \
       --arg id "$id" \
       --arg kind "$kind" \
-      --arg harness "$(meta_value "$meta" harness)" \
-      --arg mode "$(meta_value "$meta" mode)" \
-      --arg project "$(meta_value "$meta" project)" \
+      --arg harness "$harness" \
+      --arg mode "$mode" \
+      --arg project "$project" \
       --arg backend "$backend" \
       --arg target "$target" \
-      --arg pr "$(meta_value "$meta" pr)" \
+      --arg pr "$pr" \
       --arg meta "$meta" \
       --arg worktree "$worktree" \
       --arg agent_alive "$agent_alive" \

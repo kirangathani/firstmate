@@ -47,7 +47,13 @@ So the command is handed in whole, and only ever by the operator:
   `tests/fm-flow.test.sh` asserts that equality rather than trusting it.
 - `--open-cmd <command>` is the same shape for the enter key.
 
-Refreshes never overlap, but a refresh key pressed while one is running is not dropped: that run started before the key, so its document can predate what the captain pressed refresh to see, and the key earns exactly one follow-up run once it returns.
+Refreshes never overlap.
+A refresh key pressed while one is running stops that run and starts a fresh one at once: that run started before the key, so its document can predate what the captain pressed refresh to see.
+It used to wait for that run and then for a whole second one, which made the key cost two collector runs; see "Cost" for what that measured.
+A stopped run's answer is discarded, never drawn and never reported as a failure.
+The collector runs in a process group of its own so stopping it reaches every process it started, and quitting the view stops it too.
+That takes `spawn()`: `execFile()` silently drops its `detached` option, so its child stays in the viewer's own process group.
+From the key until the run it started lands, the header says `refreshing`; a timed run carries no marker.
 A timer tick during a run is still dropped, so a collector slower than `--refresh-ms` sets the real cadence.
 
 The no-outside-reads property the golden-frame tests rely on is unchanged by this.
@@ -1046,8 +1052,36 @@ The state read is paid only by workers that have no pipeline, and a pipeline age
 
 The local reads are roughly two orders of magnitude cheaper than the 10s worst-case timeout they are bounded by, so the two-cadence split exists to spare GitHub rather than to spare the daemon.
 
-The cost of `bin/fm-fleet-snapshot.sh` at real fleet size is not yet recorded here.
-At the captain's fleet size that command currently fails outright, tracked separately; the 664ms above is a one-task fixture home and is not a fleet-scale figure.
+The cost of the full `bin/fm-fleet-snapshot.sh --json` at real fleet size is not recorded here; the 664ms above is a one-task fixture home and is not a fleet-scale figure.
+
+The two cadences above are not built: `bin/fm-flow.sh` hands the viewer one collector command, so every refresh, timed or keyed, pays for every GitHub read.
+The captain deferred building the split on 2026-12-02.
+
+### What a refresh key cost, and where it went, 2026-12-02
+
+Measured on the captain's home: 28 task records, 9 live workers, six GitHub reads a refresh, load average 11 to 22 on 16 cores.
+The viewer was driven in a real terminal with `script`, with keys sent at known times and each collector run's start and end logged by a wrapper around the shipped `--refresh-cmd`.
+
+| Key pressed | Before | After |
+|---|---|---|
+| while no refresh was running | 7.6 and 7.8 s to fresh data | 1.9 to 2.2 s |
+| while a timed refresh was running | 29.3 s: that run landed with data from before the key, then a whole second run | 2.0 s: that run is stopped and a fresh one starts |
+
+With `--refresh-ms 10000` the old collector was running about 85% of the time, so a key nearly always landed during a run.
+Parsing the document and drawing the frame cost 0.3 ms and 2 ms, so the whole delay was the collector.
+
+Where one collector run went before, from `bash -x` traces timed with `EPOCHREALTIME`, totalling 7.5 to 8.1 s traced and 8 to 15 s untraced:
+
+| Part | Cost | Change |
+|---|---|---|
+| `bin/fm-fleet-snapshot.sh --flow-tasks-json`, every record | 1.6 to 1.9 s | 0.55 s: `fm_meta_var` reads a field with builtins in the caller's shell, where `grep \| tail \| cut` in a `$(...)` was a subshell and three launches, about 300 times a refresh |
+| `gh pr view`, three workers with a recorded PR | 1.7 to 2.3 s | overlapped |
+| `gh pr list --head`, three workers with no PR yet | 1.5 to 1.9 s | overlapped |
+| about 400 small launches gluing rows together, 197 of them `jq` | 1.9 s | overlapped |
+| `no-mistakes axi status`, two workers with a run | 0.4 to 0.5 s | overlapped |
+
+Rows now collect concurrently, at most eight at once, each into its own numbered file joined in fleet order, which took the whole collector from 7.9 to 8.7 s to 2.2 to 2.7 s on the same home at load 22, with the same document apart from the run ages that move between any two reads.
+What remains of the record read is one `tmux` resolution and one `jq` per record, about 0.4 s at 28 records, most of them dead workers' records.
 
 ## Verification evidence
 

@@ -283,7 +283,8 @@ pass "a row the captain is driving AND that is waiting on upstream shows both, b
 # one. That collector started before the key, so its document can predate what
 # the captain pressed refresh to see: on 2026-11-24 PR 139's record could land a
 # second after a refresh began and the key would bring back the frame without
-# it. A key during a refresh now earns exactly one follow-up run.
+# it. A key during a refresh now stops that run and starts a fresh one at once,
+# rather than queueing behind it (the cases after this one).
 #
 # The collector here counts its own runs and takes a second each, so the second
 # key below lands while the first run is still going. The marker appears only
@@ -298,3 +299,91 @@ RCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" 
 out=$(drive "$RSNAP" "refresh,refresh" "$M" --refresh-cmd "$RCMD" --refresh-ms 600000)
 [ -f "$M/second" ] || fail "a refresh key pressed during a running refresh was dropped"
 pass "a refresh key pressed during a running refresh earns one follow-up refresh"
+
+# --- a refresh key stops the run in flight rather than queueing behind it ----
+#
+# Waiting for the run in flight and then for a whole second one made a key cost
+# two collector runs: 29 s on the captain's fleet on 2026-12-02, against 8 s
+# for a key pressed while idle (docs/flow-tui.md "Cost"). The first run here
+# would take 30 s and starts a child of its own, so stopping only the shell
+# would leave that child behind. Both must be gone, its answer must never be
+# drawn, and being stopped must never be reported as a failed refresh.
+alive() {  # <pid-file> -> 0 while that process still exists, waiting up to 3 s
+  local pid i
+  pid=$(cat "$1" 2>/dev/null) || return 1
+  [ -n "$pid" ] || return 1
+  for i in 1 2 3 4 5 6; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.5
+  done
+  printf 'still alive after 3 s: pid %s from %s\n' "$pid" "$1"
+  return 0
+}
+SDIR="$TMP_ROOT/stop-runs"
+M="$TMP_ROOT/m9"
+mkdir -p "$SDIR"
+# shellcheck disable=SC2016
+SCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > %s/count; echo $$ > %s/pid.$n; if [ "$n" = 1 ]; then sleep 30 & echo $! > %s/child.1; wait; echo never; exit 0; fi; : > %s/second; cat %s' \
+  "$SDIR" "$SDIR" "$SDIR" "$SDIR" "$M" "$RSNAP")
+out=$(drive "$RSNAP" "refresh,refresh" "$M" --refresh-cmd "$SCMD" --refresh-ms 600000)
+[ -f "$M/second" ] || fail "the second refresh key did not start a fresh run"
+! alive "$SDIR/pid.1" || fail "the refresh run in flight was not stopped by a refresh key"
+! alive "$SDIR/child.1" || fail "a process the stopped refresh started was left running"
+plain=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\r')
+assert_not_contains "$plain" "refresh failed" "stopping a superseded refresh was reported as a failure"
+pass "a refresh key stops the refresh in flight, with every process it started, and starts a fresh one"
+
+# Quitting stops the run in flight too: the collector is in a process group of
+# its own, so nothing else would end it when the view goes away.
+QDIR="$TMP_ROOT/quit-runs"
+M="$TMP_ROOT/m10"
+mkdir -p "$QDIR"
+# shellcheck disable=SC2016
+QCMD=$(printf 'echo $$ > %s/pid; : > %s/started; sleep 30' "$QDIR" "$M")
+out=$(drive "$RSNAP" "refresh" "$M" --refresh-cmd "$QCMD" --refresh-ms 600000)
+[ -f "$M/started" ] || fail "the refresh key did not start a run"
+! alive "$QDIR/pid" || fail "quitting the view left its refresh run behind"
+pass "quitting the view stops the refresh run in flight"
+
+# --- the header says `refreshing` from the key until that run lands ----------
+#
+# A key used to change nothing on screen for the whole run, so the captain could
+# not tell a slow refresh from a dropped key. The header line is row 1, and the
+# viewer repaints a row only when it changes, so every repaint of row 1 is one
+# header; this reads them in order.
+headers() {  # <raw output> -> one header per line, R carrying the marker, - not
+  printf '%s' "$1" | python3 -c '
+import re, sys
+d = sys.stdin.read()
+for h in d.split("\x1b[1;1H")[1:]:
+    h = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", h.split("\x1b[K")[0])
+    print("R" if "refreshing" in h else "-")'
+}
+M="$TMP_ROOT/m11"
+mkdir -p "$M"
+# The run takes a second, then lands a marker half a second later from outside
+# its own output, so the drive quits only after the landed frame was painted.
+# shellcheck disable=SC2016
+LCMD=$(printf 'sleep 1; cat %s; (sleep 0.5; : > %s/landed) >/dev/null 2>&1 &' "$RSNAP" "$M")
+out=$(drive "$RSNAP" "refresh" "$M" --refresh-cmd "$LCMD" --refresh-ms 600000)
+[ -f "$M/landed" ] || fail "the refresh run never landed"
+seq=$(headers "$out" | uniq | tr -d '\n')
+printf 'header sequence: %s\n' "$seq"
+case $seq in
+  -R-) ;;
+  *) fail "the header did not show refreshing from the key until the run landed" ;;
+esac
+pass "the header says refreshing from a refresh key until the run it started lands"
+
+# A timed refresh is the view's own cadence, not an answer to a key, so it
+# carries no marker: the header is not to flash on every tick.
+TDIR="$TMP_ROOT/tick-runs"
+M="$TMP_ROOT/m12"
+mkdir -p "$TDIR"
+# shellcheck disable=SC2016
+TCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > %s/count; [ "$n" -lt 2 ] || : > %s/second; sleep 0.3; cat %s' \
+  "$TDIR" "$TDIR" "$M" "$RSNAP")
+out=$(drive "$RSNAP" "" "$M" --refresh-cmd "$TCMD" --refresh-ms 500)
+[ -f "$M/second" ] || fail "the timer did not run the collector twice"
+assert_not_contains "$(headers "$out")" "R" "a timed refresh put the refreshing marker in the header"
+pass "a timed refresh shows no refreshing marker"
