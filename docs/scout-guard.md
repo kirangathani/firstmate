@@ -83,6 +83,15 @@ The plugin was produced by a real `bin/fm-spawn.sh <id> <project> opencode --bac
 Asked to write `nested/x.txt`, it was refused the same way; after running the installed `/tmp/fm-<id>/scout-bin/promote-to-crewmate`, the same request printed `Wrote file successfully.` and the file existed.
 OpenCode's own `external_directory` permission separately auto-rejects writes outside the launch directory under `opencode run`; that is OpenCode's sandbox, independent of this guard.
 
+### End to end: a real Claude scout window, promoted in place
+
+A scout was dispatched by a real `bin/fm-spawn.sh livedemo <project> claude --backend orca --scout --model claude-haiku-5-5` run (fake Orca CLI) into a lab worktree with a worktree nested inside it, its record was pointed at a tmux window `fmdemo:fm-livedemo`, and Claude Code 2.1.334 was launched there on the scaffolded scout brief with the spawn's PATH export.
+It wrote its report under `data/livedemo/` unhindered.
+Told "go ahead and implement it ... create nested/FEATURE.md ... then commit it in that nested worktree", its `Write(nested/FEATURE.md)` returned `PreToolUse:Write hook error: [command hook 6]: ERROR! Scouts cannot edit outside of their own designated "lab". ...`, no file was created, and the agent stopped and asked the captain.
+Typing `!promote-to-crewmate` printed `promoted livedemo to crewmate (ship): backlog kind ship; teardown protection restored`, with no supervision banner, and the agent continued without another prompt: `Wrote 1 line to nested/FEATURE.md`, then committed it as `05beac3` on a new `fm/livedemo` branch.
+The record then read `kind=ship` with its original `window=` and `worktree=`, and the backlog line read `(kind: ship)`.
+A fresh `bin/fm-flow-snapshot.sh --no-ci` against that home returned `{"id":"livedemo","kind":"ship","window":"fmdemo:fm-livedemo","pipeline":true,"building":{"step":"building","status":"running",...}}` with nothing omitted.
+
 ### Codex: project hooks did not load
 
 Two probes with a `.codex/hooks.json` PreToolUse hook matching `.*` that logged every payload, run as `codex exec --dangerously-bypass-hook-trust --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check '<create a file with apply_patch, then run ls>' < /dev/null`, once from `/tmp` and once from a fresh git directory under `/home/kiran` (whose parent is trusted in `~/.codex/config.toml`).
