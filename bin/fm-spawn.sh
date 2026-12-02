@@ -1745,6 +1745,12 @@ if [ "$KIND" != secondmate ]; then
   spawn_send_text_line "$T" "export FM_CREW_ID=$(shell_quote "$ID") FM_CREW_STATE=$(shell_quote "$STATE_REAL")"
   sleep 0.3
 fi
+# The in-window teardown shim goes on first, so the --local-skip shim below stays
+# the frontmost PATH entry and the last PATH export, as it was before this one.
+if [ -n "$CREW_BIN" ]; then
+  spawn_send_text_line "$T" "export PATH=$(shell_quote "$CREW_BIN"):\$PATH"
+  sleep 0.3
+fi
 # Prepend the --local-skip shim to the pane shell's own PATH, so the agent and
 # every process it starts resolve `no-mistakes` to the shim. Sent before the
 # launch command so the environment is already in place when the agent starts.
@@ -1756,10 +1762,6 @@ fi
 # captain's `! promote-to-crewmate` in the window promotes exactly this task.
 if [ -n "$SCOUT_BIN" ]; then
   spawn_send_text_line "$T" "export PATH=$(shell_quote "$SCOUT_BIN"):\$PATH"
-  sleep 0.3
-fi
-if [ -n "$CREW_BIN" ]; then
-  spawn_send_text_line "$T" "export PATH=$(shell_quote "$CREW_BIN"):\$PATH"
   sleep 0.3
 fi
 spawn_send_literal "$T" "$LAUNCH"
