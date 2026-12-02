@@ -37,17 +37,10 @@
 # other client, and any client with no record or a record for another worker, is
 # left exactly where it is. A switch record whose viewer pane is gone is skipped.
 #
-# IDENTITY GUARDS (in-window entry). The baked id is only a claim. Before
-# anything runs, all of these must hold, or the command refuses and changes
-# nothing:
-#   - the task's record exists, is not a secondmate, and is a tmux task;
-#   - $TMUX_PANE is a live pane whose window is exactly the recorded window and
-#     is named fm-<id>, so a shim inherited by some other pane cannot act;
-#   - the git top level of the CURRENT directory (any subdirectory works) is the
-#     recorded worktree, and a .fm-task marker there, if any, names this task, so
-#     a re-leased pool slot cannot be mistaken for this task's.
-# bin/fm-teardown.sh then re-proves slot ownership and every landed-work gate
-# itself; nothing here weakens or bypasses them.
+# IDENTITY GUARDS (in-window entry). bin/fm-crewmate-lib.sh's
+# fm_crewmate_verify_caller proves the calling pane and directory are this task's
+# before anything runs. bin/fm-teardown.sh then re-proves slot ownership and
+# every landed-work gate itself; nothing here weakens or bypasses them.
 #
 # WHO FINISHES THE TEARDOWN. Closing the window kills this process and the whole
 # pane tree, and treehouse's return kills what is left in the worktree. So the
@@ -145,32 +138,9 @@ ID=$1
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 fm_task_id_path_safe "$ID" || { echo "error: invalid task id" >&2; exit 2; }
 
-META="$STATE/$ID.meta"
-[ -f "$META" ] || die "no local record for task $ID; it may already be torn down"
-[ "$(meta_get "$META" kind)" != secondmate ] || die "$ID is a second mate; retire it from the main firstmate instead"
-backend=$(meta_get "$META" backend)
-[ "${backend:-tmux}" = tmux ] || die "in-window teardown supports tmux workers only; $ID runs on $backend"
-window=$(meta_get "$META" window)
-[ -n "$window" ] || die "no window recorded for $ID"
-
-# The calling pane must be this task's own window, by its recorded identity.
-[ -n "${TMUX_PANE:-}" ] || die "not running inside a tmux pane, so this is not $ID's window"
-here=$(tmux list-panes -t "$TMUX_PANE" -F '#{session_name}:#{window_name}' 2>/dev/null | head -1) \
-  || die "cannot read this pane from tmux"
-[ "$here" = "$window" ] && [ "${here#*:}" = "fm-$ID" ] \
-  || die "this pane is in ${here:-an unknown window}, not $ID's window $window; refusing"
-
-# The current directory, from any depth, must be inside the recorded worktree.
-wt=$(meta_get "$META" worktree)
-top=$(git rev-parse --show-toplevel 2>/dev/null) || die "the current directory is not inside a git worktree"
-top_real=$(cd "$top" && pwd -P) || die "cannot resolve $top"
-wt_real=$(cd "$wt" 2>/dev/null && pwd -P) || die "recorded worktree $wt is missing"
-[ "$top_real" = "$wt_real" ] || die "this directory belongs to $top_real, not $ID's worktree $wt_real; refusing"
-if [ -f "$top_real/.fm-task" ]; then
-  marker=$(head -n1 "$top_real/.fm-task" 2>/dev/null)
-  marker=${marker#id=}
-  [ "$marker" = "$ID" ] || die "worktree $top_real is marked for task ${marker:-unknown}, not $ID; refusing"
-fi
+# shellcheck source=bin/fm-crewmate-lib.sh
+. "$SCRIPT_DIR/fm-crewmate-lib.sh"
+fm_crewmate_verify_caller "$STATE" "$ID" crewmate-teardown || exit 1
 
 dir="$STATE/.detach"
 mkdir -p "$dir" || die "cannot create $dir"
