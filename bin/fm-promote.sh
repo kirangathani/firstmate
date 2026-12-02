@@ -36,7 +36,10 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-"$FM_ROOT/bin/fm-guard.sh" || true
+# The supervision alarm is firstmate's, not the worker's: run in a worker's own
+# window (the shim sets FM_PROMOTE_IN_WINDOW=1) its watcher-repair instructions
+# would be read by that worker's agent, so it is skipped there.
+[ "${FM_PROMOTE_IN_WINDOW:-}" = 1 ] || "$FM_ROOT/bin/fm-guard.sh" || true
 [ "$#" -eq 1 ] || { echo "usage: fm-promote.sh <task-id>" >&2; exit 1; }
 ID=$1
 META="$STATE/$ID.meta"

@@ -1314,7 +1314,7 @@ if [ "$KIND" = scout ]; then
 #!/usr/bin/env bash
 # Firstmate scout promotion for task $ID, installed by bin/fm-spawn.sh.
 # The captain types \`! promote-to-crewmate\` in this window; see docs/scout-guard.md.
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-promote.sh") $(shell_quote "$ID")
+exec env FM_PROMOTE_IN_WINDOW=1 FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-promote.sh") $(shell_quote "$ID")
 EOF
   chmod 755 "$SCOUT_BIN/promote-to-crewmate"
   SCOUTCHECK="$FM_ROOT/bin/fm-scout-guard.sh"

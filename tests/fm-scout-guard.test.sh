@@ -171,7 +171,7 @@ write_shim() {  # <dir> -> path of a promote-to-crewmate shim for the current fi
   mkdir -p "$1/scout-bin"
   cat > "$1/scout-bin/promote-to-crewmate" <<EOF
 #!/usr/bin/env bash
-exec env FM_HOME='$H' FM_STATE_OVERRIDE='$H/state' FM_DATA_OVERRIDE='$H/data' FM_CONFIG_OVERRIDE='$H/config' '$PROMOTE' '$ID'
+exec env FM_PROMOTE_IN_WINDOW=1 FM_HOME='$H' FM_STATE_OVERRIDE='$H/state' FM_DATA_OVERRIDE='$H/data' FM_CONFIG_OVERRIDE='$H/config' '$PROMOTE' '$ID'
 EOF
   chmod 755 "$1/scout-bin/promote-to-crewmate"
   printf '%s\n' "$1/scout-bin/promote-to-crewmate"
@@ -299,6 +299,10 @@ SH
     status=$?
     expect_code 2 "$status" "the installed hook on a write outside the lab"
     out=$(FM_ROOT_OVERRIDE= "/tmp/fm-$id/scout-bin/promote-to-crewmate" 2>&1) || fail "the installed shim failed: $out"
+    # The worker's agent reads this output, so firstmate's own supervision
+    # banners (watcher repair, checkout tangle) must not appear in it.
+    assert_not_contains "$out" "WATCHER" "the in-window promotion printed firstmate's supervision banner"
+    assert_not_contains "$out" "TANGLE" "the in-window promotion printed firstmate's checkout banner"
     assert_grep "kind=ship" "$H/state/$id.meta" "the installed shim did not promote this task"
     printf '%s' "$payload" | bash -c "$hook" >/dev/null 2>&1
     expect_code 0 $? "the installed hook after promotion"
