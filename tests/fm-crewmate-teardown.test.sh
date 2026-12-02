@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Live tests for `! crewmate-teardown` (bin/fm-crewmate-teardown.sh).
+# Live tests for `! crewmate-teardown` (bin/fm-crewmate-teardown.sh) and
+# `! crewmate-rename` (bin/fm-crewmate-rename.sh).
 #
 # Everything runs on a private tmux server (its own TMUX_TMPDIR) against a
 # disposable firstmate home, with the REAL pipeline view (bin/fm-flow.sh driving
@@ -188,6 +189,81 @@ pass "the command takes no arguments"
 [ -z "$(cat "$FAKE_TREEHOUSE_LOG" 2>/dev/null)" ] || fail "a refused identity check reached treehouse"
 pass "no identity refusal touched the worktree"
 
+# --- `! crewmate-rename`, before the renamed worker is opened and torn down ----
+#
+# The view, its attach and the guarded teardown below all run against a worker
+# that has been renamed here, so they prove a rename leaves every target alone.
+
+SOCK_ENV="$(tmux display -p '#{socket_path}'),0,0"
+rename_as() {  # <task> <pane> <name> - the shim's call, from the task's subdirectory
+  (cd "$TMP_ROOT/wt-$1/sub/deeper" && TMUX="$SOCK_ENV" TMUX_PANE="$2" FM_HOME="$H" \
+    "$ROOT/bin/fm-crewmate-rename.sh" "$1" "$3")
+}
+shown_name() {  # <task> -> the name the pipeline view draws
+  FM_HOME="$H" "$ROOT/bin/fm-flow-snapshot.sh" --json --no-ci --task "$1" 2>/dev/null \
+    | jq -r --arg id "$1" '.agents[] | select(.id == $id) | (.name // .id)'
+}
+
+tmux set-option -gw window-status-format '#I:#W#F'
+start_ns=$(date +%s%N)
+out=$(rename_as t1 "$T1" alpha 2>&1); rc=$?
+elapsed_ms=$(( ($(date +%s%N) - start_ns) / 1000000 ))
+printf 'crewmate-rename took %s ms\n' "$elapsed_ms"
+expect_code 0 "$rc" "a valid rename from a subdirectory must succeed: $out"
+assert_contains "$out" "renamed t1 to alpha" "the rename did not say what it did"
+[ "$(shown_name t1)" = alpha ] || fail "the pipeline view does not draw the new name: $(shown_name t1)"
+[ "$(tmux show-options -wv -t crew:fm-t1 window-status-format)" = '#I:alpha#F' ] \
+  || fail "the worker window's tab does not show the new name"
+[ "$(tmux display -p -t "$T1" '#{window_name}')" = fm-t1 ] || fail "a rename changed the window's real name"
+grep -qx 'window=crew:fm-t1' "$H/state/t1.meta" || fail "a rename changed the recorded window"
+[ "$(git -C "$TMP_ROOT/wt-t1" rev-parse --abbrev-ref HEAD)" = fm/t1 ] || fail "a rename changed the branch"
+pass "a rename from a subdirectory changes the view's and the window's name and leaves window, record and branch alone"
+
+tmux send-keys -t "$VIEW" r
+wait_for 15 pane_says view:viewer alpha || fail "the running view never drew the new name"
+pass "the running pipeline view draws the new name"
+
+out=$(rename_as t1 "$T1" alpha 2>&1); rc=$?
+expect_code 1 "$rc" "renaming to the current name must refuse"
+assert_contains "$out" "already named alpha" "the refusal does not name the current name: $out"
+out=$(rename_as t2 "$T2" alpha 2>&1); rc=$?
+expect_code 1 "$rc" "another worker's display name must refuse"
+assert_contains "$out" "task t1" "the refusal does not name the holder: $out"
+out=$(rename_as t2 "$T2" t3 2>&1); rc=$?
+expect_code 1 "$rc" "another worker's id must refuse"
+out=$(rename_as t2 "$T2" '-bad name' 2>&1); rc=$?
+expect_code 2 "$rc" "an invalid name must be a usage error"
+[ "$(shown_name t2)" = t2 ] || fail "a refused rename changed the name"
+pass "a duplicate, another worker's id or name, and an invalid name each refuse and keep the old name"
+
+out=$(rename_as t1 "$T1" bravo 2>&1) || fail "a second rename failed: $out"
+[ "$(shown_name t1)" = bravo ] || fail "the second rename did not take"
+out=$(rename_as t2 "$T2" alpha 2>&1) || fail "the first name was not released by the second rename: $out"
+out=$(rename_as t2 "$T2" t2 2>&1) || fail "renaming back to its own id must work: $out"
+[ ! -e "$H/state/.crew-names/alpha" ] || fail "renaming back to the id left the old claim held"
+pass "a second rename works, releases the old name, and a worker can go back to its own id"
+
+# Concurrent claims: two workers ask for the same name at the same moment, over
+# several rounds. Exactly one wins each time and the loser keeps its name.
+round=0
+while [ "$round" -lt 8 ]; do
+  name="race-$round"
+  rename_as t2 "$T2" "$name" >/dev/null 2>&1 & p2=$!
+  rename_as t3 "$T3" "$name" >/dev/null 2>&1 & p3=$!
+  wait "$p2"; r2=$?
+  wait "$p3"; r3=$?
+  winners=0
+  [ "$r2" -ne 0 ] || winners=$((winners + 1))
+  [ "$r3" -ne 0 ] || winners=$((winners + 1))
+  [ "$winners" = 1 ] || fail "round $round: $winners workers won the same name"
+  holders=0
+  [ "$(shown_name t2)" != "$name" ] || holders=$((holders + 1))
+  [ "$(shown_name t3)" != "$name" ] || holders=$((holders + 1))
+  [ "$holders" = 1 ] || fail "round $round: $holders workers ended up named $name"
+  round=$((round + 1))
+done
+pass "concurrent claims of one name have exactly one winner, and the loser keeps its name"
+
 # --- switch route: view -> worker -> refused teardown stays put ----------------
 
 tmux send-keys -t "$VIEW" Enter
@@ -214,12 +290,18 @@ pass "after the teardown the same terminal is back on the pipeline view"
 wait_for 30 file_gone "$H/state/t1.meta" || fail "teardown did not finish after the window closed"
 grep -q "return --force $TMP_ROOT/wt-t1" "$FAKE_TREEHOUSE_LOG" || fail "teardown never returned the worktree: $(cat "$FAKE_TREEHOUSE_LOG")"
 pass "teardown finished outside the closed window and returned the worktree"
+[ ! -e "$H/state/.crew-names/bravo" ] || fail "teardown left the renamed worker's name claimed"
+pass "teardown of a renamed worker releases its name"
 [ "$(client_pane "$bystander_tty")" = "$(pane_of other:bystander)" ] || fail "the bystander terminal was moved"
 tmux list-panes -t crew:fm-t2 >/dev/null 2>&1 || fail "another worker's window was closed"
 [ -f "$H/state/t2.meta" ] || fail "another worker's record was removed"
 pass "other terminals and other workers are untouched"
 
 # --- attach route: a plain terminal running the view --------------------------
+
+# The worker opened by this route has been renamed, so the attach and the
+# teardown below run against a renamed worker by its unchanged id.
+rename_as t3 "$T3" charlie >/dev/null || fail "could not rename t3 before the attach route"
 
 fifo="$TMP_ROOT/attach-keys"
 mkfifo "$fifo"

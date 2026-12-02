@@ -1322,11 +1322,13 @@ EOF
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
-# In-window teardown (bin/fm-crewmate-teardown.sh). Every ship or scout pane gets
-# `crewmate-teardown` on its PATH, a shim for exactly this task, so the captain
-# can type `! crewmate-teardown` in the worker's prompt to run the ordinary
-# guarded teardown and return to the pipeline view. The script re-proves the
-# pane and worktree are this task's before acting. Same ownership and
+# In-window teardown and rename (bin/fm-crewmate-teardown.sh,
+# bin/fm-crewmate-rename.sh). Every ship or scout pane gets `crewmate-teardown`
+# and `crewmate-rename` on its PATH, shims for exactly this task, so the captain
+# can type `! crewmate-teardown` (the ordinary guarded teardown, then back to
+# the pipeline view) or `! crewmate-rename <name>` (a new display name) in the
+# worker's prompt. Each script re-proves the pane and worktree are this task's
+# before acting. Same ownership and
 # permission rules as the shims above, removed with $TASK_TMP at teardown.
 CREW_BIN=
 if [ "$KIND" != secondmate ]; then
@@ -1341,6 +1343,14 @@ if [ "$KIND" != secondmate ]; then
 exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-crewmate-teardown.sh") $(shell_quote "$ID")
 EOF
   chmod 755 "$CREW_BIN/crewmate-teardown"
+  cat > "$CREW_BIN/crewmate-rename" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window rename for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! crewmate-rename <new-name>\` in this window; see bin/fm-crewmate-rename.sh.
+[ \$# -eq 1 ] || { echo "usage: crewmate-rename <new-name>" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") $(shell_quote "$FM_ROOT/bin/fm-crewmate-rename.sh") $(shell_quote "$ID") "\$1"
+EOF
+  chmod 755 "$CREW_BIN/crewmate-rename"
 fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
