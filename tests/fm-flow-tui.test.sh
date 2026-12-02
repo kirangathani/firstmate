@@ -28,14 +28,14 @@ TUI="$ROOT/bin/fm-flow-tui.mjs"
 # for a snapshot. With stdin an open pipe (a CI runner, a background shell) that
 # wait never ends and the whole suite hangs on line one with no output at all.
 NCELLS=$(node --input-type=module -e \
-  'const m = await import(process.argv[1]); process.stdout.write(String(m.CELL_WIDTHS.length))' \
+  'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write(String(m.cellCount(c)))' \
   "$TUI" 2>/dev/null </dev/null)
 # Which box the push+PR stage is, counting from the left. The connector label
 # below is read as the field just after it, so this comes from the renderer's
 # own step list rather than from a position that a step inserted anywhere to its
 # left or right would quietly move.
 PRBOX=$(node --input-type=module -e \
-  'const m = await import(process.argv[1]); process.stdout.write(String(m.STEPS.findIndex((s) => s.key === "pr") + 1))' \
+  'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write(String(m.rowSteps(c).findIndex((s) => s.key === "pr") + 1))' \
   "$TUI" 2>/dev/null </dev/null)
 TMP_ROOT=$(fm_test_tmproot fm-flow-tui)
 mkdir -p "$TMP_ROOT"
@@ -394,7 +394,12 @@ pass "a line too wide for the terminal ends in an ellipsis rather than mid-word"
 # selector to the bottom row and drags the window along on the way back up.
 
 cat >"$TMP_ROOT/scroll.mjs" <<'JS'
-const { scrollWindow, BLOCK, COMPACT_BLOCK } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { scrollWindow, BLOCK, COMPACT_BLOCK } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
 let bad = 0;
 const eq = (got, want, what) => {
   if (got !== want) { console.error(`${what}: got ${got}, want ${want}`); bad++; }
@@ -666,7 +671,14 @@ assert_contains "$out" "enter: open this worker's window" "the selected row does
 # written down: a stage inserted anywhere would move them, and a number copied
 # out of one frame would go on asserting the old row.
 cat >"$TMP_ROOT/hint.mjs" <<'JS'
-const { render, PR_CELLS, CELL_WIDTHS } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const PR_CELLS = __shape.prCells;
+const CELL_WIDTHS = __shape.widths;
 const snap = JSON.parse(process.argv[3]);
 const withPR = JSON.parse(process.argv[3]);
 withPR.agents = withPR.agents.map((a) => ({
@@ -743,7 +755,15 @@ pass "the selected agent states what enter does for the cell the cursor is on, a
 # to press enter on it to open the browser on the link to the active PR?". The
 # GITHUB CI box beside it is about the same PR, so it carries the same action.
 cat >"$TMP_ROOT/prcells.mjs" <<'JS'
-const { PR_CELLS, opensPR, STEPS, CELL_WIDTHS } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { opensPR } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const PR_CELLS = __shape.prCells;
+const STEPS = __m.rowSteps(__classic);
+const CELL_WIDTHS = __shape.widths;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 // Exactly two cells, and they are the push+PR box and the one to its right.
@@ -753,8 +773,8 @@ if (!PR_CELLS.has(pr)) say("the push+PR cell is not a PR cell");
 if (!PR_CELLS.has(STEPS.length)) say("the GITHUB CI cell is not a PR cell");
 // pre-merge is NOT one: it is about the merge gate, not the PR link.
 if (PR_CELLS.has(CELL_WIDTHS.length - 1)) say("pre-merge was counted as a PR cell");
-const ship = { pipeline: true, pr: { url: "https://x/pull/1" } };
-const scout = { pipeline: false, pr: { url: "https://x/pull/1" } };
+const ship = { ...__classic, pipeline: true, pr: { url: "https://x/pull/1" } };
+const scout = { ...__classic, pipeline: false, pr: { url: "https://x/pull/1" } };
 for (const cell of PR_CELLS) {
   if (!opensPR(ship, cell)) say(`opensPR said no on PR cell ${cell}`);
   if (opensPR(scout, cell)) say(`opensPR said yes on a row with no pipeline, cell ${cell}`);
@@ -791,7 +811,12 @@ pass "the PR-open flags are refused outside watch mode, like every other shell-o
 # against one literal, so both were dropped.
 
 cat >"$TMP_ROOT/keys.mjs" <<'JS'
-const { keysOf } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { keysOf } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
 const eq = (got, want, what) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
     console.error(what + ": got " + JSON.stringify(got) + ", want " + JSON.stringify(want));
@@ -997,7 +1022,14 @@ pass "stages a real pipeline run reports are drawn, not overridden by a record t
 # The other direction is untouched: a direct-PR task with no run of its own
 # still draws the short journey, because nothing refutes its record. An absent
 # run is also what a wedged worker looks like, so it is never read as evidence.
-NORUN_AGENT=$(agent_with ex7 '[]' '{"mode":"direct-PR"}')
+# The plan is what the collector verified for this row (its repository, the
+# installed build); with none, no local stage is invented to be drawn skipped.
+CLASSIC_PLAN='["intent","rebase","review","test","document","lint","push","pr","ci"]'
+NOPLAN_AGENT=$(agent_with ex7 '[]' '{"mode":"direct-PR"}')
+got=$(skip_predicates "$NOPLAN_AGENT")
+[ "$got" = "direct-PR|no-legend" ] ||
+  fail "a direct-PR task with no run and no plan invented stages to skip: $got"
+NORUN_AGENT=$(agent_with ex7 '[]' "{\"mode\":\"direct-PR\",\"plan\":$CLASSIC_PLAN}")
 got=$(skip_predicates "$NORUN_AGENT")
 [ "$got" = "direct-PR|legend" ] ||
   fail "a direct-PR task with no run of its own stopped drawing its short journey: $got"
@@ -1017,19 +1049,25 @@ pass "a direct-PR task with no run of its own still draws the short journey its 
 # The stage list comes from the renderer's own exported set, so a stage added to
 # the pipeline cannot quietly fall out of this assertion.
 
-LOCALSKIP=$(jq -n --argjson ci "$(ci_result 11 10 0 0 0 1)" '$ci * {
-  skips:{local:true,ci:false},
+LOCALSKIP=$(jq -n --argjson plan "$CLASSIC_PLAN" --argjson ci "$(ci_result 11 10 0 0 0 1)" '$ci * {
+  skips:{local:true,ci:false}, plan:$plan,
   collection:{ok:true,reason:"no pipeline run for this branch",at:"t",epoch:1},
   run:{present:false,id:"",status:"",db_updated_epoch:0,db_age_seconds:null}}')
-BOTHSKIP=$(jq -n --argjson ci "$(ci_result 11 5 0 0 5 1)" '$ci * {
-  skips:{local:true,ci:true},
+BOTHSKIP=$(jq -n --argjson plan "$CLASSIC_PLAN" --argjson ci "$(ci_result 11 5 0 0 5 1)" '$ci * {
+  skips:{local:true,ci:true}, plan:$plan,
   collection:{ok:true,reason:"no pipeline run for this branch",at:"t",epoch:1},
   run:{present:false,id:"",status:"",db_updated_epoch:0,db_age_seconds:null}}')
 CISKIP=$(jq -n --argjson ci "$(ci_result 11 5 0 0 5 1)" '$ci * {skips:{local:false,ci:true}}')
 
 cat >"$TMP_ROOT/skips.mjs" <<'JS'
-const { render, layout, CELL_WIDTHS, LOCAL_SKIP_STAGES, STEPS, gutterWidth } =
-  await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, layout, LOCAL_SKIP_STAGES, gutterWidth } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const CELL_WIDTHS = __shape.widths;
+const STEPS = __m.rowSteps(__classic);
 const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 80;
 let bad = 0;
@@ -1038,7 +1076,7 @@ const say = (m) => { console.error(m); bad++; };
 // Address the timer row cell by cell using the renderer's OWN layout, so a
 // change to a cell width or the arrow gutter moves this assertion with it
 // rather than leaving it reading the wrong column.
-const lay = layout(COLS, 0);
+const lay = layout(COLS, 0, __shape);
 if (lay.first !== 0 || lay.count !== CELL_WIDTHS.length) {
   say(`the probe width shows only stages ${lay.first + 1}-${lay.first + lay.count}`);
 }
@@ -1046,7 +1084,7 @@ const offsets = [];
 {
   let x = 2;  // agentBlock indents every box row by two columns
   CELL_WIDTHS.forEach((w, i) => {
-    x += i === 0 ? 0 : gutterWidth(i, lay.gap);
+    x += i === 0 ? 0 : gutterWidth(i, lay.gap, __shape);
     offsets.push(x);
     x += w;
   });
@@ -1070,6 +1108,8 @@ const withSkips = (skips) => ({
   // still under way.
   steps: [{ step: "building", status: "running", findings: 0, duration_ms: 0 }],
   active_steps: [{ step: "building", status: "running", active_ms: 60000 }],
+  // And the plan it verified for this row from the installed build's history.
+  plan: __classic.steps.map((s) => s.step),
   pr: { url: "https://github.com/kirangathani/firstmate/pull/51", number: 51 },
   collection: { ok: true, reason: "no pipeline run for this branch", at: "t", epoch: 1 },
 });
@@ -1153,13 +1193,20 @@ pass "the skip is disclosed in plain words, naming exactly which halves were ski
 # to a cell width or the arrow gutter moves this assertion with it.
 
 cat >"$TMP_ROOT/elapsed.mjs" <<'JS'
-const { render, layout, CELL_WIDTHS, STEPS, dur } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, layout, dur } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const CELL_WIDTHS = __shape.widths;
+const STEPS = __m.rowSteps(__classic);
 const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0);
+const lay = layout(COLS, 0, __shape);
 const offsets = [];
 {
   let x = 2;  // agentBlock indents every box row by two columns
@@ -1407,10 +1454,16 @@ model_agent() {  # <id> <worker-json> <steps-json> <actives-json>
 # The two label rows of a frame, one string per cell, read through the
 # renderer's own layout the way the skip probe does.
 cat >"$TMP_ROOT/labels.mjs" <<'JS'
-const { render, layout, CELL_WIDTHS } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, layout } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const CELL_WIDTHS = __shape.widths;
 const doc = JSON.parse(process.argv[3]);
 const cols = Number(process.argv[4]);
-const lay = layout(cols, 0);
+const lay = layout(cols, 0, __shape);
 const frame = render(doc, { rows: 60, cols, sel: 0, cell: -1 })
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
 const head = frame.findIndex((l) => l.includes(doc.agents[0].id));
@@ -1589,7 +1642,7 @@ pass "the PR number survives every arrow spacing the frame is drawn at"
 # which of the two it is.
 
 DIRECT=$(agent_with dp1 '[]' \
-  '{"mode":"direct-PR","pr":{"url":"https://github.com/o/r/pull/29","number":29}}')
+  "{\"mode\":\"direct-PR\",\"plan\":$CLASSIC_PLAN,\"pr\":{\"url\":\"https://github.com/o/r/pull/29\",\"number\":29}}")
 out=$(render "$(snap "[$DIRECT]")" | sed 's/\x1b\[[0-9;]*m//g')
 head=$(printf '%s' "$out" | grep -F 'Agent 1  dp1')
 assert_contains "$head" "direct-PR" "the direct-PR row does not name what authorised its short journey"
@@ -1644,7 +1697,7 @@ pass "a since-PR duration that fits the cell reads in plain words, rounded to it
 # The row still has exactly the stages it had: the aftermath earned a marker,
 # not a column.
 STAGE_COUNT=$(node --input-type=module -e \
-  'const m = await import(process.argv[1]); process.stdout.write(String(m.STEPS.length))' \
+  'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write(String(m.rowSteps(c).length))' \
   "$TUI" </dev/null)  # the import runs main(); see the probes at the top
 [ "$STAGE_COUNT" = 8 ] ||
   fail "the stage row grew or lost a cell: $STAGE_COUNT stages, want 8"
@@ -1690,13 +1743,19 @@ pass "the legend wears the same colour as the cells it names"
 # per-stage line.
 
 cat >"$TMP_ROOT/align.mjs" <<'JS'
-const { render, layout, CELL_WIDTHS } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, layout } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const CELL_WIDTHS = __shape.widths;
 const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0);
+const lay = layout(COLS, 0, __shape);
 const offsets = [];
 {
   let x = 2;  // agentBlock indents every box row by two columns
@@ -1777,7 +1836,12 @@ pass "a blank row always precedes the check tally"
 # moved this from red to pink on 2026-09-24 moves the assertion with it.
 
 cat >"$TMP_ROOT/runcount.mjs" <<'JS'
-const { render, PAINT } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, PAINT } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
 const snap = JSON.parse(process.argv[3]);
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
@@ -1871,7 +1935,14 @@ pass "the run counter renders on every row in the pink slot, with its own mark f
 # moves to the pre-merge box; every finished box is the runner's centre green.
 
 cat >"$TMP_ROOT/verdicts.mjs" <<'JS'
-const { render, layout, CELL_WIDTHS, STEPS, BLOCK, ciVerdict, premergeVerdict, dur, PAINT } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, layout, BLOCK, ciVerdict, premergeVerdict, dur, PAINT } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
+const CELL_WIDTHS = __shape.widths;
+const STEPS = __m.rowSteps(__classic);
 // The renderer's own slots, painted and read back, so a palette ruling moves
 // every assertion below with it instead of leaving them asserting a colour the
 // captain replaced.
@@ -1881,7 +1952,7 @@ const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
-const lay = layout(COLS, 0);
+const lay = layout(COLS, 0, __shape);
 const offsets = [];
 { let x = 2; for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; } }
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
@@ -2198,7 +2269,12 @@ pass "an ended run rebuilds with the band and its reason, a superseded CI head i
 # state function beneath both.
 
 cat >"$TMP_ROOT/upstream.mjs" <<'JS'
-const { render, upstreamWaitState, upstreamWaitNote, PAINT } = await import(process.argv[2]);
+const __m = await import(process.argv[2]);
+const { render, upstreamWaitState, upstreamWaitNote, PAINT } = __m;
+// The classic nine-step run every fixture below is built from; the row
+// shape is read from the renderer for it rather than written down here.
+const __classic = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) };
+const __shape = __m.rowShape(__classic);
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 const slot = (p) => /\x1b\[([0-9;]*)m/.exec(p("x"))[1];

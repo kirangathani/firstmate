@@ -35,7 +35,7 @@ python3 -c 'import pty' 2>/dev/null || { echo "skip: python3 has no pty module";
 # module by path runs its main(), which otherwise waits on stdin forever.
 read -r PR_CELL CI_CELL <<EOF
 $(node --input-type=module -e \
-  'const m = await import(process.argv[1]); process.stdout.write([...m.PR_CELLS].sort((a,b)=>a-b).join(" "))' \
+  'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write([...m.rowShape(c).prCells].sort((a,b)=>a-b).join(" "))' \
   "$TUI" 2>/dev/null </dev/null)
 EOF
 [ -n "$PR_CELL" ] && [ -n "$CI_CELL" ] || fail "the renderer states no PR cells to drive"
@@ -122,6 +122,7 @@ ship() {  # <id> <pr-json> -> one agent
     collection:{ok:true,reason:""},
     run:{present:true,id:"01K",status:"running"},
     steps:[{step:"building",status:"completed",findings:0,duration_ms:1000}],
+    plan:["intent","rebase","review","test","document","lint","push","pr","ci"],
     active_steps:[],
     ci:{collection:{ok:true,reason:""},checks:[],total:12,passed:12,failed:0,
         pending:0,skipped:0,excused:0,excused_authority:[],head:"abc1234",
