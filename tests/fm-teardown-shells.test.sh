@@ -144,7 +144,7 @@ echo $$ >> "$pids"
 sleep 3600 & echo $! >> "$pids"
 nohup sleep 3601 >/dev/null 2>&1 & echo $! >> "$pids"
 ( cd "${GOTMPDIR%/gotmp}" && setsid sh -c 'echo $$ >> "$1"; exec sleep 3602' sh "$pids" >/dev/null 2>&1 & )
-while :; do sleep 1; done
+while :; do sleep 3610; done
 SH
 cat > "$SHIM/gh" <<'SH'
 #!/usr/bin/env bash
@@ -364,7 +364,7 @@ test_processes_it_cannot_prove_are_the_tasks_survive() {
   window_exists keep1 || fail "another worker's window was closed"
   left=$(alive_among "$keep_owned")
   [ "$(count_words "$left")" = "$(count_words "$keep_owned")" ] \
-    || fail "another worker's processes were killed"
+    || fail "another worker's processes were killed (tracked: $keep_owned; still alive:$left)"
 
   # A recycled slot: an old record naming keep1's live worktree.
   recycled_wt=$(cat "$keep_dir/wt")
@@ -379,7 +379,7 @@ test_processes_it_cannot_prove_are_the_tasks_survive() {
   window_exists keep1 || fail "releasing a lost slot closed the slot holder's window"
   left=$(alive_among "$keep_owned")
   [ "$(count_words "$left")" = "$(count_words "$keep_owned")" ] \
-    || fail "releasing a lost slot killed the slot holder's processes"
+    || fail "releasing a lost slot killed the slot holder's processes (tracked: $keep_owned; still alive:$left)"
   pass "unrelated shells, other workers, shared services and a recycled slot's holder survive"
 
   out=$(run_teardown keep1) || fail "teardown of keep1 failed: $out"
