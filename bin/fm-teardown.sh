@@ -1318,6 +1318,16 @@ if [ "$SLOT_LOST" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   fi
 fi
 
+# Every refusal gate has passed. When the teardown was started from the
+# worker's own window (bin/fm-crewmate-teardown.sh), put each terminal the
+# pipeline view sent there back on the view before the window closes. Earlier
+# would move the captain away from a refusal he needs to read; later and the
+# window is already gone. A failure here costs only the convenience.
+if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
+  "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
+    || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
+fi
+
 # The last moment every record of this task still exists. Everything below
 # removes them, and the durations they encode - dispatch to merged PR, and each
 # stage in between - are readable nowhere else afterwards, so they are written to

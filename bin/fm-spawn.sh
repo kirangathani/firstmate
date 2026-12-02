@@ -1322,6 +1322,26 @@ EOF
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
+# In-window teardown (bin/fm-crewmate-teardown.sh). Every ship or scout pane gets
+# `crewmate-teardown` on its PATH, a shim for exactly this task, so the captain
+# can type `! crewmate-teardown` in the worker's prompt to run the ordinary
+# guarded teardown and return to the pipeline view. The script re-proves the
+# pane and worktree are this task's before acting. Same ownership and
+# permission rules as the shims above, removed with $TASK_TMP at teardown.
+CREW_BIN=
+if [ "$KIND" != secondmate ]; then
+  CREW_BIN="$TASK_TMP/crew-bin"
+  mkdir -p "$CREW_BIN"
+  chmod 700 "$CREW_BIN"
+  cat > "$CREW_BIN/crewmate-teardown" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window teardown for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! crewmate-teardown\` in this window; see bin/fm-crewmate-teardown.sh.
+[ \$# -eq 0 ] || { echo "crewmate-teardown takes no arguments" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-crewmate-teardown.sh") $(shell_quote "$ID")
+EOF
+  chmod 755 "$CREW_BIN/crewmate-teardown"
+fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
 # content one side introduced (docs/merge-resolution-gate.md). Installed for
@@ -1729,6 +1749,10 @@ fi
 # captain's `! promote-to-crewmate` in the window promotes exactly this task.
 if [ -n "$SCOUT_BIN" ]; then
   spawn_send_text_line "$T" "export PATH=$(shell_quote "$SCOUT_BIN"):\$PATH"
+  sleep 0.3
+fi
+if [ -n "$CREW_BIN" ]; then
+  spawn_send_text_line "$T" "export PATH=$(shell_quote "$CREW_BIN"):\$PATH"
   sleep 0.3
 fi
 spawn_send_literal "$T" "$LAUNCH"
