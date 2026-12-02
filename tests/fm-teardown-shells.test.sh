@@ -40,6 +40,10 @@ TMP_ROOT=$(fm_test_tmproot fm-teardown-shells)
 # recreate and register it here (as tests/fm-latency.test.sh does).
 mkdir -p "$TMP_ROOT"
 FM_TEST_CLEANUP_DIRS+=("$TMP_ROOT")
+# Every process this suite starts inherits this marker, through the private tmux
+# server's environment as much as through teardown's own, and the fake treehouse
+# below signals nothing that lacks it.
+export FM_TEARDOWN_SHELLS_FIXTURE="$TMP_ROOT"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
 FLOW="$ROOT/bin/fm-flow-snapshot.sh"
 TRACKED="$TMP_ROOT/tracked-pids"
@@ -66,6 +70,7 @@ cleanup_all() {
     [ "$(start_ticks "$p")" = "$t" ] && kill -KILL "$p" 2>/dev/null
   done < "$TRACKED"
   "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  "$REAL_TMUX" -L "$SOCKET-decoy" kill-server >/dev/null 2>&1 || true
   fm_test_cleanup
 }
 trap cleanup_all EXIT
@@ -81,7 +86,10 @@ SH
 # which is every process the user owns. An earlier draft had exactly that
 # defect: teardown ran it with FAKE_TH_DIR unset, and the operator's live tmux
 # server exited during that run (2026-12-02). It refuses (exit 97) unless the
-# path is a directory under this run's own temp root.
+# path is a directory under this run's own temp root, and even then signals only
+# a process carrying this run's FM_TEARDOWN_SHELLS_FIXTURE marker, so a slip in
+# those checks still cannot reach a process this suite did not start.
+# test_the_fake_treehouse_signals_only_this_suites_processes proves both.
 cat > "$SHIM/treehouse" <<SH
 #!/usr/bin/env bash
 fixture_root=$(printf '%q' "$TMP_ROOT")
@@ -102,7 +110,9 @@ terminate_in_worktree() {
     p=${p#/proc/}
     [ "$p" != "$$" ] || continue
     cwd=$(readlink "/proc/$p/cwd" 2>/dev/null) || continue
-    case "$cwd" in "$wt"|"$wt"/*) kill -TERM "$p" 2>/dev/null ;; esac
+    case "$cwd" in "$wt"|"$wt"/*) ;; *) continue ;; esac
+    grep -qzxF -- "FM_TEARDOWN_SHELLS_FIXTURE=$fixture_root" "/proc/$p/environ" 2>/dev/null || continue
+    kill -TERM "$p" 2>/dev/null
   done
 }
 case "${1:-}" in
@@ -152,6 +162,17 @@ exit 1
 SH
 cp "$SHIM/gh" "$SHIM/gh-axi"
 chmod +x "$SHIM"/*
+# A signal the fake sends under this recorder is written down, never delivered:
+# its BASH_ENV disables the kill builtin and puts a recording kill first on PATH.
+RECORDER="$TMP_ROOT/recorder"
+mkdir -p "$RECORDER/bin"
+cat > "$RECORDER/bin/kill" <<SH
+#!/bin/sh
+echo "\$*" >> "$RECORDER/signals"
+SH
+chmod +x "$RECORDER/bin/kill"
+# shellcheck disable=SC2016 # $PATH is expanded when the fake's bash sources this
+printf 'enable -n kill\nPATH=%s:$PATH\n' "$RECORDER/bin" > "$RECORDER/env"
 export PATH="$SHIM:$PATH"
 
 "$REAL_TMUX" -L "$SOCKET" new-session -d -s firstmate -x 200 -y 50
@@ -284,6 +305,78 @@ window_exists() {  # <id>
   tmux list-windows -t firstmate -F '#{window_name}' | grep -qx "fm-$1"
 }
 
+# Runs the fake `treehouse return` under the recorder with exactly the given
+# environment assignments and prints its exit code.
+fake_return_recorded() {  # [NAME=value...]
+  : > "$RECORDER/signals"
+  env -u FAKE_TH_DIR BASH_ENV="$RECORDER/env" "$@" "$SHIM/treehouse" return --force >/dev/null 2>&1
+  printf '%s' "$?"
+}
+
+# Runs first, so a fake that could reach beyond this suite stops the run before
+# any case calls it for real. Every invalid input runs under the recorder, so a
+# guard that regressed reports the processes it would have hit instead of
+# hitting them; only an input the recorder proved safe then runs live. The
+# decoys stand for what the 2026-12-02 run took down: an unmarked process in /
+# (the session bus) and another tmux server, unmarked and working inside the
+# very worktree being returned.
+test_the_fake_treehouse_signals_only_this_suites_processes() {
+  local dir="$TMP_ROOT/th-guard" wt="$TMP_ROOT/wt-guard" own bus decoy_tmux input rc spec _
+  mkdir -p "$dir" "$wt" "$TMP_ROOT/th-guard-nowt"
+  : > "$dir/log"
+  printf 'firstmate:fm-guard\n' > "$dir/window"
+  printf '%s\n' "$wt" > "$dir/wt"
+  for spec in "empty:" "root:/" "outside:/tmp" "gone:$TMP_ROOT/wt-gone"; do
+    mkdir -p "$TMP_ROOT/th-guard-${spec%%:*}"
+    printf '%s\n' "${spec#*:}" > "$TMP_ROOT/th-guard-${spec%%:*}/wt"
+  done
+  ( cd "$wt" && exec sleep 3710 ) >/dev/null 2>&1 &
+  own=$!
+  ( cd / && exec env -u FM_TEARDOWN_SHELLS_FIXTURE sleep 3711 ) >/dev/null 2>&1 &
+  bus=$!
+  ( cd "$wt" && exec env -u FM_TEARDOWN_SHELLS_FIXTURE "$REAL_TMUX" -L "$SOCKET-decoy" \
+      new-session -d -s decoy "sleep 3712" ) || fail "the decoy tmux server did not start"
+  decoy_tmux=$("$REAL_TMUX" -L "$SOCKET-decoy" display-message -p -t decoy '#{pid}') \
+    || fail "the decoy tmux server has no pid"
+  for _ in $(seq 1 50); do
+    [ "$(cat "/proc/$own/comm" 2>/dev/null)" = sleep ] && [ "$(cat "/proc/$bus/comm" 2>/dev/null)" = sleep ] && break
+    sleep 0.1
+  done
+  track "$own" "$bus" "$decoy_tmux"
+
+  rc=$(fake_return_recorded "FAKE_TH_DIR=$dir")
+  [ "$rc" = 0 ] || fail "the fake treehouse refused a valid input: exit $rc"
+  [ "$(awk '{ print $NF }' "$RECORDER/signals" | sort -u | tr '\n' ' ')" = "$own " ] \
+    || fail "the fake treehouse would signal more than this suite's own process: $(tr '\n' ' ' < "$RECORDER/signals") (own $own)"
+  pass "on a valid input the fake treehouse would signal only this suite's process in the worktree"
+
+  for input in "" "FAKE_TH_DIR=" "FAKE_TH_DIR=/" "FAKE_TH_DIR=$TMP_ROOT" \
+    "FAKE_TH_DIR=$TMP_ROOT/th-guard-nowt" "FAKE_TH_DIR=$TMP_ROOT/th-guard-empty" \
+    "FAKE_TH_DIR=$TMP_ROOT/th-guard-root" "FAKE_TH_DIR=$TMP_ROOT/th-guard-outside" \
+    "FAKE_TH_DIR=$TMP_ROOT/th-guard-gone"; do
+    rc=$(fake_return_recorded ${input:+"$input"})
+    [ "$rc" = 97 ] || fail "the fake treehouse did not refuse '$input': exit $rc"
+    [ ! -s "$RECORDER/signals" ] \
+      || fail "the fake treehouse would have signalled on '$input': $(tr '\n' ' ' < "$RECORDER/signals")"
+  done
+  [ "$(count_words "$(alive_among "$own $bus $decoy_tmux")")" = 3 ] \
+    || fail "a process died while the fake treehouse refused invalid inputs"
+  pass "the fake treehouse refuses every invalid input and signals nothing"
+
+  FAKE_TH_DIR="$dir" "$SHIM/treehouse" return --force >/dev/null 2>&1 \
+    || fail "the fake treehouse failed a valid return"
+  for _ in $(seq 1 30); do
+    [ -z "$(alive_among "$own")" ] && break
+    sleep 0.1
+  done
+  [ -z "$(alive_among "$own")" ] || fail "the fake treehouse left this suite's own process in the worktree running"
+  [ -n "$(alive_among "$bus")" ] || fail "a valid return signalled an unrelated process"
+  [ -n "$(alive_among "$decoy_tmux")" ] || fail "a valid return signalled another tmux server working in the worktree"
+  "$REAL_TMUX" -L "$SOCKET-decoy" has-session -t decoy 2>/dev/null \
+    || fail "a valid return took another tmux server's session down"
+  pass "a valid return stops this suite's process while unrelated processes and other tmux servers survive"
+}
+
 test_a_successful_teardown_stops_every_shell_before_the_return() {
   local dir owned out left
   dir=$(start_worker ok1 split) || exit 1
@@ -388,6 +481,7 @@ test_processes_it_cannot_prove_are_the_tasks_survive() {
   pass "the surviving worker is then stopped by its own teardown"
 }
 
+test_the_fake_treehouse_signals_only_this_suites_processes
 test_a_successful_teardown_stops_every_shell_before_the_return
 test_a_failed_return_still_closes_the_window_and_keeps_recovery_state
 test_processes_it_cannot_prove_are_the_tasks_survive
