@@ -1494,6 +1494,21 @@ check_worktree_safety() {
 }
 check_worktree_safety || exit 1
 
+# Every refusal gate the captain can still read in the worker's window has
+# passed. When the teardown was started from that window
+# (bin/fm-crewmate-teardown.sh), put each terminal the pipeline view sent there
+# back on the view before stop_task_processes below closes the window. Earlier
+# would move the captain away from a refusal he needs to read; later and the
+# window is already gone, so the clients it held can no longer be found. The
+# two gates after the stop (owned processes outliving KILL, and the re-check of
+# the worktree) can only fire once the window is closed, so their refusal
+# reaches firstmate through the teardown's own verdict either way. A failure
+# here costs only the convenience.
+if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
+  "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
+    || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
+fi
+
 # The worker is stopped only now that the work is known safe to discard, and
 # before anything is returned; see stop_task_processes for why that order is
 # the fix and how ownership is proved. The safety check runs again afterwards
@@ -1504,16 +1519,6 @@ check_worktree_safety || exit 1
 if [ "$SLOT_LOST" != 1 ] && [ "$BACKEND" != orca ] && [ "$KIND" != secondmate ]; then
   stop_task_processes || exit 1
   check_worktree_safety || exit 1
-fi
-
-# Every refusal gate has passed. When the teardown was started from the
-# worker's own window (bin/fm-crewmate-teardown.sh), put each terminal the
-# pipeline view sent there back on the view before the window closes. Earlier
-# would move the captain away from a refusal he needs to read; later and the
-# window is already gone. A failure here costs only the convenience.
-if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
-  "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
-    || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
 fi
 
 # The last moment every record of this task still exists. Everything below
