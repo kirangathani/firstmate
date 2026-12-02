@@ -614,6 +614,20 @@ fm_backend_kill() {  # <backend> <target>
   esac
 }
 
+# fm_backend_pane_pids: the root process id of every pane of the task's
+# endpoint, one per line. Only tmux exposes a verified pane pid today; every
+# other backend returns non-zero, and its caller must fall back to whatever
+# ownership proof it has rather than read that as "no processes".
+fm_backend_pane_pids() {  # <backend> <target> [expected-label]
+  local backend=$1
+  shift
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux) fm_backend_tmux_window_pane_pids "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_backend_remove_worktree() {  # <backend> <worktree-id>
   local backend=$1
   shift

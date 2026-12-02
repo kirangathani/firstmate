@@ -1000,14 +1000,28 @@ test_teardown_conformance_old_vs_new() {
 
   expect_code 0 "$rc_old" "old fm-teardown.sh (scout, report present) should succeed"$'\n'"$out_old"
   expect_code 0 "$rc_new" "new fm-teardown.sh (scout, report present) should succeed"$'\n'"$out_new"
-  diff -u "$log_old" "$log_new" > "$TMP_ROOT/teardown-diff.txt" 2>&1 \
-    || fail "fm-teardown.sh: tmux+treehouse command log differs old vs new"$'\n'"$(cat "$TMP_ROOT/teardown-diff.txt")"
+  # The one deliberate difference: teardown now closes the task's window, after
+  # resolving it strictly to read its pane pids, BEFORE the worktree return
+  # (bin/fm-teardown.sh "stopping the worker's processes"). Everything before
+  # the return is that stop step, so the comparison drops the new log's lines up
+  # to its return and requires the rest to match the old log exactly.
+  local ret_line kill_line
+  ret_line=$(grep -n "^treehouse"$'\x1f''return'$'\x1f' "$log_new" | head -1 | cut -d: -f1)
+  kill_line=$(grep -n "^tmux"$'\x1f''kill-window'$'\x1f''-t'$'\x1f'"firstmate:fm-$id\$" "$log_new" | head -1 | cut -d: -f1)
+  [ -n "$ret_line" ] || fail "teardown did not call treehouse return --force <worktree>"
+  [ -n "$kill_line" ] && [ "$kill_line" -lt "$ret_line" ] \
+    || fail "teardown did not close the task window before the worktree return"$'\n'"$(cat "$log_new")"
+  sed -n "1,$((ret_line - 1))p" "$log_new" | grep -v -e "^tmux"$'\x1f''list-panes'$'\x1f''-t'$'\x1f'"firstmate:fm-$id"$'\x1f' \
+    -e "^tmux"$'\x1f''kill-window'$'\x1f''-t'$'\x1f'"firstmate:fm-$id\$" > "$TMP_ROOT/teardown-stop-extra.txt"
+  [ ! -s "$TMP_ROOT/teardown-stop-extra.txt" ] \
+    || fail "fm-teardown.sh: the stop step issued tmux/treehouse calls beyond the strict resolve and the window close"$'\n'"$(cat "$TMP_ROOT/teardown-stop-extra.txt")"
+  sed -n "$ret_line,\$p" "$log_new" > "$TMP_ROOT/teardown-new-from-return.log"
+  diff -u "$log_old" "$TMP_ROOT/teardown-new-from-return.log" > "$TMP_ROOT/teardown-diff.txt" 2>&1 \
+    || fail "fm-teardown.sh: tmux+treehouse command log differs old vs new from the return on"$'\n'"$(cat "$TMP_ROOT/teardown-diff.txt")"
   assert_contains "$(cat "$log_new")" "treehouse"$'\x1f''return'$'\x1f''--force'$'\x1f'"$wt" \
     "teardown did not call treehouse return --force <worktree>"
-  assert_contains "$(cat "$log_new")" "tmux"$'\x1f''kill-window'$'\x1f''-t'$'\x1f'"firstmate:fm-$id" \
-    "teardown did not call tmux kill-window -t <window>"
 
-  pass "fm-teardown.sh: treehouse return + tmux kill-window command log is byte-identical old vs new for a scout task"
+  pass "fm-teardown.sh: the window closes before the return and the command log is otherwise identical old vs new for a scout task"
 }
 
 # --- backend selection loudly refuses an unknown backend --------------------

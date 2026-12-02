@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tear down a finished task: return the treehouse worktree, release the Orca
-# worktree, or retire a secondmate home; kill the recorded runtime endpoint,
+# worktree, or retire a secondmate home; kill the recorded runtime endpoint (for
+# an ordinary task, before the return and together with every process the task
+# provably owns - see "stopping the worker's processes" below),
 # clear volatile state, refresh/prune the project's clone for PR-based ship
 # tasks, then print a backlog-refresh reminder for ship and scout teardowns
 # (a secondmate teardown prints none, since secondmates are not backlog items).
@@ -141,6 +143,8 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-lock-lib.sh"
 # shellcheck source=bin/fm-gate-refuse-lib.sh
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-detach-lib.sh
@@ -835,6 +839,178 @@ teardown_treehouse_return() {
   return 1
 }
 
+# --- stopping the worker's processes before the worktree return --------------
+# The window is closed and every process this task provably owns has exited
+# BEFORE treehouse returns the worktree, never after. The pane's own
+# `treehouse get` is waiting for the worktree subshell it opened, and its cwd is
+# the project, not the worktree, so `treehouse return` does not terminate it.
+# Returning first kills that subshell, and the still-live `get` then runs a
+# second return of the same worktree concurrently. Reproduced 2026-12-02 on
+# treehouse v2.0.0 in a private pool through this script: the pane's return
+# printed "Terminated lingering processes: git (<pid>)", killing teardown's own
+# `git reset --hard` as a lingering process, so teardown's return failed with an
+# empty git error, teardown stopped before closing the window, and the outer
+# shell stayed open at the project prompt with the slot already back in the
+# pool. That matches the PR #151 incident, whose `git checkout --detach --force`
+# failed the same way. A window closed first takes `get` down by SIGHUP before it
+# returns anything, and waiting for every owned process to exit means nothing of
+# the task's is left running to race the return or to outlive the teardown.
+#
+# OWNERSHIP IS POSITIVE, never a cwd, a pid, or a record alone:
+#   - every pane of the task's own window, and every descendant of those panes,
+#     read through bin/fm-backend.sh's fm_backend_pane_pids with the task's
+#     exact label, so a renamed or prefix-matched neighbour is never read. That
+#     covers the outer shell, `treehouse get`, the agent, a busy foreground job,
+#     background jobs, and extra panes the worker split off. Only tmux exposes
+#     pane pids; every other backend gets only the proof below plus its own kill.
+#   - a process carrying this task's own GOTMPDIR (bin/fm-spawn.sh exports
+#     GOTMPDIR=<tasktmp>/gotmp into the task's pane before the agent starts, so
+#     everything the agent starts inherits it, setsid and nohup included), whose
+#     cwd is also inside this task's worktree or temp root. The cwd condition is
+#     what keeps a shared service a worker happened to start - the no-mistakes
+#     daemon chdirs to its own root - out of the set: it carries the marker too,
+#     and stopping it would take down every other lane. A marked process
+#     working anywhere else is named in the log and left running.
+# Every pid is held with its kernel start time, so a pid recycled to an
+# unrelated process during the wait is never signalled. This process and its
+# ancestors are never in the set.
+TEARDOWN_STOP_GRACE_SECS=${FM_TEARDOWN_STOP_GRACE_SECS:-5}
+TEARDOWN_TERM_GRACE_SECS=${FM_TEARDOWN_TERM_GRACE_SECS:-3}
+TEARDOWN_KILL_GRACE_SECS=${FM_TEARDOWN_KILL_GRACE_SECS:-2}
+
+path_is_within() {  # <path> <dir>
+  [ -n "$2" ] || return 1
+  case "$1" in "$2"|"$2"/*) return 0 ;; esac
+  return 1
+}
+
+# 0 while <pid> is still the process that started at <ticks> and not a zombie.
+# It is also the last gate before every signal, so it refuses anything that is
+# not a real, recorded, signallable pid: kill(2) reads 0 and negative pids as
+# whole process groups, and an empty start time must never compare equal.
+owned_pid_alive() {  # <pid> <ticks>
+  local line='' rest
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  case "$2" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$1" -gt 1 ] && [ "$1" != "$$" ] || return 1
+  IFS= read -r line 2>/dev/null < "/proc/$1/stat" || return 1
+  [ "$(fm_pid_parse_start_ticks "$line")" = "$2" ] || return 1
+  rest=${line##*) }
+  case "$rest" in Z*|X*) return 1 ;; esac
+}
+
+# Prints "<pid> <ticks>" for every process this task positively owns.
+task_owned_processes() {
+  local table roots marked pid cwd ticks wt_real tmp_real
+  table=$(ps -eo pid=,ppid= 2>/dev/null) || table=
+  roots=$(fm_backend_pane_pids "$BACKEND" "$T" "fm-$ID" 2>/dev/null) || roots=
+  marked=
+  if [ -n "$TASK_TMP" ]; then
+    marked=$(grep -lzxF -- "GOTMPDIR=$TASK_TMP/gotmp" /proc/[0-9]*/environ 2>/dev/null \
+      | sed -n 's#^/proc/\([0-9][0-9]*\)/environ$#\1#p') || marked=
+  fi
+  wt_real=$(canonical_existing_dir "$WT" 2>/dev/null) || wt_real=$WT
+  tmp_real=$(canonical_existing_dir "$TASK_TMP" 2>/dev/null) || tmp_real=$TASK_TMP
+  {
+    printf '%s\n' "$table" | awk -v roots="$roots" -v self="$$" '
+      { par[$1 + 0] = $2 + 0; kids[$2 + 0] = kids[$2 + 0] " " $1 + 0 }
+      END {
+        for (p = self; p > 1 && !(p in mine); p = par[p]) mine[p] = 1
+        n = split(roots, q, "\n")
+        for (i = 1; i <= n; i++) {
+          p = q[i] + 0
+          if (p <= 1 || (p in mine) || (p in out)) continue
+          out[p] = 1; print p
+          m = split(kids[p], c, " ")
+          for (j = 1; j <= m; j++) q[++n] = c[j]
+        }
+      }' | sed 's/$/ tree/'
+    for pid in $marked; do
+      printf '%s marked\n' "$pid"
+    done
+  } | awk '!seen[$1]++' | while read -r pid how; do
+    [ "$pid" != "$$" ] || continue
+    if [ "$how" = marked ]; then
+      cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || continue
+      if ! path_is_within "$cwd" "$wt_real" && ! path_is_within "$cwd" "$tmp_real" \
+        && ! path_is_within "$cwd" "$WT" && ! path_is_within "$cwd" "$TASK_TMP"; then
+        printf 'teardown: left running %s (%s): it carries this task'"'"'s environment but works in %s, outside its worktree and temp root, so it may be a shared service\n' \
+          "$pid" "$(cat "/proc/$pid/comm" 2>/dev/null)" "$cwd" >&2
+        continue
+      fi
+    fi
+    ticks=$(fm_pid_start_ticks "$pid") || continue
+    printf '%s %s\n' "$pid" "$ticks"
+  done
+}
+
+# Waits up to <secs> for <owned> ("<pid> <ticks>" lines) to exit; prints the
+# survivors.
+wait_owned_exit() {  # <owned> <secs>
+  local owned=$1 deadline left pid ticks
+  deadline=$(( $(date +%s) + $2 ))
+  while :; do
+    left=
+    while read -r pid ticks; do
+      [ -n "$pid" ] || continue
+      owned_pid_alive "$pid" "$ticks" && left="$left$pid $ticks"$'\n'
+    done <<EOF
+$owned
+EOF
+    owned=$left
+    [ -n "$owned" ] && [ "$(date +%s)" -lt "$deadline" ] || break
+    sleep 0.2
+  done
+  printf '%s' "$owned"
+}
+
+signal_owned() {  # <signal> <owned>
+  local sig=$1 pid ticks
+  while read -r pid ticks; do
+    [ -n "$pid" ] || continue
+    owned_pid_alive "$pid" "$ticks" || continue
+    kill -s "$sig" "$pid" 2>/dev/null || true
+    # A job stopped with ^Z holds a TERM until it is continued.
+    [ "$sig" != TERM ] || kill -s CONT "$pid" 2>/dev/null || true
+  done <<EOF
+$2
+EOF
+}
+
+owned_names() {  # <owned>
+  local pid ticks out=
+  while read -r pid ticks; do
+    [ -n "$pid" ] || continue
+    out="${out:+$out, }$(cat "/proc/$pid/comm" 2>/dev/null || echo '?') ($pid)"
+  done <<EOF
+$1
+EOF
+  printf '%s' "$out"
+}
+
+# Closes the task's endpoint and waits for everything it owns to exit,
+# escalating to TERM and then KILL for whatever outlives the close. Non-zero,
+# with the survivors named, only when an owned process outlived even KILL.
+stop_task_processes() {
+  local owned
+  owned=$(task_owned_processes)
+  fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" 2>/dev/null || true
+  [ -n "$owned" ] || return 0
+  owned=$(wait_owned_exit "$owned" "$TEARDOWN_STOP_GRACE_SECS")
+  [ -n "$owned" ] || return 0
+  echo "teardown: still running after the window closed, sending TERM: $(owned_names "$owned")" >&2
+  signal_owned TERM "$owned"
+  owned=$(wait_owned_exit "$owned" "$TEARDOWN_TERM_GRACE_SECS")
+  [ -n "$owned" ] || return 0
+  echo "teardown: still running after TERM, sending KILL: $(owned_names "$owned")" >&2
+  signal_owned KILL "$owned"
+  owned=$(wait_owned_exit "$owned" "$TEARDOWN_KILL_GRACE_SECS")
+  [ -n "$owned" ] || return 0
+  echo "REFUSED: task $ID's processes did not exit even after KILL: $(owned_names "$owned"); its worktree was not returned and its records are kept." >&2
+  echo "REFUSED REMEDY: find out what is holding them (often uninterruptible I/O), then re-run $FM_ROOT/bin/fm-teardown.sh $ID." >&2
+  return 1
+}
+
 validate_worktree_teardown_safety() {
   local dirty_raw dirty unpushed_raw unpushed DEFAULT unmerged_raw unmerged branch
   [ -d "$WT" ] || return 0
@@ -1304,28 +1480,45 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] &&
   ORCA_PATH_MATCH_VERIFIED=1
 fi
 
-if [ "$SLOT_LOST" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+check_worktree_safety() {
+  local safety_rc
+  [ "$SLOT_LOST" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ] || return 0
   if validate_worktree_teardown_safety; then
-    :
+    return 0
   else
     safety_rc=$?
-    if [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ]; then
-      cleanup_stale_lock_for_safety_check "$WT" || exit 1
-      validate_worktree_teardown_safety || exit 1
-    else
-      exit 1
-    fi
   fi
-fi
+  [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ] || return 1
+  cleanup_stale_lock_for_safety_check "$WT" || return 1
+  validate_worktree_teardown_safety
+}
+check_worktree_safety || exit 1
 
-# Every refusal gate has passed. When the teardown was started from the
-# worker's own window (bin/fm-crewmate-teardown.sh), put each terminal the
-# pipeline view sent there back on the view before the window closes. Earlier
+# Every refusal gate the captain can still read in the worker's window has
+# passed. When the teardown was started from that window
+# (bin/fm-crewmate-teardown.sh), put each terminal the pipeline view sent there
+# back on the view before stop_task_processes below closes the window. Earlier
 # would move the captain away from a refusal he needs to read; later and the
-# window is already gone. A failure here costs only the convenience.
+# window is already gone, so the clients it held can no longer be found. The
+# two gates after the stop (owned processes outliving KILL, and the re-check of
+# the worktree) can only fire once the window is closed, so their refusal
+# reaches firstmate through the teardown's own verdict either way. A failure
+# here costs only the convenience.
 if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
   "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
     || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
+fi
+
+# The worker is stopped only now that the work is known safe to discard, and
+# before anything is returned; see stop_task_processes for why that order is
+# the fix and how ownership is proved. The safety check runs again afterwards
+# because the worker was live until this moment and may have written since.
+# A git lock the stopped worker left behind is not yet provably stale at that
+# re-check, so it refuses with the window closed and the records kept, and a
+# retry once the lock has aged clears it through the same stale-lock proof.
+if [ "$SLOT_LOST" != 1 ] && [ "$BACKEND" != orca ] && [ "$KIND" != secondmate ]; then
+  stop_task_processes || exit 1
+  check_worktree_safety || exit 1
 fi
 
 # The last moment every record of this task still exists. Everything below
@@ -1371,16 +1564,22 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   fi
   # Remove our hook file so a reused pool worktree cannot fire signals for a dead task.
   rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" "$WT/.fm-grok-turnend" "$WT/$FM_TASK_MARKER"
-  # Kills remaining processes in the worktree (including the agent), resets, returns
-  # to pool. treehouse resolves the pool from the working directory, so run it from
-  # the project. teardown_treehouse_return tolerates transient and stale git locks
+  # The task's own processes are already gone (stop_task_processes); treehouse
+  # still terminates anything else working in the worktree, then resets it and
+  # returns it to the pool. treehouse resolves the pool from the working directory,
+  # so run it from the project. teardown_treehouse_return tolerates transient and stale git locks
   # left by a killed crew process; see the script header for retry and stale-lock proof.
   post_lock_cleanup_check=
   if [ "$FORCE" != "--force" ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ]; then
     post_lock_cleanup_check=validate_worktree_teardown_safety
   fi
   teardown_treehouse_return "$WT" "$PROJ" "worktree" "$post_lock_cleanup_check" || {
-    echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
+    # The marker went above so a recycled slot cannot carry it, but without it a
+    # retry has no positive proof this task still holds the slot and any stale
+    # record naming the same path refuses it outright. noclobber, so a marker a
+    # new occupant already wrote is never overwritten.
+    [ ! -d "$WT" ] || ( set -C; printf 'id=%s\n' "$ID" > "$WT/$FM_TASK_MARKER" ) 2>/dev/null || true
+    echo "error: treehouse return failed for worktree $WT; teardown aborted with the worker stopped and its records kept, so re-running $FM_ROOT/bin/fm-teardown.sh $ID retries the return" >&2
     exit 1
   }
 fi

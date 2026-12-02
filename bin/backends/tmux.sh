@@ -245,6 +245,16 @@ fm_backend_tmux_pane_pid() {  # <target> [expected-label]
   printf '%s' "$pid"
 }
 
+# fm_backend_tmux_window_pane_pids: the pane process id of EVERY pane in
+# <target>'s window, one per line, so a worker that split its window is covered
+# as well as one that did not. Resolved strictly first, for the reason
+# fm_backend_tmux_pane_pid gives. Prints nothing and returns non-zero on a gone
+# window or any tmux error.
+fm_backend_tmux_window_pane_pids() {  # <target> [expected-label]
+  fm_backend_tmux_target_exists "$1" "${2:-}" || return 1
+  tmux list-panes -t "$1" -F '#{pane_pid}' 2>/dev/null | grep -E '^[0-9]+$'
+}
+
 # fm_backend_tmux_agent_alive: CONFIDENT liveness of a live harness-agent
 # PROCESS in <target>'s pane, distinct from fm_backend_target_exists's
 # pane-PRESENCE-only check (a pane that still exists but is sitting at a bare
