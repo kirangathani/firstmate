@@ -938,7 +938,7 @@ row_common() {  # <task-json>
   # The captain's name for this worker after `! crewmate-rename`, or empty
   # (bin/fm-crewmate-rename.sh). Emitted only when set, so a record that was
   # never renamed snapshots byte-identically to before.
-  FM_ROW_NAME=$(grep '^display_name=' "$STATE_DIR/$FM_ROW_ID.meta" 2>/dev/null | tail -n1 | cut -d= -f2-)
+  fm_meta_var FM_ROW_NAME "$STATE_DIR/$FM_ROW_ID.meta" display_name
   FM_ROW_CAPTAIN_DRIVING=false
   if fm_captain_driving_marker "$STATE_DIR" "$FM_ROW_ID"; then
     FM_ROW_CAPTAIN_DRIVING=true
