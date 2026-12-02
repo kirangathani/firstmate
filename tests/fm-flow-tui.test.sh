@@ -2351,3 +2351,96 @@ assert_contains "$(printf '%s' "$lookup_captions" | head -1)" "PR unknown: GitHu
 assert_contains "$(printf '%s' "$lookup_captions" | tail -1)" "(no PR)" \
   "an answered lookup with no PR did not say no PR"
 pass "a failed GitHub lookup reads PR unknown, and only an answered one reads no PR"
+
+# --- rows from different builds, repository sections, and the bar colour -------
+#
+# Each row is laid out from its OWN run's stages in its own order: an ed1a908 run
+# (intent rebase review test document lint ...) beside a 77b9e26 run (intent
+# rebase lint test review screenshots document ...), plus a stage no build has
+# had yet, plus a pre-run row with a verified plan and one with none. The wire
+# order interleaves two repositories; the frame groups them under one label each.
+cat >"$TMP_ROOT/shapes.mjs" <<'JS'
+const { render } = await import(process.argv[2]);
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status = "pending") => ({ step, status, findings: 0, duration_ms: 1000 });
+const names = (list) => list.split(" ");
+const agent = (id, project, steps, extra = {}) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null },
+  collection: { ok: true, reason: "" },
+  run: { present: steps.length > 1, id: "01K", status: "running" },
+  steps, active_steps: [], plan: [],
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 },
+  ...extra,
+});
+const OLD = names("intent rebase review test document lint push pr ci");
+const NEW = names("intent rebase lint test review screenshots document quantum push pr ci");
+const agents = [
+  agent("old-a1", "/p/alpha", [st("building", "completed"), ...OLD.map((s) => st(s, "completed"))]),
+  agent("new-b1", "/p/beta", [st("building", "completed"),
+    ...NEW.map((s) => st(s, s === "screenshots" ? "skipped" : s === "quantum" ? "running" : "pending"))]),
+  agent("pre-a2", "/p/alpha", [st("building", "running")], { plan: NEW }),
+  agent("pre-b2", "/p/beta", [st("building", "running")]),
+];
+const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents };
+const draw = (o = {}) => render(snap, { rows: 120, cols: 230, sel: 0, cell: -1, ...o });
+const frame = draw().map(plain);
+
+// The boxes of one row, read from its label row: every `│label│` left to right.
+const labelsOf = (id) => {
+  const head = frame.findIndex((l) => l.includes(` ${id}`));
+  if (head < 0) { say(`${id} is not on the frame`); return ""; }
+  return [...frame[head + 2].matchAll(/[│:]([^│:]*)[│:]/g)].map((m) => m[1].trim()).join(" ");
+};
+const want = {
+  "old-a1": "building intent rebase review test docs lint push+PR GITHUB CI pre-merge",
+  "new-b1": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "pre-b2": "building push+PR GITHUB CI pre-merge",
+};
+for (const [id, w] of Object.entries(want)) {
+  const got = labelsOf(id);
+  if (got !== w) say(`${id} boxes: "${got}"\n   want "${w}"`);
+}
+// A skipped stage of a run reads skipped, and an unfamiliar live one runs.
+const nb = frame.findIndex((l) => l.includes(" new-b1"));
+if (!frame[nb + 4].includes("skipped")) say("new-b1's skipped screenshots stage does not read skipped");
+if (!frame[nb + 4].includes("running")) say("new-b1's unfamiliar running stage does not read running");
+
+// Sections: one label per repository, each agent under its own, wire order kept
+// inside a section.
+const at = (s) => frame.findIndex((l) => l.includes(s));
+const order = ["── alpha", " old-a1", " pre-a2", "── beta", " new-b1", " pre-b2"].map(at);
+if (order.some((i) => i < 0) || order.some((v, i) => i > 0 && v <= order[i - 1])) {
+  say(`sections out of order: ${order.join(",")}`);
+}
+if (frame.filter((l) => l.startsWith("── alpha")).length !== 1) say("alpha is labelled more than once");
+// Agent numbers follow the frame order, so the first beta agent is Agent 3.
+if (!frame[at(" new-b1")].includes("Agent 3")) say("numbering did not follow the grouped order");
+// sel indexes the grouped order: sel 1 is pre-a2, the second alpha row.
+const sel1 = draw({ sel: 1 }).map(plain);
+if (!sel1.find((l) => l.includes("▸"))?.includes("pre-a2")) say("sel 1 did not select pre-a2");
+
+// The bar colour is one column on the chosen agent's block and nowhere else, and
+// every other byte of the frame is what it was without it.
+const raw0 = draw();
+const raw1 = draw({ colours: { "new-b1": "red" } });
+const bars = raw1.map((l, i) => [i, l.includes("\x1b[31m▌")]).filter(([, b]) => b).map(([i]) => i);
+const b1 = raw0.map(plain).findIndex((l) => l.includes(" new-b1"));
+if (bars.length === 0) say("the chosen colour drew no bar");
+if (bars.some((i) => i <= b1 || i > b1 + 11)) say(`the bar strayed outside new-b1's block: ${bars.join(",")}`);
+raw0.forEach((l, i) => {
+  const expect = bars.includes(i) ? (l === "" ? "\x1b[31m▌\x1b[0m" : "\x1b[31m▌\x1b[0m" + l.slice(1)) : l;
+  if (raw1[i] !== expect) say(`line ${i} changed beyond the bar column:\n  ${JSON.stringify(l)}\n  ${JSON.stringify(raw1[i])}`);
+});
+// An unknown colour name is no colour at all, never a raw code.
+if (draw({ colours: { "new-b1": "31;1" } }).join("\n") !== raw0.join("\n")) say("an unknown colour name drew something");
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/shapes.mjs" "$TUI" </dev/null ||
+  fail "rows of different shapes, repository sections or the bar colour drew wrong"
+pass "each row draws its own run's stages, unfamiliar and skipped ones included, under its repository's label"
+pass "an agent's bar colour marks only its own block and leaves every state colour as it was"
