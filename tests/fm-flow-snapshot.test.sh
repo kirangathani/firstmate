@@ -2249,3 +2249,127 @@ got=$(jq -r '.agents[] | select(.id=="respawned-r9") | "\(.pr.url)/\(.rework)"' 
 [ "$got" = "null/null" ] ||
   fail "a task with no PR resolved was given one, or work after it: $got"
 pass "with no PR resolved the building phase stays open and no PR is invented for the row"
+
+# --- each row carries its own run's stage order, and a pre-run plan only where
+# --- history speaks for that row ---------------------------------------------
+#
+# The step list is the installed build's, not this repo's. One branch recorded
+# intent rebase review test document lint push pr ci under the fork's ed1a908
+# (run 01M8VWS82MHB2NJB6GAMPZ4JNT) and intent rebase lint test review
+# screenshots document push pr ci under 77b9e26 (run 01M8WBMJ3CS6JD5ET6P5TRMXKF).
+# Both are on screen together here, read through the database fallback so the
+# order asserted is the order the rows are stored in, not a fake's printout.
+# A task with no run is handed a plan only from a run of ITS repository by the
+# build installed NOW: a newer run by the older build, and a newer run in
+# another repository with a stage of its own, are both decoys.
+
+PLAN_DB="$TMP_ROOT/plan.sqlite"
+PROJ_A="$TMP_ROOT/proj-a"
+PROJ_B="$TMP_ROOT/proj-b"
+PROJ_C="$TMP_ROOT/proj-c"
+mkdir -p "$PROJ_A" "$PROJ_B" "$PROJ_C"
+{
+  cat <<SQL
+CREATE TABLE repos (
+  id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE, upstream_url TEXT NOT NULL,
+  fork_url TEXT, default_branch TEXT NOT NULL DEFAULT 'main', created_at INTEGER NOT NULL);
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), branch TEXT NOT NULL,
+  head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  pr_url TEXT, error TEXT, awaiting_agent_since INTEGER,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, worktree_dir TEXT,
+  no_mistakes_version TEXT, no_mistakes_build_sha TEXT);
+CREATE TABLE step_results (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), step_name TEXT NOT NULL,
+  step_order INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', exit_code INTEGER,
+  duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT,
+  started_at INTEGER, completed_at INTEGER, last_activity_at INTEGER,
+  last_activity TEXT, agent_pid INTEGER, auto_fix_limit INTEGER);
+INSERT INTO repos VALUES ('ra','$PROJ_A','git@github.com:x/a.git',NULL,'main',1),
+                         ('rb','$PROJ_B','git@github.com:x/b.git',NULL,'main',1);
+INSERT INTO runs VALUES
+  ('R_OLD','ra','fm/old-run-o1','a1','b','running',NULL,NULL,NULL,1000,1100,NULL,'v1.85.2-11-ged1a908','ed1a908'),
+  ('R_NEW','ra','fm/new-run-n2','a2','b','running',NULL,NULL,NULL,2000,2100,NULL,'v1.85.2-17-g77b9e26','77b9e26'),
+  ('R_STALE','ra','fm/elsewhere','a3','b','completed',NULL,NULL,NULL,3000,3100,NULL,'v1.85.2-11-ged1a908','ed1a908'),
+  ('R_OTHER','rb','fm/other-repo','a4','b','completed',NULL,NULL,NULL,4000,4100,NULL,'v1.85.2-17-g77b9e26','77b9e26');
+SQL
+  i=0
+  # Every step row is inserted in REVERSE of step_order (the `tac` below), so a
+  # reader that took table order instead of sorting by step_order fails here.
+  for pair in "R_OLD:intent rebase review test document lint push pr ci" \
+              "R_NEW:intent rebase lint test review screenshots document push pr ci" \
+              "R_STALE:intent rebase review test document lint push pr ci" \
+              "R_OTHER:intent audit rebase lint test review screenshots document push pr ci"; do
+    run=${pair%%:*}; n=0
+    for step in ${pair#*:}; do
+      i=$((i + 1)); n=$((n + 1))
+      printf "INSERT INTO step_results (id,run_id,step_name,step_order,status,duration_ms) VALUES ('p%03d','%s','%s',%d,'pending',0);\n" \
+        "$((1000 - i))" "$run" "$step" "$n"
+    done
+  done | tac
+} | sqlite3 "$PLAN_DB"
+
+PLANBIN="$TMP_ROOT/planbin"
+mkdir -p "$PLANBIN"
+# `--version` answers as the real binary's cobra template does; every axi read
+# prints nothing, which sends each row through the database fallback.
+cat > "$PLANBIN/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  [ -n "${FM_FAKE_NM_VERSION:-}" ] && printf 'no-mistakes version %s\n' "$FM_FAKE_NM_VERSION"
+  exit 0
+fi
+exit 0
+SH
+chmod 755 "$PLANBIN/no-mistakes"
+
+PLAN_HOME="$TMP_ROOT/home-plan"
+mkdir -p "$PLAN_HOME/state"
+jq -n --arg a "$PROJ_A" --arg c "$PROJ_C" '{tasks:[
+  {id:"old-run-o1",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/o1"}},endpoint:{target:"fm:1",exists:true},pr:{url:null}},
+  {id:"new-run-n2",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/n2"}},endpoint:{target:"fm:2",exists:true},pr:{url:null}},
+  {id:"prerun-p1",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/p1"}},endpoint:{target:"fm:3",exists:true},pr:{url:null}},
+  {id:"prerun-q1",kind:"ship",mode:"no-mistakes",project:$c,
+   paths:{worktree:{path:"/wt/q1"}},endpoint:{target:"fm:4",exists:true},pr:{url:null}}
+]}' > "$TMP_ROOT/fleet-plan.json"
+
+plan_snapshot() {  # <installed-version-line-or-empty>
+  PATH="$PLANBIN:$FAKEBIN:$PATH" FM_HOME="$PLAN_HOME" FM_FAKE_NM_VERSION="$1" \
+    FM_FLOW_SNAPSHOT_DB="$PLAN_DB" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-plan.json" \
+    FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    "$SNAPSHOT" --json --no-ci 2>/dev/null
+}
+PLANOUT="$TMP_ROOT/plan-out.json"
+plan_snapshot 'v1.85.2-17-g77b9e26 (77b9e26) 2026-12-02T10:00:00Z' > "$PLANOUT"
+row_steps() { jq -r --arg id "$1" '.agents[] | select(.id==$id) | [.steps[].step] | join(" ")' "$2"; }
+row_plan() { jq -r --arg id "$1" '.agents[] | select(.id==$id) | .plan | join(" ")' "$2"; }
+
+got=$(row_steps old-run-o1 "$PLANOUT")
+[ "$got" = "building intent rebase review test document lint push pr ci" ] ||
+  fail "the ed1a908 run did not keep its own order: $got"
+got=$(row_steps new-run-n2 "$PLANOUT")
+[ "$got" = "building intent rebase lint test review screenshots document push pr ci" ] ||
+  fail "the 77b9e26 run did not keep its own order or lost screenshots: $got"
+pass "two runs from two builds each carry their own stages in their own order"
+
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ "$got" = "intent rebase lint test review screenshots document push pr ci" ] ||
+  fail "the pre-run plan is not this repository's run under the installed build: $got"
+got=$(row_plan prerun-q1 "$PLANOUT")
+[ -z "$got" ] || fail "a repository with no run under the installed build was handed a plan: $got"
+got=$(row_plan new-run-n2 "$PLANOUT")
+[ -z "$got" ] || fail "a row with a run of its own was handed a plan: $got"
+pass "a pre-run plan comes only from this repository's runs by the installed build"
+
+plan_snapshot 'v1.85.2-11-ged1a908 (ed1a908) 2026-11-30T10:00:00Z' > "$PLANOUT"
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ "$got" = "intent rebase review test document lint push pr ci" ] ||
+  fail "switching the installed build did not switch the pre-run plan: $got"
+plan_snapshot '' > "$PLANOUT"
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ -z "$got" ] || fail "an unreadable installed build still produced a plan: $got"
+pass "the plan follows a binary switch, and an unknown installed build claims none"
