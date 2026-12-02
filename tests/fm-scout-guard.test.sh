@@ -178,7 +178,7 @@ EOF
 }
 
 promote_env() {
-  FM_SPAWN_NO_GUARD=1 FM_ROOT_OVERRIDE= FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" \
+  FM_SPAWN_NO_GUARD=1 FM_ROOT_OVERRIDE='' FM_HOME="$H" FM_STATE_OVERRIDE="$H/state" \
     FM_DATA_OVERRIDE="$H/data" FM_CONFIG_OVERRIDE="$H/config" "$@"
 }
 
@@ -298,7 +298,7 @@ SH
     printf '%s' "$payload" | bash -c "$hook" >/dev/null 2>&1
     status=$?
     expect_code 2 "$status" "the installed hook on a write outside the lab"
-    out=$(FM_ROOT_OVERRIDE= "/tmp/fm-$id/scout-bin/promote-to-crewmate" 2>&1) || fail "the installed shim failed: $out"
+    out=$(FM_ROOT_OVERRIDE='' "/tmp/fm-$id/scout-bin/promote-to-crewmate" 2>&1) || fail "the installed shim failed: $out"
     # The worker's agent reads this output, so firstmate's own supervision
     # banners (watcher repair, checkout tangle) must not appear in it.
     assert_not_contains "$out" "WATCHER" "the in-window promotion printed firstmate's supervision banner"
