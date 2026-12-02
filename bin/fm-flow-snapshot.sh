@@ -32,8 +32,8 @@
 # CARRIES: `pipeline:true` agents carry a no-mistakes run, its steps, and its
 # GitHub checks, and `pipeline:false` agents - a scout, a secondmate - carry a
 # `state` object read through bin/fm-crew-state.sh, the fleet's own owner of a
-# crew's current state, instead. Emitting them in that order, pipeline agents
-# first, makes the wire order the draw order.
+# crew's current state, instead. They are emitted pipeline agents first; the
+# viewer keeps that order inside each repository section it groups them into.
 #
 # Cleaning up the leftover records is a SEPARATE question, and not this
 # command's: the record is durable state other tools depend on, and this one is
