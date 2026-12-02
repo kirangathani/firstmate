@@ -67,6 +67,11 @@ for tool in tmux script; do
   command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool not found"; exit 0; }
 done
 export TMUX_TMPDIR="$TMP_ROOT/tmux"
+# tmux refuses to attach a client on an unset or dumb TERM ("terminal does not
+# support clear"), which is what a CI runner has: every attach below would exit
+# at once. Pinned for the whole suite so the view, its attach and every test
+# terminal get a real one (same cause as tests/fm-worker-wake.test.sh's).
+export TERM=xterm-256color
 mkdir -p "$TMUX_TMPDIR"
 SCRIPT_PID=
 trap '[ -z "$SCRIPT_PID" ] || kill "$SCRIPT_PID" 2>/dev/null; tmux kill-server 2>/dev/null; fm_test_cleanup' EXIT

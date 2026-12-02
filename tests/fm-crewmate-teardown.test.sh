@@ -29,6 +29,11 @@ mkdir -p "$H/state" "$H/data" "$H/config" "$FAKEBIN"
 touch "$H/state/.last-watcher-beat"
 
 export TMUX_TMPDIR="$TMP_ROOT/tmux"
+# tmux refuses to attach a client on an unset or dumb TERM ("terminal does not
+# support clear"), which is what a CI runner has: every attach below would exit
+# at once. Pinned for the whole suite so the view, its attach and every test
+# terminal get a real one (same cause as tests/fm-worker-wake.test.sh's).
+export TERM=xterm-256color
 mkdir -p "$TMUX_TMPDIR"
 SCRIPT_PIDS=()
 HOLD_FDS=()
