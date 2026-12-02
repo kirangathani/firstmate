@@ -449,6 +449,7 @@ sqlite3 "$EP/state.sqlite" "INSERT INTO runs VALUES ('RA2','ra','fm/a2','h','b',
   ('30','RA2','ci',10,'pending');"
 SH
 chmod +x "$EP/swap.sh"
+# shellcheck disable=SC2016  # the fake's own script text, expanded when it runs
 printf '#!/usr/bin/env bash\n[ "${1:-}" = --version ] && echo "no-mistakes version v (77b9e26) d"\nexit 0\n' > "$EP/bin/no-mistakes"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$EP/bin/tmux"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$EP/bin/gh"
@@ -550,7 +551,8 @@ for r in $reds; do
   [ "$r" -gt "$a2" ] && [ "$r" -le $((a2 + 11)) ] || fail "a red bar was drawn outside a2's block, row $r"
 done
 other=$(printf '%s\n' "$out" | grep -c $'▌')
-[ "$other" = "$(printf '%s\n' $reds | wc -l | tr -d ' ')" ] || fail "another agent wears a bar it was never given"
+nreds=$(printf '%s' "$reds" | wc -w | tr -d ' ')
+[ "$other" = "$nreds" ] || fail "another agent wears a bar it was never given"
 pass "the saved colour survives a restart and marks only its own agent's block"
 
 # Selected a2, then the data changes under the open viewer: a2's run starts in
