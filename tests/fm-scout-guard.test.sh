@@ -283,6 +283,15 @@ SH
       FM_PROJECTS_OVERRIDE="$d/unused-projects" FM_SPAWN_NO_GUARD=1 \
       "$ROOT/bin/fm-spawn.sh" "$id" "$P" claude --backend orca $flag 2>&1) || fail "the $kind spawn failed: $out"
     hook=$(jq -r '[.hooks.PreToolUse[] | select(.matcher | test("Edit")) | .hooks[0].command][0] // ""' "$wt/.claude/settings.local.json")
+    # Every ship and scout pane also gets the in-window teardown shim
+    # (bin/fm-crewmate-teardown.sh), baked with this task and home.
+    assert_present "/tmp/fm-$id/crew-bin/crewmate-teardown" "a $kind spawn did not install the teardown shim"
+    assert_present "/tmp/fm-$id/crew-bin/crewmate-rename" "a $kind spawn did not install the rename shim"
+    assert_contains "$(tr '\037' ' ' < "$log")" "export PATH='/tmp/fm-$id/crew-bin'" "the teardown shim is not put on the pane's PATH"
+    assert_contains "$(tr '\037' ' ' < "$log")" "export FM_CREW_ID='$id' FM_CREW_STATE=" "the pane is not told its crew identity for the ownership label"
+    out=$(cd "$wt" && "/tmp/fm-$id/crew-bin/crewmate-teardown" 2>&1)
+    expect_code 1 $? "the installed teardown shim on an orca worker"
+    assert_contains "$out" "supports tmux workers only" "the installed teardown shim did not reach this task's record"
     if [ "$kind" = ship ]; then
       [ -z "$hook" ] || fail "a ship spawn installed the scout guard: $hook"
       assert_absent "/tmp/fm-$id/scout-bin" "a ship spawn installed the promotion shim"
@@ -314,6 +323,7 @@ SH
     [ "$kind_now" = ship ] || fail "the fleet record still reads the promoted task as: $kind_now"
   done
   pass "fm-spawn wires the guard and the promotion shim into a scout, and the fleet record reads ship after promotion"
+  pass "fm-spawn installs the in-window teardown shim for ship and scout workers"
 }
 
 test_policy_boundary

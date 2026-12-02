@@ -625,7 +625,7 @@ while IFS="$TAB" read -r sid members; do
   mkdir -p "$TMP/tmp.$sid" "$TMP/mux.$sid"
   (
     export TMPDIR="$TMP/tmp.$sid" TMUX_TMPDIR="$TMP/mux.$sid"
-    unset TMUX TMUX_PANE FM_HOME
+    unset TMUX TMUX_PANE FM_HOME FM_CREW_ID FM_CREW_STATE
     rc=0
     run_files "$TMP/run.$sid" "$TMP/transcript.$sid" "$TMP/verdicts.$sid" || rc=$?
     printf '%s\n' "$rc" >"$TMP/rc.$sid"

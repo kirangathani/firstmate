@@ -1322,6 +1322,36 @@ EOF
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
+# In-window teardown and rename (bin/fm-crewmate-teardown.sh,
+# bin/fm-crewmate-rename.sh). Every ship or scout pane gets `crewmate-teardown`
+# and `crewmate-rename` on its PATH, shims for exactly this task, so the captain
+# can type `! crewmate-teardown` (the ordinary guarded teardown, then back to
+# the pipeline view) or `! crewmate-rename <name>` (a new display name) in the
+# worker's prompt. Each script re-proves the pane and worktree are this task's
+# before acting. Same ownership and
+# permission rules as the shims above, removed with $TASK_TMP at teardown.
+CREW_BIN=
+if [ "$KIND" != secondmate ]; then
+  CREW_BIN="$TASK_TMP/crew-bin"
+  mkdir -p "$CREW_BIN"
+  chmod 700 "$CREW_BIN"
+  cat > "$CREW_BIN/crewmate-teardown" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window teardown for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! crewmate-teardown\` in this window; see bin/fm-crewmate-teardown.sh.
+[ \$# -eq 0 ] || { echo "crewmate-teardown takes no arguments" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-crewmate-teardown.sh") $(shell_quote "$ID")
+EOF
+  chmod 755 "$CREW_BIN/crewmate-teardown"
+  cat > "$CREW_BIN/crewmate-rename" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window rename for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! crewmate-rename <new-name>\` in this window; see bin/fm-crewmate-rename.sh.
+[ \$# -eq 1 ] || { echo "usage: crewmate-rename <new-name>" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") $(shell_quote "$FM_ROOT/bin/fm-crewmate-rename.sh") $(shell_quote "$ID") "\$1"
+EOF
+  chmod 755 "$CREW_BIN/crewmate-rename"
+fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
 # content one side introduced (docs/merge-resolution-gate.md). Installed for
@@ -1716,6 +1746,19 @@ if [ "$KIND" != secondmate ] && [ -f "$CONFIG/statusline-base" ]; then
 fi
 if [ -n "$STATUSLINE_BASE" ]; then
   spawn_send_text_line "$T" "export FM_STATUSLINE_BASE=$(shell_quote "$STATUSLINE_BASE")"
+  sleep 0.3
+fi
+# Who drives this worker, for its own status line (bin/fm-statusline.sh): the
+# task id and the dispatching home's state dir, under names of their own so the
+# pane never reads as a firstmate home. Secondmates have a home of their own.
+if [ "$KIND" != secondmate ]; then
+  spawn_send_text_line "$T" "export FM_CREW_ID=$(shell_quote "$ID") FM_CREW_STATE=$(shell_quote "$STATE_REAL")"
+  sleep 0.3
+fi
+# The in-window teardown shim goes on first, so the --local-skip shim below stays
+# the frontmost PATH entry and the last PATH export, as it was before this one.
+if [ -n "$CREW_BIN" ]; then
+  spawn_send_text_line "$T" "export PATH=$(shell_quote "$CREW_BIN"):\$PATH"
   sleep 0.3
 fi
 # Prepend the --local-skip shim to the pane shell's own PATH, so the agent and
