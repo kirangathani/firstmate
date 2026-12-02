@@ -1055,9 +1055,15 @@ agent_json() {  # <task-json>
   default_branch=main
   local collect_ok=true collect_reason='' collect_source=axi
 
+  local plan='[]'
   idx=$(run_index "$branch")
   if [ -z "$idx" ]; then
     collect_reason='no pipeline run for this branch'
+    # What this row will run, only where history speaks for it: this row's
+    # repository under the build installed now. Empty otherwise, and the viewer
+    # then draws only the stages every task has.
+    plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .)
+    [ -n "$plan" ] || plan='[]'
   else
     # The error text is the last field on purpose: `read` hands the remainder
     # of the line to the last name, so a separator inside the text stays in it.
@@ -1299,7 +1305,7 @@ agent_json() {  # <task-json>
   # It is a FACT ABOUT THE AGENT, not a tenth step. The renderer draws it as a
   # marker under the push+PR box, whose own aftermath it is; a step of its own
   # would have said the row grew a stage the pipeline does not have, and
-  # `steps` stays exactly the nine the tool names plus `building`.
+  # `steps` stays exactly the run's own steps, in its order, plus `building`.
   #
   # It is claimed only on the evidence for it: a recorded PR, no pipeline run to
   # own the work instead, and a worker still there. A gone worker leaves it null
@@ -1399,6 +1405,7 @@ agent_json() {  # <task-json>
     --arg w_effort "$FM_ROW_EFFORT" \
     --argjson steps "$steps" \
     --argjson actives "$actives" \
+    --argjson plan "$plan" \
     --argjson ci "$ci" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
@@ -1434,6 +1441,7 @@ agent_json() {  # <task-json>
       },
       steps:$steps,
       active_steps:$actives,
+      plan:$plan,
       ci:$ci
     } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
@@ -1622,6 +1630,15 @@ row_json() {  # <task-json>
 # is primed here so the rows inherit it rather than each repeating it.
 # ponytail: a fixed cap of 8 rows at once, a knob if a fleet ever needs another.
 ROW_JOBS=8
+# The installed no-mistakes build, read once: `no-mistakes --version` prints
+# `no-mistakes version <version> (<commit>) <date>` (buildinfo.String() under
+# cobra's default template). Only the commit in parentheses is kept, because it
+# is what runs.no_mistakes_build_sha records, and it is what decides whether a
+# past run's plan is the plan this binary will run (bin/fm-nm-db-lib.sh's
+# fm_nm_db_plan). Unreadable means no plan is claimed for any row.
+NM_BUILD=$(run_bounded "$NM_TIMEOUT" no-mistakes --version 2>/dev/null |
+  sed -n 's/.*(\([0-9a-f]\{7,40\}\)).*/\1/p' | head -1)
+export NM_BUILD
 if [ -f "$NM_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
   run_index_has id || true
 fi
