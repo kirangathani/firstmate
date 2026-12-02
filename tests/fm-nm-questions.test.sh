@@ -371,9 +371,10 @@ test_surface_skips_a_scout() {
 }
 
 # While the captain drives the worker, its reviewer's question belongs in that
-# worker's own window, not with firstmate (bin/fm-worker-wake.sh). It is queued
-# for the window, recorded as surfaced so it is not queued again, and the moment
-# his control ends the next new question reaches firstmate as before.
+# worker's own window, not with firstmate (bin/fm-worker-wake.sh). The fleet
+# sweep does not read it at all; the worker's own run (`surface --task`) queues
+# it for the window and records it as surfaced so it is not queued again, and
+# the moment his control ends the next new question reaches firstmate as before.
 test_a_captain_driven_question_goes_to_the_worker_window() {
   write_questions <<'JSON'
 {"id":"q1","kind":"question","question":"Keep the legacy route?","options":["Keep","Remove"],"weight":"major"}
@@ -388,18 +389,24 @@ JSON
   local out
   out=$(run_q surface)
   [ -z "$out" ] || fail "a captain-driven worker's question woke firstmate: $out"
+  assert_absent "$STATE/t1.worker-wake" "the fleet sweep queued a captain-driven worker's question"
+  [ ! -s "$STATE/t1.nm-questions" ] || fail "the fleet sweep read a captain-driven worker's conversation"
+  out=$(run_q surface --task t1)
+  [ -z "$out" ] || fail "the worker's own read printed for firstmate: $out"
   assert_grep "question:R1:q1" "$STATE/t1.worker-wake" "the question was not queued for the worker's window"
   assert_grep "NM QUESTION: t1 is waiting on an answer to review question q1" "$STATE/t1.worker-wake" \
     "the queued question does not carry the wake firstmate gets if control ends first"
   assert_grep "q1" "$STATE/t1.nm-questions" "the queued question was not recorded as surfaced"
-  out=$(run_q surface)
+  out=$(run_q surface --task t1)
   [ -z "$out" ] || fail "an unchanged conversation surfaced again: $out"
+  [ "$(grep -c 'queued' "$STATE/t1.worker-wake")" = 1 ] || fail "an unchanged conversation was queued again"
 
   # Answered before the window could take it: the queued question is dropped,
   # never typed and never handed to firstmate, so the captain is not asked twice.
   printf '%s\n' '{"id":"q1","answer":"Keep","answered_by":"captain"}' > "$CONV/answers.ndjson"
   out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_NM_QUESTIONS_DB="$DB" \
-    FM_NM_QUESTIONS_EVIDENCE_ROOT="$EVIDENCE" "$ROOT/bin/fm-worker-wake.sh" deliver 2>&1)
+    FM_NM_QUESTIONS_EVIDENCE_ROOT="$EVIDENCE" FM_WORKER_WAKE_DB="$TMP_ROOT/no-such.sqlite" \
+    "$ROOT/bin/fm-worker-wake.sh" deliver t1 2>&1)
   [ -z "$out" ] || fail "a question answered before delivery was handed on: $out"
   assert_grep $'dropped\tquestion:R1:q1' "$STATE/t1.worker-wake" "a question answered before delivery was not dropped"
   : > "$CONV/answers.ndjson"
@@ -408,7 +415,9 @@ JSON
   cat >> "$CONV/questions.ndjson" <<'JSON'
 {"id":"q2","kind":"question","question":"Is the cache bound deliberate?","options":["Deliberate","Raise it"],"weight":"major"}
 JSON
+  [ -z "$(run_q surface --task t1)" ] || fail "the worker's own read ran for a task the captain no longer drives"
   out=$(run_q surface)
+  assert_not_contains "$out" "review question q1" "a question the worker's own run already delivered reached firstmate too"
   assert_contains "$out" "NM QUESTION: t1 is waiting on an answer to review question q2" \
     "a question asked after the captain stopped driving did not reach firstmate"
   [ "$(grep -c 'queued' "$STATE/t1.worker-wake")" = 1 ] || fail "an ordinary worker's question was queued for its window"

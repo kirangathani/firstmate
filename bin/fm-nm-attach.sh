@@ -292,6 +292,7 @@ if [ "$1" = --follow-internal ]; then
   # owns clearing the liveness marker so no path can leave one behind.
   # shellcheck disable=SC2329 # Invoked indirectly, by the EXIT trap below.
   on_follower_exit() {
+    [ -z "${OWN_POLL_PID:-}" ] || kill "$OWN_POLL_PID" 2>/dev/null || true
     # Marker FIRST, then the report. That order matters to anyone watching: the
     # status line is what wakes firstmate, and the marker is what would refuse
     # its next attach, so releasing the marker before the wake means the wake is
@@ -301,6 +302,18 @@ if [ "$1" = --follow-internal ]; then
       fallback="$(stamp)blocked [key=nm-run]: the background attach for $ID stopped before it could report what the run did; read the attach log"
       printf '%s\n' "$fallback" >> "$STATUS_FILE"
       printf '%s\n' "$fallback" > "$CAPTURE/result.line" 2>/dev/null || true
+    fi
+    # A captain-driven worker's own run notifies it: this return is typed into
+    # its own window by bin/fm-worker-wake.sh `own`, which does nothing for any
+    # other task, and nothing else - no watcher, no firstmate - ever sends it.
+    # That owner keeps trying past a draft, a keystroke or copy mode and drops
+    # the entry once it is moot, so it runs in its own detached process: this
+    # hold exits at once and a waiting await is never held up by it. After the
+    # marker, so the woken worker's await finds no live hold.
+    if [ "$CLASSIFIED" = 1 ] && [ -f "$CAPTURE/result.line" ]; then
+      own_cmd=("$SCRIPT_DIR/fm-worker-wake.sh" own "$ID" --line "$(cat "$CAPTURE/result.line")")
+      command -v setsid >/dev/null 2>&1 && own_cmd=(setsid "${own_cmd[@]}")
+      FM_STATE_OVERRIDE="$STATE_DIR" nohup "${own_cmd[@]}" </dev/null >>"$CAPTURE/worker-wake.log" 2>&1 &
     fi
   }
   trap on_follower_exit EXIT
@@ -317,6 +330,14 @@ if [ "$1" = --follow-internal ]; then
     say "attaching: no-mistakes axi run --intent <pinned> --wait $WAIT"
     drive=(run --intent "$1")
   fi
+  # While attached, the same worker-owned path reads this task's own run for a
+  # reviewer's live question and types it into a captain-driven worker's window
+  # (bin/fm-worker-wake.sh `own --once`, which returns at once for any other
+  # task). Stopped first thing on exit; the return's own pass reads once more.
+  ( while sleep "${FM_WORKER_WAKE_RETRY_SECS:-3}"; do
+      FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-worker-wake.sh" own "$ID" --once >/dev/null 2>&1 || true
+    done ) </dev/null &
+  OWN_POLL_PID=$!
   # The commit a fresh run submits, so the classifier can tell a refused launch
   # from a reattach to the run that commit already started.
   LAUNCH_HEAD=
@@ -492,7 +513,7 @@ route_findings() {  # <status-file>
   fi
   if [ -n "$questions" ]; then
     if captain_control; then
-      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own firstmate worker-wake line saying how to put it to the captain and answer it, so do nothing at this gate for them."
+      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own [firstmate worker-wake] line saying how to put it to the captain and answer it, so do nothing at this gate for them."
     else
       echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Firstmate puts each to the captain once and answers it through bin/fm-nm-questions.sh, so do nothing at this gate for them."
     fi
@@ -735,7 +756,7 @@ printf '%s\n%s\n' "$FOLLOWER_PID" "$LOG" > "$MARKER"
 
 echo "attached in the background (pid $FOLLOWER_PID), --wait $WAIT: $LOG"
 if captain_control; then
-  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so firstmate's monitoring does not relay it to firstmate: it types one [firstmate worker-wake] line into this window instead, naming $0 $ID --await, which prints the result to you. End your turn and wait for that line or the captain."
+  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so neither firstmate nor its monitoring will relay it: this hold itself types one [firstmate worker-wake] line into this window when it returns, naming $0 $ID --await, which prints the result to you, and types one for each live question the reviewer asks while it is attached. End your turn and wait for that line or the captain."
 else
   echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait; that line is what wakes firstmate. Do not poll this - read $LOG or 'no-mistakes axi status' if you want a look."
 fi

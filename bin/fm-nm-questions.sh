@@ -114,7 +114,11 @@
 # Usage:
 #   fm-nm-questions.sh list <task-id>     the open questions, one block each
 #   fm-nm-questions.sh gate <task-id>     exit 0 none open, 1 open, 2 unreadable
-#   fm-nm-questions.sh surface            sweep the fleet, print only NEW ones
+#   fm-nm-questions.sh surface            sweep the fleet, print only NEW ones;
+#                                         skips every captain-driven task
+#   fm-nm-questions.sh surface --task <id>  that captain-driven task's own read,
+#                                         queuing NEW ones for its window
+#                                         (bin/fm-worker-wake.sh own)
 #   fm-nm-questions.sh answer <task-id> --question <id> --answer <text>
 #                                         [--by captain|firstmate] [--outcome change]
 #                                         records it, answers the reviewer, then
@@ -166,7 +170,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: fm-nm-questions.sh list <task-id>
        fm-nm-questions.sh gate <task-id>
-       fm-nm-questions.sh surface
+       fm-nm-questions.sh surface [--task <task-id>]
        fm-nm-questions.sh answer <task-id> --question <id> --answer <text> [--by <who>] [--outcome change|no-change]
 EOF
 }
@@ -438,16 +442,17 @@ read_task_record() {  # <task-id>
 REMEDY='NM QUESTION REMEDY: put each one to the captain as a multiple choice - bin/fm-nm-questions.sh list <task-id> prints the question and its own options - then answer it with bin/fm-nm-questions.sh answer, which tells the reviewer directly.'
 
 # 0 when <id>'s new questions belong in its own window: the captain is driving
-# it, with no captain pause or upstream wait standing, the same precedence the
-# watcher's partition and bin/fm-worker-wake.sh apply.
+# it, with no captain pause or upstream wait standing, the same precedence
+# bin/fm-worker-wake.sh applies. Such a task is read only by its own run
+# (`surface --task`, from that worker's own hold), never by the watcher's sweep.
 worker_owns_questions() {  # <task-id>
   fm_captain_paused "$STATE" "$1" && return 1
   fm_upstream_waiting "$STATE" "$1" && return 1
   fm_captain_driven "$STATE" "$1"
 }
 
-cmd_surface() {
-  local meta id run dir qfile sig marker fresh to_worker qline any=0 qid text opts file lineno
+cmd_surface() {  # [<task-id>]
+  local only=${1:-} meta id run dir qfile sig marker fresh qline any=0 qid text opts file lineno unqueued
   local root root_sig cached_root='' root_changed=0 root_cache
   [ -d "$STATE" ] || return 0
   root=$(evidence_root)
@@ -461,6 +466,15 @@ cmd_surface() {
     id=${meta##*/}; id=${id%.meta}
     id_valid "$id" || continue
     task_in_domain "$meta" || continue
+    # The captain's ruling (bin/fm-worker-wake.sh's header): a captain-driven
+    # worker's questions are its own run's to deliver, so the fleet sweep does
+    # not even read them, and its own run reads nobody else's.
+    if [ -n "$only" ]; then
+      [ "$id" = "$only" ] || continue
+      worker_owns_questions "$id" || continue
+    else
+      ! worker_owns_questions "$id" || continue
+    fi
 
     read_task_record "$id"
     marker=$(surfaced_file "$id")
@@ -468,7 +482,9 @@ cmd_surface() {
     # The one database query, and only when this reader cannot already know the
     # answer: a task it has never resolved, or an evidence root that changed and
     # may therefore hold a run that superseded the cached one.
-    if [ -z "$run" ] || [ "$root_changed" = 1 ]; then
+    # A task's own read always resolves: the root cache is the sweep's, and the
+    # sweep no longer passes over this task to keep it current.
+    if [ -z "$run" ] || [ "$root_changed" = 1 ] || [ -n "$only" ]; then
       run=$(run_for_task "$id")
       [ -n "$run" ] || continue
       [ "$run" = "$REC_RUN" ] || printf 'run=%s\n' "$run" >> "$marker" 2>/dev/null || true
@@ -482,7 +498,7 @@ cmd_surface() {
     [ "$sig" != "$REC_SIG" ] || continue
 
     fresh=''
-    to_worker=''
+    unqueued=0
     if read_conversation "$dir"; then
       while IFS=$TAB read -r qid text opts file lineno; do
         [ -n "$qid" ] || continue
@@ -491,15 +507,16 @@ cmd_surface() {
         esac
         qline=$(printf 'NM QUESTION: %s is waiting on an answer to review question %s: %s' "$id" "$qid" "$text"
           [ -z "$opts" ] || printf ' (options: %s)' "$(printf '%s' "$opts" | tr "$US" '|' | sed 's/|/ | /g')")
-        # While the captain drives this worker the question goes to the worker's
-        # own window rather than to firstmate; bin/fm-worker-wake.sh owns that
-        # delivery and hands it back to firstmate if his control ends first.
-        # Queued BEFORE it is recorded as surfaced, and printed for firstmate
-        # instead if the queue refuses, so a question is never swallowed.
-        [ -n "$to_worker" ] || { worker_owns_questions "$id" && to_worker=yes || to_worker=no; }
-        if [ "$to_worker" = yes ] && FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-            "$SCRIPT_DIR/fm-worker-wake.sh" question "$id" "$run" "$qid" "check: $qline $REMEDY" >/dev/null 2>&1; then
-          :
+        # The task's own read queues it for that worker's window, where
+        # bin/fm-worker-wake.sh owns delivery; the sweep prints it for firstmate.
+        # Queued BEFORE it is recorded as surfaced, and left unrecorded if the
+        # queue refuses, so the next read tries again and nothing is swallowed.
+        if [ -n "$only" ]; then
+          if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+              "$SCRIPT_DIR/fm-worker-wake.sh" question "$id" "$run" "$qid" "check: $qline $REMEDY" >/dev/null 2>&1; then
+            unqueued=1
+            continue
+          fi
         else
           any=1
           printf '%s\n' "$qline"
@@ -521,12 +538,13 @@ EOF
     # recorded, so it is safe to say the file has been seen at this size. A kill
     # anywhere above leaves the signature behind and costs a re-read, never a
     # swallowed question.
-    [ -z "$sig" ] || printf 'sig=%s\n' "$sig" >> "$marker" 2>/dev/null || true
+    [ -z "$sig" ] || [ "$unqueued" = 1 ] || printf 'sig=%s\n' "$sig" >> "$marker" 2>/dev/null || true
   done
 
   # Written at the END, so a sweep that died part way through re-resolves the
-  # run ids next cycle instead of trusting a scan it never finished.
-  [ -z "$root_sig" ] || printf '%s\n' "$root_sig" > "$root_cache" 2>/dev/null || true
+  # run ids next cycle instead of trusting a scan it never finished. Only the
+  # sweep keeps it, since only the sweep passes over every task.
+  [ -n "$only" ] || [ -z "$root_sig" ] || printf '%s\n' "$root_sig" > "$root_cache" 2>/dev/null || true
 
   # EVERY line starts with the same marker, for the reason bin/fm-nm-stall.sh's
   # footer gives: a relay that allowlists lines by marker must not be able to
@@ -673,7 +691,10 @@ ACTION=$1
 shift
 
 case "$ACTION" in
-  surface) cmd_surface; exit $? ;;
+  surface)
+    if [ "$#" = 0 ]; then cmd_surface; exit $?; fi
+    if [ "$#" != 2 ] || [ "$1" != --task ] || ! id_valid "$2"; then usage; exit 2; fi
+    cmd_surface "$2"; exit $? ;;
   list|gate|answer)
     [ "$#" -ge 1 ] || { usage; exit 2; }
     id_valid "$1" || { echo "error: invalid task id" >&2; exit 2; }
