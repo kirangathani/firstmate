@@ -62,7 +62,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, escalate batched digests, alert on failed delivery |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-stall.sh`         | Report and acknowledge validations whose no-mistakes step has stopped advancing (docs/turnend-guard.md) |
-| `fm-worker-wake.sh`      | Wake a captain-driven worker's own window for its run's parked gates, outcomes, and reviewer questions (docs/captain-driven.md) |
+| `fm-worker-wake.sh`      | A captain-driven worker's own run waking its own window for its parked gates, outcomes, and reviewer questions; the watcher never does (docs/captain-driven.md) |
 | `fm-release-watch.sh`    | Report a newly failed post-merge release workflow run on an opted-in project's default branch |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-supervision-lib.sh`  | Shared in-flight-work-without-fresh-watcher-beacon predicate                         |

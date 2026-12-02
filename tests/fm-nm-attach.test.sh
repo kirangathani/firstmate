@@ -741,7 +741,7 @@ test_await_hands_a_captain_driven_worker_its_parked_review() {
   dir=$(make_case await-captain "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 2)
   grant_captain_control "$dir" "$FIXTURE_TASK"
   out=$(run_attach "$dir" "$FIXTURE_TASK") || fail "attach refused under captain control: $out"
-  assert_contains "$out" "firstmate's monitoring does not relay it" \
+  assert_contains "$out" "neither firstmate nor its monitoring will relay it" \
     "the launch under captain control still implied firstmate would read the status line"
   assert_contains "$out" "$FIXTURE_TASK --await" "the launch under captain control did not name the await"
   out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
