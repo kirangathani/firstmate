@@ -44,9 +44,7 @@
 #
 #   --json        emit the snapshot (default; accepted explicitly for symmetry
 #                 with bin/fm-fleet-snapshot.sh)
-#   --no-ci       skip every GitHub read, so the whole snapshot is local. The
-#                 fast collector cadence uses this; only the slow cadence pays
-#                 for the network.
+#   --no-ci       skip every GitHub read, so the whole snapshot is local.
 #   --task <id>   restrict the snapshot to one task, for a targeted refresh
 #                 rather than a whole-fleet sweep.
 #   --include-dead  keep tasks whose recorded endpoint no longer resolves. They

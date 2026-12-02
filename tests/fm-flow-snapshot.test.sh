@@ -159,6 +159,9 @@ for a in "\$@"; do
   [ "\$prev" = "--run" ] && run=\$a
   prev=\$a
 done
+# FM_FAKE_NM_SLOW_RUN names one run whose read takes FM_FAKE_NM_SLOW_SECS, so a
+# case can make an early row finish last.
+[ "\$run" != "\${FM_FAKE_NM_SLOW_RUN:-}" ] || sleep "\${FM_FAKE_NM_SLOW_SECS:-1}"
 case "\$run" in
   01KZETHEHPT5RQFB14A83FMZCK) cat "$TMP_ROOT/axi-running.txt" ;;
   01KZGM44YAB57YWGBN0E0XFZF4) cat "$TMP_ROOT/axi-failed.txt" ;;
@@ -345,6 +348,43 @@ pass "no run, no steps and no checks for a worker that has none of them"
 got=$(jq -r '[.agents[].pipeline] | join(",")' "$OUT")
 [ "$got" = "true,true,true,false,false" ] || fail "agents not ordered pipeline-first: $got"
 pass "pipeline agents are emitted before the compact ones"
+
+# Rows are collected concurrently (docs/flow-tui.md "Cost"), so the order on the
+# wire must come from the fleet, never from which row happened to finish first.
+# The first pipeline row is made the slowest here; it must still come first.
+want=$(jq -r '[.agents[].id] | join(",")' "$OUT")
+SCRATCH="$TMP_ROOT/row-scratch"
+mkdir -p "$SCRATCH"
+got=$(FM_FAKE_NM_SLOW_RUN=01KZETHEHPT5RQFB14A83FMZCK TMPDIR="$SCRATCH" run_snapshot --no-ci |
+  jq -r '[.agents[].id] | join(",")')
+printf 'order: %s\n' "$got"
+[ "$got" = "$want" ] || fail "a slow early row changed the agent order: $got, want $want"
+[ -z "$(ls -A "$SCRATCH")" ] || fail "the snapshot left scratch files behind"
+pass "agent order is the fleet order however long each row takes, and no scratch is left behind"
+
+# The viewer stops a superseded refresh by sending its process group SIGTERM.
+# A trap that only cleaned up would let bash carry on with the next row, so the
+# run must end, and leave nothing behind.
+if command -v python3 >/dev/null 2>&1; then
+  rc=$(FM_FAKE_NM_SLOW_RUN=01KZETHEHPT5RQFB14A83FMZCK FM_FAKE_NM_SLOW_SECS=20 TMPDIR="$SCRATCH" \
+    PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$NM_DB" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    python3 -c '
+import os, signal, subprocess, sys, time
+p = subprocess.Popen([sys.argv[1], "--no-ci"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1.5)
+os.killpg(p.pid, signal.SIGTERM)
+try:
+    print(p.wait(timeout=10))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    print("still running 10 s after SIGTERM")' "$SNAPSHOT")
+  printf 'stopped snapshot exit: %s\n' "$rc"
+  [ "$rc" = 143 ] || fail "a stopped snapshot did not end on SIGTERM: $rc"
+  [ -z "$(ls -A "$SCRATCH")" ] || fail "a stopped snapshot left scratch files behind"
+  pass "a snapshot stopped with SIGTERM ends at once and leaves no scratch behind"
+fi
 
 # The state is READ, through bin/fm-crew-state.sh - the fleet's own owner of a
 # crew's current state - and not derived here. These are that reader's real
@@ -1300,6 +1340,9 @@ if [ "\$(pwd -P)" != "$PROJECT" ]; then
   printf "error: repo not initialized (run 'no-mistakes init' first)\n"
   exit 1
 fi
+# FM_FAKE_NM_SLOW_RUN names one run whose read takes FM_FAKE_NM_SLOW_SECS, so a
+# case can make an early row finish last.
+[ "\$run" != "\${FM_FAKE_NM_SLOW_RUN:-}" ] || sleep "\${FM_FAKE_NM_SLOW_SECS:-1}"
 case "\$run" in
   01KZETHEHPT5RQFB14A83FMZCK) cat "$TMP_ROOT/axi-running.txt" ;;
   01KZGM44YAB57YWGBN0E0XFZF4) cat "$TMP_ROOT/axi-failed.txt" ;;

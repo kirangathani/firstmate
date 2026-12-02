@@ -535,6 +535,25 @@ test_meta_get_and_backend_of_meta() {
   pass "fm_meta_get / fm_backend_of_meta: read key=value, default backend to tmux"
 }
 
+# fm_meta_var replaced `grep "^key=" | tail -1 | cut -d= -f2-` with builtins,
+# and every record reader in the fleet goes through it, so each shape that
+# pipeline answered is pinned here against the pipeline itself.
+test_meta_var_matches_the_pipeline_it_replaced() {
+  local meta=$TMP_ROOT/meta-var.meta key want got v
+  printf 'a=1\nb=x=y\na=2\nempty=\n  a=3\nwin=s:w\r\nlast=no-newline' > "$meta"
+  for key in a b empty win last missing; do
+    want=$(grep "^$key=" "$meta" | tail -1 | cut -d= -f2-)
+    fm_meta_var v "$meta" "$key"
+    [ "$v" = "$want" ] || fail "fm_meta_var $key read [$v], the pipeline read [$want]"
+    got=$(fm_meta_get "$meta" "$key")
+    [ "$got" = "$want" ] || fail "fm_meta_get $key read [$got], the pipeline read [$want]"
+  done
+  v=stale
+  fm_meta_var v "$TMP_ROOT/no-such.meta" a
+  [ -z "$v" ] || fail "fm_meta_var kept a stale value for an absent file"
+  pass "fm_meta_var / fm_meta_get: the same answers as the grep, tail, cut pipeline they replaced"
+}
+
 test_resolve_selector_three_forms() {
   local state=$TMP_ROOT/resolve-state fakebin out
   mkdir -p "$state"
@@ -1139,6 +1158,7 @@ test_backend_validate_refuses_unknown
 test_backend_source_shell_portable
 test_backend_validate_spawn_accepts_orca
 test_meta_get_and_backend_of_meta
+test_meta_var_matches_the_pipeline_it_replaced
 test_resolve_selector_three_forms
 test_backend_of_selector_matches_explicit_target_meta
 test_send_conformance_old_vs_new
