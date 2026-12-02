@@ -34,7 +34,8 @@
 #      threshold (bin/fm-nm-stall.sh, which owns that predicate and its remedy), and
 #   5. a dormant-arm pool below its floor (bin/fm-arm-pool-lib.sh, which owns the
 #      count, the target, and the floor), only in a supervision mode whose
-#      protocol runs that pool (bin/fm-supervision-instructions.sh owns which).
+#      protocol runs that pool (bin/fm-supervision-instructions.sh --pool-mode
+#      owns which; reason 1's handover exception follows the same answer).
 #
 # Why reason 5 is a turn-end block and not a mid-turn one. The pool is what lets a
 # wake reach firstmate without firstmate spending a call on re-arming, so refilling
@@ -181,6 +182,17 @@ fm_supervision_status "$STATE" "$GRACE"
 # verdict a consequence.
 POOL_DEPTH=$(fm_arm_pool_count 2>/dev/null || printf '')
 
+# Only a supervision mode whose protocol runs a dormant-arm pool owes one, and
+# only such a mode can be mid-handover between pool members.
+# bin/fm-supervision-instructions.sh --pool-mode owns which modes those are, from
+# the same harness selection that picks the protocol; Codex's foreground
+# checkpoint, for one, never has a dormant arm, so a refill it cannot issue is a
+# warning that never clears, and a leftover dormant record there is not a
+# successor. Anything but an explicit "none" - an unknown harness, a failed or
+# missing query - keeps the pool policy, because that is not known to be safe.
+POOL_REQUIRED=1
+[ "$("$SCRIPT_DIR/fm-supervision-instructions.sh" --pool-mode 2>/dev/null)" = none ] && POOL_REQUIRED=0
+
 blind=0
 fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" || blind=1
 # ...unless supervision is mid-handover rather than off. When the watcher that
@@ -192,7 +204,7 @@ fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" || blind=1
 # still blocks exactly as before. Reason 5 below is untouched: a pool at or
 # below its floor still ends the turn with a refill, whether or not a handover
 # is under way.
-if [ "$blind" = 1 ] && fm_watcher_takeover_pending "$STATE" "$POOL_DEPTH"; then
+if [ "$blind" = 1 ] && [ "$POOL_REQUIRED" = 1 ] && fm_watcher_takeover_pending "$STATE" "$POOL_DEPTH"; then
   blind=0
 fi
 
@@ -283,22 +295,6 @@ fi
 # Measured even when reason 1 is already blocking, because the two say different
 # things: reason 1 is "nothing is watching now", this is "the next few wakes have
 # nobody waiting to take over". The refill answers both.
-#
-# Only a supervision mode whose protocol actually runs a dormant-arm pool owes
-# one. bin/fm-supervision-instructions.sh is the single owner of which protocol
-# this session's harness runs, so its rendered block is read rather than a second
-# harness list kept here: a protocol that issues `--dormant` arms (today only
-# Claude's) is held to the floor, and one that does not - Codex's foreground
-# checkpoint, for one, which never has a dormant arm - is not, because a refill
-# it cannot issue is a warning that can never clear. An unknown harness, or a
-# block that cannot be rendered, keeps the floor: that is not known to be safe.
-POOL_REQUIRED=1
-if POOL_PROTOCOL=$("$SCRIPT_DIR/fm-supervision-instructions.sh" 2>/dev/null); then
-  case "$POOL_PROTOCOL" in
-    *'primary harness: unknown'*|*'--dormant'*) ;;
-    *'primary harness: '*) POOL_REQUIRED=0 ;;
-  esac
-fi
 POOL_SHORT=
 # The numbers a refill should reuse, so the model does not have to invent labels
 # and end up with `dormant arm 2` beside `dormant arm A` in the captain's chat.
