@@ -1738,6 +1738,13 @@ if [ -n "$STATUSLINE_BASE" ]; then
   spawn_send_text_line "$T" "export FM_STATUSLINE_BASE=$(shell_quote "$STATUSLINE_BASE")"
   sleep 0.3
 fi
+# Who drives this worker, for its own status line (bin/fm-statusline.sh): the
+# task id and the dispatching home's state dir, under names of their own so the
+# pane never reads as a firstmate home. Secondmates have a home of their own.
+if [ "$KIND" != secondmate ]; then
+  spawn_send_text_line "$T" "export FM_CREW_ID=$(shell_quote "$ID") FM_CREW_STATE=$(shell_quote "$STATE_REAL")"
+  sleep 0.3
+fi
 # Prepend the --local-skip shim to the pane shell's own PATH, so the agent and
 # every process it starts resolve `no-mistakes` to the shim. Sent before the
 # launch command so the environment is already in place when the agent starts.

@@ -938,8 +938,7 @@ row_common() {  # <task-json>
   # bin/fm-monitor.sh's own thing to verify, and this view only draws a marker,
   # never an authority - while the attached reading needs no signature at all.
   FM_ROW_CAPTAIN_DRIVING=false
-  if [ -e "$STATE_DIR/$FM_ROW_ID.monitor-exempt" ] \
-     || fm_captain_attached "$STATE_DIR" "$FM_ROW_ID"; then
+  if fm_captain_driving_marker "$STATE_DIR" "$FM_ROW_ID"; then
     FM_ROW_CAPTAIN_DRIVING=true
   fi
   # The sibling standing declaration: firstmate verified this task has nothing
