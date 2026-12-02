@@ -44,6 +44,7 @@ It requires both halves, because each rules out a different real failure.
 A beacon younger than one poll cycle means the watcher that just released the lock was beating normally right up to the moment it went; a beacon older than that means supervision stopped some time ago, which is the blackout reason 1 exists to catch, and no pool depth excuses it.
 At least one pool member means somebody is actually waiting to take over; an empty pool during a gap means nothing will.
 An unreadable pool depth is not a member count, so it is not a handover either.
+Both the handover exception and reason 5 apply only in a supervision mode that runs a dormant-arm pool, which `bin/fm-supervision-instructions.sh --pool-mode` owns; Codex's foreground checkpoint has no successor arm, so neither applies there, and an unknown harness keeps both.
 The poll window comes from `FM_WATCH_POLL_SECS_INT`, whose owner is `bin/fm-classify-lib.sh` and which the watcher's own loop cadence is read from, so the guard cannot drift from the loop it is judging.
 
 Reason 5 is untouched by this: a pool at or below its floor still ends the turn with a refill whether or not a handover is under way, which matters because a handover is exactly when the pool has just spent a member.
