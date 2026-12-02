@@ -793,10 +793,59 @@ if [ "$ASSUME_GREEN" -eq 1 ] && [ -s "$TMPD/execfiles" ]; then
   mv "$TMPD/execfiles.run" "$TMPD/execfiles"
 fi
 
+# Each scratch tree is a git checkout of its commit, never a bare file export,
+# because a test file is entitled to read the history it runs in and the CI
+# checkout it was written for is a repository. An export gave it none: the
+# base's tests/fm-backend.test.sh resolves `merge-base HEAD main` to build its
+# old-vs-new teardown comparison, aborted on "fm-backend baseline requires local
+# main or origin/main" before its first assertion, and all 29 of its
+# assertions came back unexecuted on every PR that edited it (PR 158, CI run
+# 46995644695). The checkout borrows the worktree's object store through
+# alternates and is written only inside $TMPD, so the live worktree is never
+# touched. HEAD is detached at the tree's own commit, and the base branch, under
+# the name the caller gave it, points at exactly $BASE in both refs/heads and
+# refs/remotes/origin with origin/HEAD naming it: the tree a test sees has the
+# one baseline this run measures against, never a stale local copy of the branch.
+base_branch_name() {
+  local name=$BASE
+  name=${name#refs/remotes/origin/}
+  name=${name#refs/heads/}
+  name=${name#origin/}
+  case "$name" in
+    ''|*[!A-Za-z0-9._/-]*) return 0 ;;
+  esac
+  git check-ref-format --branch "$name" >/dev/null 2>&1 || return 0
+  # A bare commit id names no branch, so no branch ref is invented for it.
+  if [ "${#name}" -ge 7 ] && [ -z "${name//[0-9a-f]/}" ] \
+    && git -C "$WT" rev-parse --verify --quiet "$name^{commit}" >/dev/null 2>&1 \
+    && ! git -C "$WT" show-ref --quiet --verify "refs/heads/$name" \
+    && ! git -C "$WT" show-ref --quiet --verify "refs/remotes/origin/$name"; then
+    return 0
+  fi
+  printf '%s' "$name"
+}
+
+materialize_tree() {  # <ref> <dir>
+  local ref=$1 dir=$2 commit base_commit objdir name
+  commit=$(git -C "$WT" rev-parse --verify --quiet "$ref^{commit}") || return 1
+  base_commit=$(git -C "$WT" rev-parse --verify --quiet "$BASE^{commit}") || return 1
+  objdir=$(cd "$WT" && git rev-parse --path-format=absolute --git-common-dir) || return 1
+  git init -q "$dir" || return 1
+  printf '%s\n' "$objdir/objects" > "$dir/.git/objects/info/alternates"
+  name=$(base_branch_name)
+  if [ -n "$name" ]; then
+    git -C "$dir" update-ref "refs/heads/$name" "$base_commit" || return 1
+    git -C "$dir" update-ref "refs/remotes/origin/$name" "$base_commit" || return 1
+    git -C "$dir" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$name" || return 1
+  fi
+  git -C "$dir" -c advice.detachedHead=false checkout -q --detach "$commit"
+}
+
 if [ -s "$TMPD/execfiles" ]; then
-  mkdir -p "$TMPD/base-tree" "$TMPD/branch-tree"
-  git -C "$WT" archive "$BASE" | tar -xf - -C "$TMPD/base-tree"
-  git -C "$WT" archive "$COMPARE_REF" | tar -xf - -C "$TMPD/branch-tree"
+  materialize_tree "$BASE" "$TMPD/base-tree" \
+    || { echo "error: cannot materialize the base tree $BASE" >&2; exit 2; }
+  materialize_tree "$COMPARE_REF" "$TMPD/branch-tree" \
+    || { echo "error: cannot materialize the branch tree $COMPARE_REF" >&2; exit 2; }
   while IFS= read -r entry; do
     spec=${entry%$'\t'*}
     f=${entry##*$'\t'}
