@@ -1307,6 +1307,75 @@ test_hook_reports_the_pool_alongside_the_other_reasons() {
   pass "fm-turnend-guard: the pool reason is reported alongside the others, neither hiding the other"
 }
 
+# Run the hook as a Codex primary would: under a process whose command name is
+# `codex`, which is how bin/fm-harness.sh recognises Codex (it has no env
+# marker), with every other harness's env marker scrubbed so the operator's own
+# harness cannot outrank the fixture. The pool floor is left at its production
+# value, so any pool block here is the real one.
+run_hook_as_codex() {
+  local dir=$1 home launcher
+  home=$(cd "$dir" && pwd)
+  launcher="$TMP_ROOT/codex-launcher/codex"
+  mkdir -p "${launcher%/*}"
+  [ -e "$launcher" ] || ln -s "$(command -v bash)" "$launcher"
+  printf '{"stop_hook_active":false}' \
+    | env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_ARM_POOL_FLOOR FM_HOME="$home" \
+      "$launcher" "$dir/bin/fm-turnend-guard.sh" 2>&1
+}
+
+test_hook_codex_foreground_checkpoint_needs_no_dormant_pool() {
+  # Codex supervises with a foreground checkpoint and never issues a dormant arm,
+  # so an empty pool is its normal shape. Asking it to refill one it cannot have
+  # is a warning that never clears.
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-codex-healthy")
+  : > "$dir/state/task1.meta"
+  start_live_watcher "$dir"
+  out=$(run_hook_as_codex "$dir"); status=$?
+  stop_live_watcher
+
+  expect_code 0 "$status" "a healthy codex checkpoint with no dormant arms must not block"
+  [ -z "$out" ] || fail "hook spoke on a healthy codex turn with an empty pool: $out"
+  pass "fm-turnend-guard: a healthy codex foreground checkpoint passes with no dormant arms"
+}
+
+test_hook_codex_missing_watcher_still_blocks_with_the_checkpoint_repair() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-codex-blind")
+  : > "$dir/state/task1.meta"
+  out=$(run_hook_as_codex "$dir"); status=$?
+
+  expect_code 2 "$status" "a codex turn with no live watcher must still block"
+  assert_contains "$out" "SUPERVISION IS OFF" "the codex blind turn was not reported"
+  assert_contains "$out" "repair missing watcher supervision with a foreground checkpoint" \
+    "the codex block did not give the foreground checkpoint repair"
+  assert_not_contains "$out" "TOO FEW EARS LEFT TO HEAR THE NEXT WAKES" \
+    "a codex blind turn was also told to refill a pool it never runs"
+  pass "fm-turnend-guard: a codex turn with no watcher still blocks with the checkpoint repair"
+}
+
+test_hook_unknown_harness_keeps_the_pool_floor() {
+  # A mode the protocol owner cannot name is not known to be safe without a pool,
+  # so the floor still applies there and when the protocol cannot be rendered.
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-unknown-harness")
+  : > "$dir/state/task1.meta"
+  printf '#!/usr/bin/env bash\necho unknown\n' > "$dir/bin/fm-harness.sh"
+  start_live_watcher "$dir"
+  out=$(run_hook_with_pool_floor "$dir" false 2); status=$?
+  expect_code 2 "$status" "an unknown harness with no dormant arms must still block for the pool"
+  assert_contains "$out" "TOO FEW EARS LEFT TO HEAR THE NEXT WAKES" \
+    "an unknown harness dropped the pool floor"
+
+  rm -f "$dir/bin/fm-supervision-instructions.sh"
+  out=$(run_hook_with_pool_floor "$dir" false 2); status=$?
+  stop_live_watcher
+  expect_code 2 "$status" "an unrenderable protocol with no dormant arms must still block for the pool"
+  assert_contains "$out" "TOO FEW EARS LEFT TO HEAR THE NEXT WAKES" \
+    "an unrenderable protocol dropped the pool floor"
+  pass "fm-turnend-guard: an unknown or unrenderable supervision mode keeps the pool floor"
+}
+
 test_hook_blocks_cleanly_when_its_optional_siblings_are_absent() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-no-siblings-unhealthy")
@@ -1733,6 +1802,9 @@ test_hook_blocks_cleanly_when_its_optional_siblings_are_absent
 test_hook_blocks_when_the_arm_pool_is_below_its_floor
 test_hook_silent_when_the_arm_pool_meets_its_floor
 test_hook_reports_the_pool_alongside_the_other_reasons
+test_hook_codex_foreground_checkpoint_needs_no_dormant_pool
+test_hook_codex_missing_watcher_still_blocks_with_the_checkpoint_repair
+test_hook_unknown_harness_keeps_the_pool_floor
 test_grok_adapter_forces_one_resume_when_unhealthy
 test_grok_adapter_loop_guard_skips_resume
 test_settings_hook_uses_claude_project_dir
