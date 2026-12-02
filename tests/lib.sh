@@ -65,7 +65,7 @@ unset CLAUDE_PID
 # (evidence 2026-12-01, both green with these unset). bin/fm-test.sh already
 # unsets them for every shard; this covers a file run on its own. A case whose
 # subject needs one sets it for its own invocation, which wins over this baseline.
-unset FM_HOME TMUX TMUX_PANE
+unset FM_HOME TMUX TMUX_PANE FM_CREW_ID FM_CREW_STATE
 
 # Keep the self-latency ledger (bin/fm-latency-lib.sh) out of the operator's own
 # home. Several suites run the real hooks and the real fm-send/fm-ack/fm-peek,

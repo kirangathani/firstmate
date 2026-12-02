@@ -138,6 +138,26 @@ if [ -z "${FM_STATUSLINE_COMPOSING:-}" ]; then
   case "$BASE" in *fm-statusline.sh*) BASE= ;; esac
 fi
 
+# Who drives this worker, in a crewmate or scout pane. bin/fm-spawn.sh exports
+# FM_CREW_ID and FM_CREW_STATE into the pane - never FM_HOME, which would make
+# the pane read as a home - and the label is the same display reading the
+# pipeline view draws (bin/fm-captain-driven-lib.sh's
+# fm_captain_driving_marker): a signed exemption present, or a human tmux client
+# in this window that typed inside the grace. It is re-read on every render, so
+# a handover shows on the next refresh. Cost: one file test and one tmux
+# list-clients read, and only in a crew pane.
+CREW_LABEL=
+if [ -n "${FM_CREW_ID:-}" ] && [ -n "${FM_CREW_STATE:-}" ] && [ -d "$FM_CREW_STATE" ]; then
+  # shellcheck source=bin/fm-captain-driven-lib.sh
+  . "$SCRIPT_DIR/fm-captain-driven-lib.sh"
+  if fm_captain_driving_marker "$FM_CREW_STATE" "$FM_CREW_ID"; then
+    CREW_LABEL=captain-driven
+  else
+    CREW_LABEL=firstmate-driven
+  fi
+fi
+
+base_out=
 if [ -n "$BASE" ]; then
   # Captured rather than streamed so the fleet line below always starts on its
   # own line, whatever the base command does about a trailing newline.
@@ -146,8 +166,17 @@ if [ -n "$BASE" ]; then
   else
     base_out=$(printf '%s' "$PAYLOAD" | FM_STATUSLINE_COMPOSING=1 sh -c "$BASE" 2>/dev/null || true)
   fi
-  [ -z "$base_out" ] || printf '%s\n' "$base_out"
 fi
+# The label goes on the end of the operator's own line, beside the project and
+# branch it shows, or on a line of its own when there is no base line.
+if [ -n "$CREW_LABEL" ]; then
+  if [ -n "$base_out" ]; then
+    base_out="$base_out · $CREW_LABEL"
+  else
+    base_out=$CREW_LABEL
+  fi
+fi
+[ -z "$base_out" ] || printf '%s\n' "$base_out"
 
 # No fleet state here (a task worktree, or a home that has never run): say
 # nothing about the fleet rather than guess. The base line above still stands.

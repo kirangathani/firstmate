@@ -149,3 +149,14 @@ fm_captain_attached() {  # <state-dir> <id>
   FM_CAPTAIN_ATTACHED_REASON="you are sitting in its window (last keystroke $((FM_CAPTAIN_WINDOW_IDLE / 60))m ago)"
   return 0
 }
+
+# The DISPLAY reading of who drives <id>, shared by every surface that only draws
+# it: the fleet pipeline view (bin/fm-flow-snapshot.sh) and the worker's own
+# status line (bin/fm-statusline.sh). 0 = captain-driven. It is
+# fm_captain_driven's two routes with the signed record taken on presence
+# alone, because a marker is not an authority and verifying the signature is
+# the job of the surfaces that decide supervision (bin/fm-ack-lib.sh).
+fm_captain_driving_marker() {  # <state-dir> <id>
+  [ -n "${2:-}" ] || return 1
+  [ -e "$1/$2.monitor-exempt" ] || fm_captain_attached "$1" "$2"
+}
