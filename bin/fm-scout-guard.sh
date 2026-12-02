@@ -16,13 +16,13 @@
 #   <PreToolUse JSON on stdin> | fm-scout-guard.sh --meta <state/id.meta> --home <FM_HOME> [--claude]
 #   fm-scout-guard.sh --meta <m> --home <h> --tool <name> [--command <cmd>] [--path <p>]... [--cwd <dir>]
 #
-# Stdin mode is used by Claude, Codex and Grok. CLI mode is used by the OpenCode
-# and Pi adapters after they extract the tool name, command, and path.
+# Every harness adapter uses stdin mode (OpenCode and Pi send a Claude-shaped
+# {tool_name, tool_input, cwd} object); CLI mode serves tests and manual checks.
 #
-# Exit/output contract (identical shape to bin/fm-fix-instructions-check.sh):
+# Exit/output contract:
 #   ALLOW - exit 0 and no output; also whenever the meta is not kind=scout.
-#   DENY - exit 2, a Claude-shaped deny object on stderr, and a Grok-shaped
-#          deny object on stdout unless --claude was supplied.
+#   DENY - exit 2, the refusal text alone on stderr, and a Grok-shaped deny
+#          object on stdout unless --claude was supplied.
 #   FAIL OPEN - a missing meta, missing Node or policy owner, or an invalid
 #               policy response: exit 0 with no output, like every sibling
 #               seatbelt; the gap is recorded in docs/scout-guard.md.
@@ -80,6 +80,9 @@ json_escape() {
 }
 
 ESCAPED=$(json_escape "$REASON")
-printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"%s"}\n' "$ESCAPED" >&2
+# The captain's wording alone, as plain text: exit 2 makes Claude, Codex,
+# OpenCode and Pi show stderr as the refusal, and he ruled that this message is
+# all the worker sees.
+printf '%s\n' "$REASON" >&2
 [ "$CLAUDE_MODE" -eq 1 ] || printf '{"decision":"deny","reason":"%s"}\n' "$ESCAPED"
 exit 2
