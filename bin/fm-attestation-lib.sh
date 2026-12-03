@@ -39,6 +39,8 @@
 #
 # fm_signed_ci_skip <task-id> <meta-file> <secret-file>
 # fm_signed_local_skip <task-id> <meta-file> <secret-file>
+# fm_signed_push_default <task-id> <meta-file> <secret-file>
+# fm_signed_push_pr <task-id> <meta-file> <secret-file>
 #   0 iff the task's record carries that axis's skip flag AND a signature this
 #   home's own key reproduces for this task id. These two are the entry points
 #   every caller uses, and they exist so that no caller ever assembles the
@@ -128,7 +130,7 @@ fm_attestation_note() {  # <message>
 #
 # Callers reach it through fm_signed_ci_skip / fm_signed_local_skip below, which
 # own the field/checker/label triple for each axis, never by passing their own.
-fm_signed_testing_skip() {  # <task-id> <meta-file> <secret-file> <meta-field> <checker-fn> <label>
+fm_signed_testing_skip() {  # <task-id> <meta-file> <secret-file> <meta-field> <checker-fn> <label> [<extra-payload>]
   local id=$1 meta=$2 secret=$3 field=$4 checker=$5 label=$6 auth
   auth=$(grep -m1 "^$field=" "$meta" | cut -d= -f2- || true)
   if [ -z "$auth" ] || ! fm_ci_waiver_valid_sig "$auth"; then
@@ -143,7 +145,7 @@ fm_signed_testing_skip() {  # <task-id> <meta-file> <secret-file> <meta-field> <
     fm_attestation_note "note: node is unavailable, so this task's $field= signature cannot be checked and the skip authorizes nothing here"
     return 1
   fi
-  if ! "$checker" "$id" "$auth" < "$secret"; then
+  if ! "$checker" "$id" "$auth" "${@:7}" < "$secret"; then
     fm_attestation_note "error: this task records a $label whose $field= signature this home's key does NOT reproduce for $id; treating it as unauthorized"
     fm_attestation_note "error: that pairing means the flag line was not written by this home's own dispatch - re-dispatch the task with the flag rather than editing its record"
     return 1
@@ -167,6 +169,27 @@ fm_signed_local_skip() {  # <task-id> <meta-file> <secret-file>
   [ "$FM_TESTING_SKIP_LOCAL" = on ] || return 1
   fm_signed_testing_skip "$1" "$2" "$3" \
     local_skip_auth fm_ci_waiver_dispatch_local_check "captain-authorized local-pipeline skip"
+}
+
+# The captain's leave to push straight to the default branch, granted mid-task
+# by bin/fm-authority.sh. Not a testing skip and excuses no check: it lives here
+# only so its flag-plus-signature pairing has the same single owner as theirs.
+fm_signed_push_default() {  # <task-id> <meta-file> <secret-file>
+  grep -qx 'push_default=on' "$2" 2>/dev/null || return 1
+  fm_signed_testing_skip "$1" "$2" "$3" \
+    push_default_auth fm_ci_waiver_dispatch_push_default_check "captain-authorized push to the default branch"
+}
+
+# The captain's leave to push the task's own PR branch, the one branch named by
+# push_pr_branch= and bound into the signature (bin/fm-authority.sh push-pr).
+# Never the default branch and never implied by, or implying, any other scope.
+fm_signed_push_pr() {  # <task-id> <meta-file> <secret-file>
+  local branch
+  grep -qx 'push_pr=on' "$2" 2>/dev/null || return 1
+  branch=$(grep -m1 '^push_pr_branch=' "$2" | cut -d= -f2- || true)
+  [ -n "$branch" ] || return 1
+  fm_signed_testing_skip "$1" "$2" "$3" \
+    push_pr_auth fm_ci_waiver_dispatch_push_pr_check "captain-authorized push of the PR branch" "$branch"
 }
 
 fm_attestation_authority() {  # <task-id> <meta-file> <config-dir> <fm-home> <bin-dir>

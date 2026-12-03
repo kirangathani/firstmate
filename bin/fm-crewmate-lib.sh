@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Shared owner of "the command typed in this window IS that worker's":
 # the caller-identity proof for the captain's in-window commands
-# (`! crewmate-teardown`, bin/fm-crewmate-teardown.sh, and `! crewmate-rename`,
-# bin/fm-crewmate-rename.sh), and of a worker's display name.
+# (`! crewmate-teardown`, bin/fm-crewmate-teardown.sh, `! crewmate-rename`,
+# bin/fm-crewmate-rename.sh, and `! authorise-crewmate-push`,
+# bin/fm-authority.sh), and of a worker's display name.
 # Usage: . bin/fm-crewmate-lib.sh   (after STATE is resolved)
 #
 # The per-task shim bin/fm-spawn.sh installs bakes in an id, which is only a
