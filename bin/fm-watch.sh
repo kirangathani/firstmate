@@ -279,6 +279,26 @@ hash_pane() {
   if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
 }
 
+# The last PANE_FOOTER_LINES non-blank lines of a capture are the harness's
+# footer: composer, status line, mode line, and the busy indicator every verified
+# harness renders there. window_is_busy reads only that footer; the staleness hash
+# reads everything ABOVE it, because a footer can animate on its own while the
+# worker is idle. 2026-12-03: the captain's status line advanced a rune glyph
+# about once a second, so every idle Claude pane hashed differently on every poll,
+# the stale layer (three identical captures) almost never fired, and an ELN
+# worker sat idle with work it still owed from 10:46:36 to 10:49:00 UTC with no
+# wake (tests/fm-watch-triage.test.sh's animated-footer cases).
+PANE_FOOTER_LINES=6
+
+# The capture minus its footer, for hashing. A capture with nothing above the
+# footer is hashed whole, so a near-empty pane keeps the comparison it always had.
+pane_body() {  # <tail40>
+  local body
+  body=$(printf '%s' "$1" | grep -v '^[[:space:]]*$' \
+    | awk -v n="$PANE_FOOTER_LINES" '{ l[NR] = $0 } END { for (i = 1; i <= NR - n; i++) print l[i] }')
+  if [ -n "$body" ]; then printf '%s' "$body"; else printf '%s' "$1"; fi
+}
+
 # window_is_busy: 0 (busy) iff the task's harness is actively working. Prefers
 # a backend's native semantic busy state (fm_backend_busy_state - herdr's
 # agent.get; herdr-addendum "busy state" row, "the first backend where
@@ -294,7 +314,7 @@ window_is_busy() {  # <window> <tail40>
     busy) return 0 ;;
     idle) return 1 ;;
     *)
-      printf '%s' "$tail40" | grep -v '^[[:space:]]*$' | tail -6 | grep -qiE "$BUSY_REGEX"
+      printf '%s' "$tail40" | grep -v '^[[:space:]]*$' | tail -"$PANE_FOOTER_LINES" | grep -qiE "$BUSY_REGEX"
       ;;
   esac
 }
@@ -1482,7 +1502,7 @@ EOF
       continue
     fi
     tail40=$(fm_backend_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" 2>/dev/null) || continue
-    h=$(printf '%s' "$tail40" | hash_pane)
+    h=$(pane_body "$tail40" | hash_pane)
     key=$(printf '%s' "$w" | tr ':/.' '___')
     hf="$STATE/.hash-$key"
     cf="$STATE/.count-$key"
