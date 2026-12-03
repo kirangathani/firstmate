@@ -1322,11 +1322,13 @@ EOF
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
-# In-window teardown and rename (bin/fm-crewmate-teardown.sh,
-# bin/fm-crewmate-rename.sh). Every ship or scout pane gets `crewmate-teardown`
-# and `crewmate-rename` on its PATH, shims for exactly this task, so the captain
-# can type `! crewmate-teardown` (the ordinary guarded teardown, then back to
-# the pipeline view) or `! crewmate-rename <name>` (a new display name) in the
+# In-window teardown, rename and push authority (bin/fm-crewmate-teardown.sh,
+# bin/fm-crewmate-rename.sh, bin/fm-authority.sh). Every ship or scout pane gets
+# `crewmate-teardown`, `crewmate-rename` and `authorise-crewmate-push` on its
+# PATH, shims for exactly this task, so the captain can type
+# `! crewmate-teardown` (the ordinary guarded teardown, then back to the
+# pipeline view), `! crewmate-rename <name>` (a new display name) or
+# `! authorise-crewmate-push` (a signed grant to push its PR branch) in the
 # worker's prompt. Each script re-proves the pane and worktree are this task's
 # before acting. Same ownership and
 # permission rules as the shims above, removed with $TASK_TMP at teardown.
@@ -1351,6 +1353,14 @@ EOF
 exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") $(shell_quote "$FM_ROOT/bin/fm-crewmate-rename.sh") $(shell_quote "$ID") "\$1"
 EOF
   chmod 755 "$CREW_BIN/crewmate-rename"
+  cat > "$CREW_BIN/authorise-crewmate-push" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window push authority for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! authorise-crewmate-push\` in this window; see bin/fm-authority.sh.
+[ \$# -eq 0 ] || { echo "authorise-crewmate-push takes no arguments" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-authority.sh") in-window-push-pr $(shell_quote "$ID")
+EOF
+  chmod 755 "$CREW_BIN/authorise-crewmate-push"
 fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
@@ -1703,6 +1713,11 @@ META_WINDOW=$T
   fi
 } > "$STATE/$ID.meta"
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
+# bin/fm-send.sh's send ledger exists from dispatch, so an empty one means
+# firstmate sent this task nothing rather than a task older than the ledger,
+# which is what lets bin/fm-nm-conversation.mjs call the captain's turns
+# verified. Created, never truncated: a respawn keeps the sends it recorded.
+[ -e "$STATE/$ID.sends" ] || : > "$STATE/$ID.sends"
 
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")

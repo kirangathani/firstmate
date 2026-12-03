@@ -1,0 +1,24 @@
+run:
+  id: "01KZRQJJ2JX66ECFBTNPKPSKGH"
+  branch: fm/eln-drop-variables-w7
+  status: running
+  head: a316b52d
+  pr: "https://github.com/kirangathani/eln/pull/19"
+  findings: 2 awaiting
+  steps[9]{step,status,findings,duration_ms}:
+    intent,awaiting_approval,2,183573
+    rebase,pending,0,0
+    review,pending,0,0
+    test,pending,0,0
+    document,pending,0,0
+    lint,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+gate:
+  step: intent
+  status: awaiting_approval
+  summary: 2 captain decision(s) not reflected in the decision records
+  findings[2]{id,severity,file,action,description}:
+    decision-record-1,warning,docs/plan.md,auto-fix,"Decision record docs/plan.md does not reflect this decision: marking also from the CLI. Source: captain, turn 2: \"We still need the CLI command\". Update the record to state the decision; it is already made, so do not ask for it again."
+    decision-record-2,info,,no-op,"The dispatcher's brief (Gate decisions) does not reflect this decision: marking also from the CLI. Source: captain, turn 2: \"We still need the CLI command\". Update the record to state the decision; it is already made, so do not ask for it again."

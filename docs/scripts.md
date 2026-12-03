@@ -33,6 +33,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
 | `fm-continuity-pretool-check.sh` | Narrow Claude recovery gate when in-flight work has no live watcher lock (docs/arm-pretool-check.md) |
 | `fm-continuity-command-policy.mjs` | Semantic owner of Claude continuity-gate fleet-command classification (docs/arm-pretool-check.md) |
+| `fm-nm-conversation.mjs` | Build the redacted captain/dispatcher conversation `fm-nm-attach.sh` hands to `no-mistakes axi run --conversation` |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
 | `fm-home-seed.sh`        | Transactionally provision a secondmate home and maintain `data/secondmates.md`       |
 | `fm-spawn.sh`            | Spawn crewmates, scouts, `id=repo` batches, and secondmates on the resolved harness and runtime backend |
@@ -101,6 +102,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-supersession-verify.sh` | Decide in CI which approvals a PR's body carries a valid signature for, reading that body live because an approval always arrives after the check first ran |
 | `fm-supersession-attest-lib.sh` | Own the attestation's signed payload, entry token, and published line grammar, shared by signer and verifier; its HMAC domain and published key are separate from the CI waiver's |
 | `fm-review-attest.sh`   | Prove from the pipeline's own database that its review step completed on a PR's exact head commit, then sign that fact under its own payload domain and publish one line into the PR body so a project's own AI review can skip it |
+| `fm-authority.sh`        | Record the captain's mid-task grant of a testing skip, a push of the worker's PR branch (`! authorise-crewmate-push` in its window), or a push to the default branch, and let a worker verify it read-only |
 | `fm-ci-waiver.sh`        | Generate, publish, sign, and (as `waive`) issue from the worker's own request the CI testing waiver, refusing to sign for a task the captain did not dispatch with a CI skip or for a repository that task does not push to |
 | `fm-ci-waiver-verify.sh` | Decide in CI whether a published waiver line covers the pull request's current head commit |
 | `fm-ci-waiver-lib.sh`    | Own the waiver's signed payload, per-repository key derivation, published line grammar, and constant-time comparison, shared by signer and verifier |

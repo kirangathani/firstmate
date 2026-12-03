@@ -123,6 +123,19 @@ test_no_profile_keeps_claude_launch_unchanged() {
   pass "no --model/--effort records defaults and keeps the claude launch byte-identical"
 }
 
+test_spawn_creates_an_empty_send_ledger() {
+  local rec id status
+  id=send-ledger-z1
+  rec=$(make_spawn_case send-ledger claude "$id")
+  read_case_record "$rec"
+  run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" >/dev/null
+  status=$?
+  expect_code 0 "$status" "claude spawn should succeed"
+  assert_present "$HOME_DIR/state/$id.sends" "spawn left no send ledger, so the task's captain turns would read as unverified"
+  [ ! -s "$HOME_DIR/state/$id.sends" ] || fail "a fresh task's send ledger is not empty"
+  pass "spawn creates an empty send ledger, so a task firstmate never steered still verifies the captain's turns"
+}
+
 test_active_dispatch_profile_requires_explicit_harness_for_ship() {
   local rec id out status
   id=profile-required-ship-z11
@@ -385,6 +398,7 @@ test_active_dispatch_profile_does_not_block_secondmate_launch() {
 }
 
 test_no_profile_keeps_claude_launch_unchanged
+test_spawn_creates_an_empty_send_ledger
 test_active_dispatch_profile_requires_explicit_harness_for_ship
 test_active_dispatch_profile_requires_explicit_harness_for_scout
 test_active_dispatch_profile_allows_explicit_harness
