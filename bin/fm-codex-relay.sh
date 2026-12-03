@@ -33,6 +33,9 @@
 #         3  read-only: another live session holds this home's session lock
 #         4  away mode is active; the away-mode daemon owns supervision
 #       --quiet prints nothing on exit 0 and on exit 4.
+#   fm-codex-relay.sh status
+#       Print "relay: watching for <thread> (pid <n>)" and exit 0 while a relay
+#       is live for this home, else exit 1. Read-only: it never starts one.
 #   fm-codex-relay.sh run <thread> <holder-pid> <holder-ticks>
 #       Internal: the relay loop itself, started by ensure.
 #
@@ -302,6 +305,14 @@ run() {
   printf '%s\t%s\t%s' "$THREAD" "$HOLDER" "$HOLDER_TICKS" > "$TARGET.tmp.$$" && mv -f "$TARGET.tmp.$$" "$TARGET"
   log "started for thread=$THREAD holder=$HOLDER"
   WATCH_OUT=$(mktemp "${TMPDIR:-/tmp}/fm-codex-relay.XXXXXX") || exit 1
+  # X mode's watcher cadence lives in config/x-mode.env and every watcher must
+  # inherit it; this relay starts from a hook, not from a shell that sourced it.
+  if [ -f "$CONFIG/x-mode.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$CONFIG/x-mode.env" || log "could not source $CONFIG/x-mode.env"
+    set +a
+  fi
   relay_pending_queue || true
 
   while :; do
@@ -352,8 +363,15 @@ run() {
   done
 }
 
+status() {
+  local pid
+  pid=$(live_relay_pid) || return 1
+  printf 'relay: watching for %s (pid %s)\n' "$(cut -f1 "$TARGET" 2>/dev/null)" "$pid"
+}
+
 case "${1:-}" in
   ensure) shift; ensure "$@"; exit $? ;;
+  status) status; exit $? ;;
   run) shift; run "$@" ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;

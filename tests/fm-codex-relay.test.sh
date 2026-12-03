@@ -226,6 +226,21 @@ test_foreign_watcher_is_waited_out_and_its_unread_wake_relayed() {
   pass "a watcher already holding the singleton is waited out, and the wake it caught is relayed"
 }
 
+test_checkpoint_defers_to_a_live_relay_and_never_starts_one() {
+  local home
+  home=$(make_home checkpoint)
+  start_holder "$home" '
+    "$1/bin/fm-watch-checkpoint.sh" --seconds 1 > "$FM_HOME/before.out" 2>&1
+    "$1/bin/fm-codex-relay.sh" ensure --quiet --thread thread-cp
+    "$1/bin/fm-watch-checkpoint.sh" --seconds 1 > "$FM_HOME/after.out" 2>&1; echo "rc=$?" >> "$FM_HOME/after.out"'
+  wait_for 60 grep -q '^rc=' "$home/after.out" || fail "checkpoint beside the relay did not finish"
+  assert_contains "$(cat "$home/before.out")" "checkpoint: no actionable wake within 1s" "a checkpoint with no relay changed behaviour"
+  [ ! -s "$home/queued.log" ] || fail "a checkpoint queued a message"
+  assert_contains "$(cat "$home/after.out")" "checkpoint: not needed - relay: watching for thread-cp" "checkpoint did not defer to the live relay"
+  assert_contains "$(cat "$home/after.out")" "rc=0" "deferring to the relay was reported as a failure"
+  pass "a checkpoint defers to a live relay and never starts one itself"
+}
+
 test_away_mode_and_missing_thread_and_empty_fleet() {
   local home out status
   home=$(make_home afk)
@@ -260,4 +275,5 @@ test_inherited_thread_variable_alone_is_not_trusted_from_a_worker_pane
 test_lock_moving_stops_the_relay_and_its_messages
 test_new_thread_replaces_the_relay
 test_foreign_watcher_is_waited_out_and_its_unread_wake_relayed
+test_checkpoint_defers_to_a_live_relay_and_never_starts_one
 test_away_mode_and_missing_thread_and_empty_fleet

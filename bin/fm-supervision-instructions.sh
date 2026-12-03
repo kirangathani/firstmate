@@ -146,7 +146,7 @@ repair_line() {
       printf '%s%s\n' "$prefix" 'repair missing watcher supervision by issuing six waiting arms in one reply, each its own Claude Code Monitor at the 1800000ms maximum described exactly as "dormant arm <N>" and running bin/fm-watch-arm.sh --dormant <N> 2>&1 with the same number, never shell &.'
       ;;
     codex)
-      printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds ' "$checkpoint_seconds" '.'
+      printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with the wake relay: run bin/fm-codex-relay.sh ensure once, which returns at once and reports why if it cannot start; only if it reports codex queue unavailable, repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds ' "$checkpoint_seconds" '.'
       ;;
     pi)
       printf '%s%s%s%s%s%s\n' "$prefix" 'repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi, or restart Pi with -e ' "$pi_turnend_ext" ' -e ' "$pi_ext" ' if the extensions are not loaded.'
@@ -169,7 +169,7 @@ ordinary_wake_line() {
       printf '%s\n' '- Ordinary wake: a waiting arm has already taken the watcher; do not arm, just handle the wake. Refill only when the turn-end guard asks or a watch reports its own expiry.'
       ;;
     codex)
-      printf '%s\n' '- Ordinary wake: take the next foreground bin/fm-watch-checkpoint.sh checkpoint as directed below.'
+      printf '%s\n' '- Ordinary wake: the wake relay already keeps watching; drain, handle the wake, and end the turn. Do not start a watcher or checkpoint.'
       ;;
     pi)
       printf '%s\n' '- Ordinary wake: the Pi extension already owns watcher continuity; do not arm another cycle.'
