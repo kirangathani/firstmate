@@ -28,7 +28,7 @@
 # arm and a Bash-issued one cannot. Only the Claude registration passes it.
 # The rule is further scoped to a tool name that is empty or Bash, so a future
 # wildcard registration cannot deny the Monitor it recommends.
-# That scoping is not enough: Claude Code 2.1.327 also runs a Monitor's command
+# That scoping is not enough: Claude Code 2.1.327 and 2.1.335 also run a Monitor's command
 # through the Bash-matcher hooks as tool_name "Bash", with the Monitor's own
 # tool_use_id and a tool_input indistinguishable from a real Bash call.
 # So a steer deny is kept only when the session transcript names that

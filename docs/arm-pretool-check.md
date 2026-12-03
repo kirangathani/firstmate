@@ -150,7 +150,7 @@ A nested execution counts: `bash -c 'bin/fm-send.sh a b'`, a substitution, and a
 The rule is off unless the transport passes `--steer`, and `bin/fm-arm-pretool-check.sh` turns that on only when BOTH hold: the adapter passed `--claude`, and the payload's tool name is empty or `Bash`.
 `--claude` is the harness signal, because Monitor is Claude-only: codex, grok, opencode, and pi have no replacement to point at, so denying there would wedge them with no escape.
 The tool-name half keeps a wildcard registration from denying a `tool_name` `Monitor` event.
-It is not enough on its own, because Claude Code 2.1.327 also runs every Monitor's command through the Bash-matcher hooks as `tool_name` `Bash`, with a payload no field of which tells it from a real Bash call (evidence below).
+It is not enough on its own, because Claude Code 2.1.327 and 2.1.335 also runs every Monitor's command through the Bash-matcher hooks as `tool_name` `Bash`, with a payload no field of which tells it from a real Bash call (evidence below).
 So on stdin a would-be `steer-under-bash` deny for a payload carrying a `tool_use_id` stands only when the session transcript at `transcript_path` names the call with that id `Bash`.
 A payload with no `tool_use_id` is no shape a Monitor has ever delivered, so it is decided by its own tool name as before.
 A call named `Monitor`, or one whose name cannot be read within the bounded wait of `FM_ARM_TOOL_LOOKUP_TRIES` polls 50ms apart (default 60, so 3s), is re-decided without the steer rule, so a Monitor is never denied for want of proof and every watcher rule still applies to it.
@@ -188,6 +188,31 @@ A Monitor running `bin/fm-send.sh probe-id "hello" 2>&1` ran, a Bash call runnin
 The payloads and transcript lines of that run are the fixtures in `tests/fixtures/claude-monitor-hook/`.
 
 The `2>&1` deny was the same cause from the other side: the protocol emits `bin/fm-watch-arm.sh --dormant <N> 2>&1` because Monitor delivers only stdout lines as notifications, and the redirection rule now exempts exactly `2>&1`, which merges stderr into that stream and can hide nothing.
+
+### Evidence: unchanged on Claude Code 2.1.335, 2026-12-03
+
+Rechecked with `claude --version` reporting `2.1.335 (Claude Code)`, in four throwaway scratch homes holding only the two guard files, a payload logger under no matcher, `Bash`, and `Monitor`, and dummy `bin/fm-send.sh`, `bin/fm-ack.sh`, and `bin/fm-watch-arm.sh` that only append to a sentinel; no live home, worker, or watcher was involved.
+One home held main's guard and one this branch's, and the same `claude -p` prompt in each issued five Monitors and two Bash calls.
+
+| Call | main | this branch |
+| --- | --- | --- |
+| Monitor `bin/fm-send.sh probe-id "hello" 2>&1` | denied `steer-under-bash` | ran |
+| Monitor `bin/fm-ack.sh probe-id "acked" 2>&1` | denied `steer-under-bash` | ran |
+| Monitor `bin/fm-watch-arm.sh --dormant 1 2>&1` | denied `watcher-redirection` | ran |
+| Monitor `bin/fm-watch-arm.sh --dormant 2 >/dev/null 2>&1` | denied `watcher-redirection` | denied `watcher-redirection` |
+| Monitor `FM_HOME=/tmp/x bin/fm-send.sh probe-id prefixed 2>&1` | denied `steer-under-bash` | ran |
+| Bash `bin/fm-send.sh probe-id bash-hello` | denied `steer-under-bash` | denied `steer-under-bash` |
+| Bash `bin/fm-ack.sh probe-id bash-ack` | denied `steer-under-bash` | denied `steer-under-bash` |
+
+Main's sentinel stayed empty; this branch's held exactly the four allowed calls.
+
+- Every Monitor still fired one `tool_name` `Monitor` event and one `tool_name` `Bash` event sharing a `tool_use_id`, with the same top-level keys as on 2.1.327 and a Bash-matched `tool_input` of only `command` and `description`.
+- The relative order of the `Bash`-matched and `Monitor`-matched events varied between calls, so a Monitor-matcher hook still cannot mark the id first.
+- On 2.1.335 a real Bash call's `tool_input` also carried a model-written `description`, so that field distinguishes nothing.
+- Every event of the session carried one `session_id` and one `prompt_id`, so turn identity distinguishes nothing either.
+- The transcript's `tool_use` line, stamped `"version":"2.1.335"`, named each call `Monitor` or `Bash` correctly, and a hook polling for it found it 63-95ms after it started, well inside the default 3s wait.
+- The fallback was tested by running this branch's guard with `FM_ARM_TOOL_LOOKUP_TRIES=0`: the Bash-issued `bin/fm-send.sh probe-id bash-hello` then RAN.
+- So when the transcript cannot be read in time, the steer rule steps aside for a real Bash call too; that is the deliberate cost of never denying a Monitor without proof, and every watcher rule still applies.
 
 ## Stable reason codes
 
