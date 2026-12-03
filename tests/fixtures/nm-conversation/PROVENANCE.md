@@ -10,7 +10,7 @@ How each input reached the window:
 | Turn (in order) | Path | Recorded shape |
 | --- | --- | --- |
 | the brief | launch argument | plain string, `origin.kind: human` |
-| "Firstmate here with a scope change..." (378 characters) | the real `bin/fm-send.sh`, against a fixture home | plain string, `origin.kind: human` |
+| "Firstmate here with a scope change..." (360 characters) | the real `bin/fm-send.sh`, against a fixture home | plain string, `origin.kind: human` |
 | "Also keep the TypeError..." | `tmux send-keys -l`, as the captain typing | plain string, `origin.kind: human` |
 | "Okay so I have thought about this again..." | `tmux paste-buffer -p`, as a dictation paste | plain string, `origin.kind: human` |
 | "For context only, here is the email: ..." | typed text around a bracketed paste of a multi-line email | the email inside `<pasted_content id="...">` |
