@@ -85,6 +85,9 @@ if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then
   [ -n "$fixture" ] && cat "$fixture"
   exit "\$(cat "$dir/status.rc")"
 fi
+case " \$* " in
+  *" --help "*) [ ! -f "$dir/help.stdout" ] || cat "$dir/help.stdout"; exit 0 ;;
+esac
 case "\${2:-}" in
   run|respond) [ ! -f "$dir/\$2.stdout" ] || cat "$dir/\$2.stdout" ;;
   *) exit 2 ;;
@@ -182,6 +185,63 @@ test_the_hold_uses_a_long_wait_and_the_pinned_intent() {
   assert_not_contains "$invocations" 'Not part of the intent' "the intent ran past the Task section"
   assert_not_contains "$invocations" '--yes' "the hold must never pass --yes"
   pass "attach: the hold runs with a multi-hour wait, the pinned intent, and no --yes"
+}
+
+# A conversation case: meta for a claude task in the case worktree, and one
+# synthetic session transcript holding a captain turn, under <dir>/claude.
+make_conversation_case() {  # <slug> -> echoes the case dir
+  local dir mangled
+  dir=$(make_case "$1" "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  fm_write_meta "$dir/home/state/$FIXTURE_TASK.meta" "worktree=$dir/repo" "harness=claude" "spawned_at=0"
+  mangled=$(printf '%s' "$dir/repo" | sed 's/[^A-Za-z0-9]/-/g')
+  mkdir -p "$dir/claude/projects/$mangled"
+  printf '%s\n' '{"type":"user","timestamp":"2026-12-01T10:00:00.000Z","origin":{"kind":"human"},"message":{"role":"user","content":"We still need the CLI marking door."}}' \
+    > "$dir/claude/projects/$mangled/s1.jsonl"
+  printf '%s\n' "$dir"
+}
+
+test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag() {
+  local dir invocations file
+  dir=$(make_conversation_case conversation-on)
+  printf '      --conversation string   JSON Lines file of captain/dispatcher turns\n' > "$dir/help.stdout"
+  CLAUDE_CONFIG_DIR="$dir/claude" run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  invocations=$(cat "$dir/invocations")
+  assert_contains "$invocations" '--conversation '"$dir/tmp/nm-attach-" "the run was not handed the built conversation"
+  file=$(printf '%s\n' "$invocations" | sed -n 's/.*--conversation \([^ ]*conversation.jsonl\).*/\1/p' | head -1)
+  assert_grep 'We still need the CLI marking door.' "$file" "the conversation file lacks the captain's turn"
+  [ "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 600 ] || fail "the conversation file must be private (0600)"
+  pass "attach: the built conversation reaches a no-mistakes that knows --conversation"
+}
+
+test_an_older_no_mistakes_runs_without_the_conversation() {
+  local dir invocations
+  dir=$(make_conversation_case conversation-off)
+  : > "$dir/help.stdout"
+  CLAUDE_CONFIG_DIR="$dir/claude" run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  invocations=$(cat "$dir/invocations")
+  assert_contains "$invocations" 'axi run --intent' "the run did not start"
+  assert_not_contains "$invocations" 'run --intent Make the uploader retry a transient 503 so a batch is never lost. --conversation' \
+    "an older no-mistakes was handed a flag it would refuse"
+  assert_grep 'conversation not passed' "$dir"/tmp/nm-attach-*/nm-attach-*.log "the attach log must say why the conversation was not passed"
+  pass "attach: an older no-mistakes runs on the intent alone"
+}
+
+test_await_hands_decision_record_findings_to_the_worker() {
+  local dir out records
+  dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on an intent gate"
+  records=$(printf '%s\n' "$out" | grep 'conversation outran' || true)
+  assert_contains "$records" 'outran: decision-record-1.' "the repository record gap was not routed"
+  assert_not_contains "$records" 'decision-record-2' "the brief's gap, which no repository commit reaches, was routed to the worker"
+  assert_contains "$records" 'do not ask him' "the worker was not told the captain already decided"
+  assert_contains "$records" "commit that on fm/$FIXTURE_TASK, and re-attach with" "the worker was not told to commit the record update itself and re-attach"
+  assert_not_contains "$out" '--action fix' "a decision-record gap was handed to a fix response, which no-mistakes no longer has"
+  assert_not_contains "$out" '--instructions' "a decision-record gap was routed to a removed fix-round flag"
+  assert_not_contains "$out" 'to the captain in this window now' "an already-made decision was routed back to the captain"
+  pass "await: decision-record findings go to the worker's own commit, never a fixer or the captain"
 }
 
 test_the_recorded_pid_is_the_hold_even_with_job_control_on() {
@@ -1248,6 +1308,9 @@ test_scripts_are_shellcheck_clean() {
 
 test_returns_immediately_while_the_hold_still_blocks
 test_the_hold_uses_a_long_wait_and_the_pinned_intent
+test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag
+test_an_older_no_mistakes_runs_without_the_conversation
+test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable
 test_a_parked_gate_opens_a_keyed_decision

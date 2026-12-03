@@ -1389,6 +1389,9 @@ cleanup_firstmate_home_children() {
         safe_rm_rf_child_worktree "$child_wt" "$child_proj"
       fi
     fi
+    # bin/fm-send.sh's send ledger, on its own line so it never collides
+    # with edits to the long list below.
+    rm -f "$sub_state/$child_id.sends"
     remove_grok_turnend_auth "$sub_state" "$child_id"
     remove_pr_poll_artifacts "$sub_state" "$child_id" || return 1
     rm -f "$sub_state/$child_id.status" "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.meta" "$sub_state/$child_id.pi-ext.ts" "$sub_state/$child_id.grok-turnend-token" "$sub_state/$child_id.acted" "$sub_state/$child_id.stale-base-ack" "$sub_state/$child_id.monitor-exempt" "$sub_state/$child_id.upstream-wait" "$sub_state/$child_id.captain-pause" "$sub_state/$child_id.captain-blockers" "$sub_state/$child_id.captain-blockers.tmp" "$sub_state/.upstream-rechecked-$child_id" "$sub_state/.unactioned-$child_id" "$sub_state/$child_id.nm-progress" "$sub_state/$child_id.nm-stall-ack" "$sub_state/$child_id.nm-questions" "$sub_state/$child_id.worker-wake" "$sub_state/$child_id.merge-green-rounds"
@@ -1594,6 +1597,8 @@ if [ "$KIND" = secondmate ]; then
 fi
 remove_grok_turnend_auth "$STATE" "$ID"
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
+# bin/fm-send.sh's send ledger, on its own line for the same reason as above.
+rm -f "$STATE/$ID.sends"
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"

@@ -292,6 +292,17 @@ else
   # turn before its busy footer shows. Pause so an immediate peek catches the
   # crewmate actually working instead of the stale idle pane. FM_SEND_SETTLE=0
   # disables it. Scoped to this path only, never the shared submit core.
+  # Send ledger: one "<epoch>\t<sha256>" line per message submitted to a task,
+  # the digest of its whitespace-collapsed text. bin/fm-nm-conversation.mjs
+  # matches crewmate transcript turns against it, so a line firstmate typed into
+  # the pane is attributed to the dispatcher rather than read as the captain's.
+  # The digest, not the text, is kept: the transcript already holds the text.
+  if [ -n "$TARGET_META" ]; then
+    _fm_send_sha=$(printf '%s' "$MESSAGE" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//' \
+      | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1) || _fm_send_sha=
+    [ -z "$_fm_send_sha" ] \
+      || printf '%s\t%s\n' "$(date +%s)" "$_fm_send_sha" >> "$STATE/$(basename "$TARGET_META" .meta).sends" 2>/dev/null || true
+  fi
   [ "${FM_SEND_SETTLE:-1}" = 0 ] || sleep "${FM_SEND_SETTLE:-1}"
 fi
 
