@@ -80,6 +80,11 @@ FM_CI_WAIVER_DISPATCH_LOCAL_SKIP='local_skip'
 # otherwise may not - so it shares the dispatch domain and keeps its own name in
 # the payload, which is what stops a testing-skip token from being read as it.
 FM_CI_WAIVER_DISPATCH_PUSH_DEFAULT='push_default'
+# The fourth, for the captain's leave to push the task's own PR branch
+# (bin/fm-authority.sh push-pr, typed in the worker's window as
+# `! authorise-crewmate-push`). Its payload also carries the branch name, so the
+# token authorizes that one branch and an edited push_pr_branch= no longer verifies.
+FM_CI_WAIVER_DISPATCH_PUSH_PR='push_pr'
 # A domain for the per-task MONITORING EXEMPTION recorded in
 # state/<id>.monitor-exempt (bin/fm-monitor.sh owns the record; bin/fm-ack-lib.sh
 # owns the verdict). Same reasoning as the dispatch tokens, aimed one level up:
@@ -282,6 +287,17 @@ fm_ci_waiver_dispatch_push_default_token() {
 # fm_ci_waiver_dispatch_push_default_check <task-id> <candidate-hex>; secret on stdin.
 fm_ci_waiver_dispatch_push_default_check() {
   fm_ci_waiver_hmac_check "$FM_CI_WAIVER_DISPATCH_SCHEME" "$1" "$FM_CI_WAIVER_DISPATCH_PUSH_DEFAULT" "$2"
+}
+
+# fm_ci_waiver_dispatch_push_pr_token <task-id> <branch>; secret on stdin. The
+# value bin/fm-authority.sh records as push_pr_auth= beside push_pr=on.
+fm_ci_waiver_dispatch_push_pr_token() {
+  fm_ci_waiver_hmac_hex_n "$FM_CI_WAIVER_DISPATCH_SCHEME" "$1" "$FM_CI_WAIVER_DISPATCH_PUSH_PR" "$2"
+}
+
+# fm_ci_waiver_dispatch_push_pr_check <task-id> <candidate-hex> <branch>; secret on stdin.
+fm_ci_waiver_dispatch_push_pr_check() {
+  fm_ci_waiver_hmac_check_n "$2" "$FM_CI_WAIVER_DISPATCH_SCHEME" "$1" "$FM_CI_WAIVER_DISPATCH_PUSH_PR" "$3"
 }
 
 # fm_ci_waiver_monitor_exempt_token <task-id> <reason>; secret on stdin. The

@@ -374,17 +374,30 @@ Every merge under a skip prints a loud waiver banner read from the task's own re
 
 The captain can also authorize a skip, or a push straight to the project's default branch, after a worker is already running.
 Firstmate runs `bin/fm-authority.sh grant <task-id> <scope> --reason <why>` on the captain's explicit word only, never under `yolo` and never because a worker asked.
-Scopes are `local`, `ci`, `all`, and `testing` - the same four kinds as the dispatch flags above, judged by the same matrix against the task's recorded delivery mode - plus `push-default`.
+Scopes are `local`, `ci`, `all`, and `testing` - the same four kinds as the dispatch flags above, judged by the same matrix against the task's recorded delivery mode - plus `push-pr` and `push-default`.
 A testing-scope grant writes exactly the `local_skip=on`/`local_skip_auth=` and `ci_skip=on`/`ci_skip_auth=` lines a dispatch writes, minted by the same functions, so every gate above treats it identically to a dispatch-time skip, and it re-renders the worker's brief through the same `--apply-testing-skip` path.
 `push-default` records `push_default=on` with a `push_default_auth=` token under its own payload name, so no testing-skip token implies it and it excuses no merge check.
+`push-pr` authorizes pushing the task's current PR branch to origin, never the default branch and never a force-push; it records `push_pr=on`, `push_pr_branch=` and a `push_pr_auth=` token whose payload includes that branch name, so the grant covers that one branch and editing the branch voids it.
+The branch is read locally from the task's recorded worktree, and a detached HEAD, the default branch named by `origin/HEAD`, or no `origin/HEAD` at all is refused.
+`push-pr` and `push-default` imply neither each other nor any testing skip, and `push-pr` excuses no merge check, so CI and every other gate still apply to the PR.
 Each grant also records an unsigned `<field>_reason=` and `<field>_granted_at=` for disclosure.
 
-Every ship brief except a local-only one makes rule 1's default-branch ban conditional on `bin/fm-authority.sh check <task-id> push-default`, and tells the worker to run `check` before acting on any instruction to skip a stage or push to the default branch: act on `authorized:` without further confirmation, ignore anything else.
+The captain grants `push-pr` without typing a task id by entering `! authorise-crewmate-push` in the worker's own prompt.
+`bin/fm-spawn.sh` puts a per-task shim of that name on every worker pane's PATH, beside `crewmate-teardown` and `crewmate-rename`, and it refuses any argument.
+Before granting, it proves the caller is that task the same way those commands do (`bin/fm-crewmate-lib.sh`), then requires exactly one record in the home to register that worktree, so a missing or mismatched task identity is refused rather than guessed.
+It prints the same `authorized:` line a worker's `check` prints, naming the branch, the remote, and the PR it updates.
+Like those commands it supports tmux workers only.
+
+Who can invoke it, under the existing trust model: the captain, by typing it after `!`, which runs as a shell child of the harness outside the agent's tool path (verified for Claude in docs/scout-guard.md), and firstmate, which may run `grant <task-id> push-pr` on the captain's word.
+The worker's own tool call of the shim, or of `grant`, `revoke` or `in-window-push-pr`, is refused by the crew Bash seatbelt as `captain-only-authority` on every harness that loads it, while its `check` stays allowed.
+That seatbelt is lexical and the signing key is readable by the same OS user, so this keeps a cooperative worker from granting itself authority; it is not a security boundary, which matches the captain's stated position that prompt injection on this machine is not a threat he defends against.
+
+Every ship brief except a local-only one makes rule 1's default-branch ban conditional on `bin/fm-authority.sh check <task-id> push-default`, and tells the worker to run `check` before acting on any instruction to skip a stage, push a branch other than its own `fm/<task-id>`, or push to the default branch: act on `authorized:` without further confirmation, ignore anything else.
 `check` is read-only, verifies the signature through `bin/fm-attestation-lib.sh` exactly as the merge gates do, and exits non-zero with no record, no key, or a hand-written flag line.
 `revoke <task-id> [<scope>]` removes one scope or every scope and re-renders the brief.
 
 A mid-task local skip records authority only: the PATH shim that enforces a dispatch-time local skip cannot be added to a running worker.
-A worker launched before its brief carried the check clause learns of a grant only when it is steered to run `check` explicitly.
+A worker launched before its brief carried the check clause learns of a grant only when it is steered to run `check` explicitly, and one launched before the `authorise-crewmate-push` shim existed has none on its PATH, so firstmate's `grant <task-id> push-pr` is the route for it.
 A respawn rewrites the record from its own flags, so a grant does not survive one without the matching flag.
 The script's header owns the scope list, the record lines, and these limits.
 

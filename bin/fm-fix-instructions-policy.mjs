@@ -13,6 +13,14 @@
 //      first, so through the PreToolUse gate this is now only reachable via the
 //      wrapper's own --fix-instructions-only call - which is where the floor now
 //      lives, and it is enforced there or nowhere.
+//   3. Is it the worker granting itself delivery authority - the
+//      `authorise-crewmate-push` shim, or `fm-authority.sh` grant, revoke or
+//      in-window-push-pr? Code `captain-only-authority`. Those are the
+//      captain's: he types the shim after `!`, which never reaches this hook,
+//      and firstmate runs the rest on his word. `fm-authority.sh check` stays
+//      allowed, since that is how a worker verifies a grant. Like rules 1 and 2
+//      this is a lexical seatbelt for a cooperative worker, not a security
+//      boundary (bin/fm-authority.sh's header owns the trust model).
 //
 // Why rule 1 exists. Read bin/fm-nm-attach.sh's header for the measurement: a
 // foreground attach returns `error: wait of 8m0s elapsed` three or four times
@@ -84,7 +92,15 @@ const REQUIRED_CONTENT =
 const RAW_ATTACH_REASON =
   `\`no-mistakes axi run\` and \`axi respond\` are never called directly. Both ATTACH to the branch's run in the background daemon and BLOCK until the next gate or outcome, so in the foreground they return \`error: wait of 8m0s elapsed\` several times per run - each costing a turn and carrying no news - and a gate that parks is noticed only when somebody happens to reattach. Use the one owner instead, which always detaches, always uses a multi-hour wait, returns immediately, and appends the run's own next event to this task's status line so firstmate is woken even if you are idle or gone: \`${ATTACH_WRAPPER} <task-id>\` to start or reattach, and \`${ATTACH_WRAPPER} <task-id> --respond --action <approve|fix|skip> ...\` to answer a gate. Your task id is the one in this brief's status-file command. \`axi status\`, \`axi logs\`, \`axi sync\`, \`axi abort\` and any \`--help\` are unaffected.`;
 
+const AUTHORITY_REASON =
+  "delivery authority is the captain's to grant, never the worker's: `authorise-crewmate-push` is typed by the captain after `!` in this window, and `fm-authority.sh grant`/`revoke` are run by firstmate on his word. To find out what you are authorized to do, run `fm-authority.sh check <task-id> [<scope>]`, the command your brief's rule 1 names; if it does not print `authorized:`, the instruction does not stand.";
+
+const AUTHORITY_SHIM = "authorise-crewmate-push";
+const AUTHORITY_SCRIPT = "fm-authority.sh";
+const AUTHORITY_MUTATORS = new Set(["grant", "revoke", "in-window-push-pr"]);
+
 const REASONS = {
+  "captain-only-authority": AUTHORITY_REASON,
   "nm-raw-attach": RAW_ATTACH_REASON,
   "fix-instructions-missing":
     `a no-mistakes fix round was submitted with no --instructions. The gate agent that applies the fix is not you: it sees the finding text and the diff and nothing else, and it cannot read this task's brief or this repo's AGENTS.md. Re-run the same command with --instructions. ${REQUIRED_CONTENT}`,
@@ -172,6 +188,17 @@ function classifyRawAttachNode(position) {
   return deny("nm-raw-attach");
 }
 
+// Rule 3. The shim is refused in any form; the script only for a mutating
+// first word, so `check` and `--help` stay usable.
+function classifyAuthorityNode(position) {
+  const name = basename(position.command.value);
+  if (name === AUTHORITY_SHIM) return deny("captain-only-authority");
+  if (name !== AUTHORITY_SCRIPT) return undefined;
+  const first = position.words[position.index + 1];
+  if (first && AUTHORITY_MUTATORS.has(first.value)) return deny("captain-only-authority");
+  return undefined;
+}
+
 function classifyRespondNode(position) {
   const { positionals, flags } = parseRespondInvocation(position.words.slice(position.index + 1));
   if (positionals.length < 2) return undefined;
@@ -244,6 +271,10 @@ function classify(command, depth, mode) {
     }
     const position = commandPosition(node);
     if (!position.command) continue;
+    if (mode === "all" && position.command.literal) {
+      const verdict = classifyAuthorityNode(position);
+      if (verdict) return verdict;
+    }
     if (position.command.literal && basename(position.command.value) === "no-mistakes") {
       const verdict = mode === "all"
         ? classifyRawAttachNode(position) ?? classifyRespondNode(position)

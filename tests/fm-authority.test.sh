@@ -13,6 +13,9 @@
 #   (f) check is read-only and exits non-zero with no record or no key
 #   (g) grant refuses what the delivery mode cannot honour, and non-ship tasks
 #   (h) every non-local-only ship brief carries the check clause in rule 1
+#   (i) push-pr names the worktree's own branch, refuses the default branch, a
+#       detached HEAD and an unknown default, implies and is implied by nothing,
+#       and is revoked on its own (the in-window path is tests/fm-authorise-crewmate-push.test.sh)
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -193,7 +196,7 @@ test_grant_rewrites_the_brief_and_every_brief_carries_the_clause() {
     fi
     grep -q "Never push to the default branch unless .*fm-authority.sh' check t-a1 push-default" "$brief" \
       || fail "rule 1 is not conditional on the push-default check"
-    assert_grep "fm-authority.sh' check t-a1 <local|ci|push-default>" "$brief" "the brief lacks the standing check clause"
+    assert_grep "fm-authority.sh' check t-a1 <local|ci|push-pr|push-default>" "$brief" "the brief lacks the standing check clause"
   done
   home="$TMP_ROOT/brief-direct-PR"
   run_auth "$home" grant t-a1 ci --reason r >/dev/null || fail "grant failed"
@@ -201,6 +204,61 @@ test_grant_rewrites_the_brief_and_every_brief_carries_the_clause() {
   run_auth "$home" revoke t-a1 ci >/dev/null || fail "revoke failed"
   assert_no_grep 'CI waiver handshake' "$home/data/t-a1/brief.md" "the revoke did not rewrite the brief"
   pass "fm-authority: grant and revoke rewrite the brief, and ship briefs carry the check clause"
+}
+
+# pr_home <name> <mode>: a home whose task has a worktree on its PR branch and
+# an origin whose HEAD is main.
+pr_home() {
+  local home
+  home=$(make_home "$1" "$2")
+  fm_git_worktree "$home/project" "$home/wt" fm/t-a1 >/dev/null
+  git init -q --bare "$home/origin.git"
+  git -C "$home/project" remote add origin "$home/origin.git"
+  git -C "$home/project" push -q origin HEAD:main
+  git -C "$home/project" remote set-head origin main
+  printf 'worktree=%s\npr=https://github.com/example/p/pull/3\n' "$home/wt" >> "$home/state/t-a1.meta"
+  printf '%s\n' "$home"
+}
+
+test_push_pr_is_its_own_branch_bound_scope() {
+  local home out status
+  home=$(pr_home pushpr direct-PR)
+  run_auth "$home" grant t-a1 push-default --reason r >/dev/null || fail "grant push-default failed"
+  run_auth "$home" check t-a1 push-pr >/dev/null && fail "push-default implied push-pr"
+  out=$(run_auth "$home" grant t-a1 push-pr --reason "update the PR"); status=$?
+  expect_code 0 "$status" "grant push-pr failed"$'\n'"$out"
+  assert_contains "$out" "authorized: t-a1 push-pr - push branch fm/t-a1 to origin, updating PR https://github.com/example/p/pull/3; never the default branch, never a force-push - update the PR" \
+    "push-pr did not report exactly the push it authorizes"
+  assert_grep 'push_pr_branch=fm/t-a1' "$home/state/t-a1.meta" "push-pr did not record its branch"
+  run_auth "$home" revoke t-a1 push-default >/dev/null || fail "revoke push-default failed"
+  run_auth "$home" check t-a1 push-pr >/dev/null || fail "revoking push-default revoked push-pr"
+  run_auth "$home" check t-a1 push-default >/dev/null && fail "push-pr implied push-default"
+  run_auth "$home" check t-a1 ci >/dev/null && fail "push-pr implied a ci skip"
+  # A push-default token pasted as push-pr's does not verify.
+  sed -i "s/^push_pr_auth=.*/push_pr_auth=$(mint "$home" fm_ci_waiver_dispatch_push_default_token t-a1)/" "$home/state/t-a1.meta"
+  run_auth "$home" check t-a1 push-pr >/dev/null && fail "a push-default token verified as push-pr"
+  run_auth "$home" grant t-a1 push-pr --reason r >/dev/null || fail "re-grant push-pr failed"
+  run_auth "$home" revoke t-a1 push-pr >/dev/null || fail "revoke push-pr failed"
+  run_auth "$home" check t-a1 push-pr >/dev/null && fail "push-pr survived its revoke"
+  assert_no_grep 'push_pr' "$home/state/t-a1.meta" "revoke left push-pr lines behind"
+  pass "fm-authority: push-pr is bound to the worktree's branch and implied by no other scope"
+}
+
+test_push_pr_refuses_the_default_branch_and_unknown_default() {
+  local home out status
+  home=$(pr_home pushpr-main no-mistakes)
+  git -C "$home/wt" checkout -q -B main
+  out=$(run_auth "$home" grant t-a1 push-pr --reason r); status=$?
+  expect_code 1 "$status" "push-pr was granted on the default branch"$'\n'"$out"
+  assert_contains "$out" "push-pr never covers it" "the default-branch refusal did not say why"
+  git -C "$home/wt" checkout -q fm/t-a1
+  git -C "$home/project" remote set-head origin --delete
+  out=$(run_auth "$home" grant t-a1 push-pr --reason r); status=$?
+  expect_code 1 "$status" "push-pr was granted with no known default branch"$'\n'"$out"
+  home=$(pr_home pushpr-lo local-only)
+  out=$(run_auth "$home" grant t-a1 push-pr --reason r); status=$?
+  expect_code 1 "$status" "push-pr was granted on a local-only task"$'\n'"$out"
+  pass "fm-authority: push-pr refuses the default branch, an unknown default, and local-only tasks"
 }
 
 test_grant_then_check_passes
@@ -211,3 +269,5 @@ test_push_default_is_its_own_scope
 test_check_is_read_only_and_needs_key_and_record
 test_grant_refusals
 test_grant_rewrites_the_brief_and_every_brief_carries_the_clause
+test_push_pr_is_its_own_branch_bound_scope
+test_push_pr_refuses_the_default_branch_and_unknown_default

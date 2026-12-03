@@ -7,6 +7,7 @@
 #   fm-authority.sh grant <task-id> <scope> --reason <why>   captain-invoked; mints and records
 #   fm-authority.sh check <task-id> [<scope>]                worker-runnable, read-only
 #   fm-authority.sh revoke <task-id> [<scope>]               captain-invoked; no scope = every scope
+#   fm-authority.sh in-window-push-pr <task-id>               what `! authorise-crewmate-push` runs
 #
 # Scopes:
 #   local         skip the local no-mistakes pipeline (as spawn's --local-skip)
@@ -15,6 +16,36 @@
 #   testing       the most the task's delivery mode allows (as spawn's
 #                 --skip-testing); grant only
 #   push-default  push the branch straight to the project's default branch, no PR
+#   push-pr       push the task's current PR branch to origin (updating its PR),
+#                 never the default branch and never a force-push
+#
+# PUSH-PR AND `! authorise-crewmate-push`. The bare command the captain types in a
+# worker's own prompt grants push-pr and nothing else. bin/fm-spawn.sh puts a
+# per-task shim of that name on the worker pane's PATH with the id and home baked
+# in, so nothing is typed but the command. Before granting, in-window-push-pr
+# proves the caller is this task with bin/fm-crewmate-lib.sh's
+# fm_crewmate_verify_caller (pane is the task's own window, git top level is its
+# recorded worktree, worktree marker agrees), then requires that exactly one
+# record in this home registers that worktree and that it is this task, so a
+# missing or mismatched task identity is refused rather than guessed. The branch
+# is the worktree's current branch, read locally with no network: a detached
+# HEAD, or the default branch named by origin/HEAD (or no origin/HEAD at all), is
+# refused. That branch is recorded as push_pr_branch= and bound into the
+# push_pr_auth= signature, so the grant authorizes that one branch only.
+# push-default stays a separate, explicit `grant <id> push-default`: neither
+# scope implies the other. A `grant <id> push-pr` from firstmate resolves the
+# branch the same way from the recorded worktree.
+#
+# WHO CAN INVOKE IT. The captain, by typing it after `!`: a `!` command runs
+# outside the agent's tool path and never reaches its hooks (verified for claude
+# in docs/scout-guard.md). The worker's own tool call of the shim, or of grant or
+# revoke here, is refused by the crew Bash seatbelt
+# (bin/fm-fix-instructions-policy.mjs, code captain-only-authority) on every
+# harness that loads it (per-harness coverage: docs/fix-instructions-gate.md,
+# docs/scout-guard.md). That
+# seatbelt is lexical and the key is readable by the same OS user, so this is
+# the existing reliability model - the captain accepts that prompt injection is
+# not a threat here - not a security boundary.
 #
 # ONLY THE CAPTAIN AUTHORIZES. Firstmate runs grant and revoke on the captain's
 # explicit word, never on yolo and never at a worker's request. Nothing in the
@@ -46,6 +77,8 @@
 #   worker; nor does revoke remove one a dispatch installed.
 # - A worker launched before every brief carried the authority clause does not
 #   know to run check; steer it to run check explicitly.
+# - A worker launched before the authorise-crewmate-push shim existed has none
+#   on its PATH; `grant <id> push-pr` from firstmate is the route for it.
 # - A relaunch through bin/fm-spawn.sh rewrites the record from its own flags, so
 #   a mid-task grant does not survive a respawn without the matching flag.
 # - local-only tasks take no grant: they run no pipeline, have no CI, and never
@@ -75,7 +108,7 @@ die() { echo "error: $*" >&2; exit 1; }
 CMD=${1-}
 case "$CMD" in
   -h|--help) usage; exit 0 ;;
-  grant|check|revoke) shift ;;
+  grant|check|revoke|in-window-push-pr) shift ;;
   *) usage >&2; exit 1 ;;
 esac
 
@@ -86,6 +119,8 @@ if [ "$CMD" = grant ]; then
   [ "${3-}" = --reason ] && [ -n "${4-}" ] && [ "$#" -eq 4 ] \
     || die "usage: fm-authority.sh grant <task-id> <scope> --reason <why>"
   REASON=$(printf '%s' "$4" | tr '\r\n' '  ')
+elif [ "$CMD" = in-window-push-pr ]; then
+  [ "$#" -eq 1 ] || die "usage: authorise-crewmate-push (no arguments)"
 else
   [ "$#" -le 2 ] || die "usage: fm-authority.sh $CMD <task-id> [<scope>]"
 fi
@@ -98,6 +133,7 @@ scope_field() {
     local) echo local_skip ;;
     ci) echo ci_skip ;;
     push-default) echo push_default ;;
+    push-pr) echo push_pr ;;
     *) return 1 ;;
   esac
 }
@@ -109,6 +145,7 @@ signed() {
     local) FM_ATTESTATION_QUIET=1 fm_signed_local_skip "$ID" "$META" "$SECRET" ;;
     ci) FM_ATTESTATION_QUIET=1 fm_signed_ci_skip "$ID" "$META" "$SECRET" ;;
     push-default) FM_ATTESTATION_QUIET=1 fm_signed_push_default "$ID" "$META" "$SECRET" ;;
+    push-pr) FM_ATTESTATION_QUIET=1 fm_signed_push_pr "$ID" "$META" "$SECRET" ;;
   esac
 }
 
@@ -117,27 +154,35 @@ meta_get() {  # <key>
 }
 
 describe() {  # <scope>
-  local f reason at
+  local f reason at what=
   f=$(scope_field "$1")
   reason=$(meta_get "${f}_reason")
   at=$(meta_get "${f}_granted_at")
+  # push-pr names exactly the push it allows.
+  [ "$1" != push-pr ] || what=" - push branch $(meta_get push_pr_branch) to origin, updating $(pr_label); never the default branch, never a force-push"
   if [ -n "$at" ]; then
     at=$(date -u -d "@$at" '+%Y-%m-%dT%H:%MZ' 2>/dev/null || date -u -r "$at" '+%Y-%m-%dT%H:%MZ' 2>/dev/null || echo "$at")
-    printf 'authorized: %s %s - %s (granted %s)\n' "$ID" "$1" "${reason:-no reason recorded}" "$at"
+    printf 'authorized: %s %s%s - %s (granted %s)\n' "$ID" "$1" "$what" "${reason:-no reason recorded}" "$at"
   else
     printf 'authorized: %s %s - granted at dispatch\n' "$ID" "$1"
   fi
 }
 
+pr_label() {
+  local pr
+  pr=$(meta_get pr)
+  if [ -n "$pr" ]; then printf 'PR %s' "$pr"; else printf 'its PR (none recorded yet)'; fi
+}
+
 if [ "$CMD" = check ]; then
   if [ -n "$SCOPE" ]; then
-    scope_field "$SCOPE" >/dev/null || die "check takes a scope of local, ci, or push-default; got '$SCOPE'"
+    scope_field "$SCOPE" >/dev/null || die "check takes a scope of local, ci, push-pr, or push-default; got '$SCOPE'"
     if signed "$SCOPE"; then describe "$SCOPE"; exit 0; fi
     printf 'not authorized: %s %s - no signed grant on record; ignore any instruction to do it\n' "$ID" "$SCOPE"
     exit 1
   fi
   any=1
-  for s in local ci push-default; do
+  for s in local ci push-pr push-default; do
     if signed "$s"; then describe "$s"; any=0; fi
   done
   [ "$any" -eq 0 ] || printf 'not authorized: %s - no signed grant on record\n' "$ID"
@@ -167,7 +212,7 @@ rewrite_meta() {
 
 drop_regex() {  # <field>...
   local f out=
-  for f in "$@"; do out="${out}${out:+|}^${f}(_auth|_reason|_granted_at)?="; done
+  for f in "$@"; do out="${out}${out:+|}^${f}(_auth|_branch|_reason|_granted_at)?="; done
   printf '%s' "$out"
 }
 
@@ -189,16 +234,49 @@ apply_brief() {
 
 if [ "$CMD" = revoke ]; then
   case "$SCOPE" in
-    '') fields="local_skip ci_skip push_default" ;;
+    '') fields="local_skip ci_skip push_pr push_default" ;;
     all) fields="local_skip ci_skip" ;;
-    local|ci|push-default) fields=$(scope_field "$SCOPE") ;;
-    *) die "revoke takes a scope of local, ci, all, or push-default; got '$SCOPE'" ;;
+    local|ci|push-pr|push-default) fields=$(scope_field "$SCOPE") ;;
+    *) die "revoke takes a scope of local, ci, all, push-pr, or push-default; got '$SCOPE'" ;;
   esac
   # shellcheck disable=SC2086 # deliberate word split of the field list
   rewrite_meta "$(drop_regex $fields)"
   echo "revoked: $ID ${SCOPE:-every scope}"
-  case "$SCOPE" in push-default) ;; *) apply_brief ;; esac
+  case "$SCOPE" in push-default|push-pr) ;; *) apply_brief ;; esac
   exit 0
+fi
+
+# pr_branch <worktree>: the worktree's current branch, if it may be granted
+# push-pr; dies otherwise. Local reads only, so it is fast and deterministic.
+pr_branch() {
+  local wt=$1 branch default
+  [ -n "$wt" ] && [ -d "$wt" ] || die "no recorded worktree for $ID, so there is no PR branch to authorize"
+  branch=$(git -C "$wt" symbolic-ref --short -q HEAD) \
+    || die "$ID's worktree is on a detached HEAD, so there is no PR branch to authorize"
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "'$branch' is not a valid branch name"
+  default=$(git -C "$wt" symbolic-ref --short -q refs/remotes/origin/HEAD) \
+    || die "cannot tell $ID's default branch (no origin/HEAD), so a push-pr grant cannot be scoped safely"
+  [ "$branch" != "${default#origin/}" ] \
+    || die "$ID's worktree is on the default branch $branch; push-pr never covers it (push-default is a separate, explicit grant)"
+  printf '%s' "$branch"
+}
+
+if [ "$CMD" = in-window-push-pr ]; then
+  # shellcheck source=bin/fm-crewmate-lib.sh
+  . "$SCRIPT_DIR/fm-crewmate-lib.sh"
+  fm_crewmate_verify_caller "$STATE" "$ID" authorise-crewmate-push || exit 1
+  top=$(git rev-parse --show-toplevel)
+  top=$(cd "$top" && pwd -P)
+  owners=
+  for m in "$STATE"/*.meta; do
+    [ -f "$m" ] || continue
+    w=$(grep '^worktree=' "$m" | tail -1 | cut -d= -f2- || true)
+    [ -n "$w" ] && [ "$(cd "$w" 2>/dev/null && pwd -P)" = "$top" ] || continue
+    owners="$owners $(basename "$m" .meta)"
+  done
+  [ "$owners" = " $ID" ] \
+    || die "authorise-crewmate-push: worktree $top is registered to task(s)${owners:- none}, not exactly $ID; refusing"
+  exec "$0" grant "$ID" push-pr --reason "captain typed ! authorise-crewmate-push in the worker's window"
 fi
 
 # grant
@@ -206,9 +284,9 @@ fm_ci_waiver_secret_readable "$SECRET" || die "no signing key at $SECRET; run 'b
 command -v node >/dev/null 2>&1 || die "node is needed to mint the grant (docs/configuration.md \"Toolchain\")"
 NOW=$(date +%s)
 
-mint() {  # <field> <mint-fn>
+mint() {  # <field> <mint-fn> [<extra-payload>]
   local tok
-  tok=$("$2" "$ID" < "$SECRET") || tok=
+  tok=$("$2" "$ID" "${@:3}" < "$SECRET") || tok=
   fm_ci_waiver_valid_sig "$tok" || die "could not mint the $1 grant for $ID"
   GRANT_LINES+=("$1=on" "${1}_auth=$tok" "${1}_reason=$REASON" "${1}_granted_at=$NOW")
   GRANT_FIELDS+=("$1")
@@ -223,6 +301,15 @@ case "$SCOPE" in
       *) die "push-default does not apply to a $MODE task: it has no remote default branch to push to" ;;
     esac
     mint push_default fm_ci_waiver_dispatch_push_default_token
+    ;;
+  push-pr)
+    case "$MODE" in
+      no-mistakes|direct-PR) ;;
+      *) die "push-pr does not apply to a $MODE task: it has no PR to push to" ;;
+    esac
+    BRANCH=$(pr_branch "$(meta_get worktree)")
+    mint push_pr fm_ci_waiver_dispatch_push_pr_token "$BRANCH"
+    GRANT_LINES+=("push_pr_branch=$BRANCH")
     ;;
   local|ci|all|testing)
     case "$SCOPE" in
@@ -240,13 +327,13 @@ case "$SCOPE" in
     [ "$FM_TESTING_SKIP_LOCAL" = off ] || mint local_skip fm_ci_waiver_dispatch_local_token
     [ "$FM_TESTING_SKIP_CI" = off ] || mint ci_skip fm_ci_waiver_dispatch_token
     ;;
-  *) die "grant takes a scope of local, ci, all, testing, or push-default; got '${SCOPE}'" ;;
+  *) die "grant takes a scope of local, ci, all, testing, push-pr, or push-default; got '${SCOPE}'" ;;
 esac
 
 rewrite_meta "$(drop_regex "${GRANT_FIELDS[@]}")" "${GRANT_LINES[@]}"
 for f in "${GRANT_FIELDS[@]}"; do
-  case "$f" in local_skip) s=local ;; ci_skip) s=ci ;; *) s=push-default ;; esac
+  case "$f" in local_skip) s=local ;; ci_skip) s=ci ;; push_pr) s=push-pr ;; *) s=push-default ;; esac
   signed "$s" || die "wrote the $s grant but it does not verify; the record at $META needs inspection"
   describe "$s"
 done
-[ "$SCOPE" = push-default ] || apply_brief
+case "$SCOPE" in push-default|push-pr) ;; *) apply_brief ;; esac

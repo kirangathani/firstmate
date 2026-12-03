@@ -134,6 +134,19 @@ matrix_case A16 allow '' 'git commit -m "wire the fix gate"'
 matrix_case A20 allow '' '$NM axi respond --action fix'
 matrix_case A26 allow '' "$ROOT/bin/fm-nm-attach.sh some-task --respond --action approve"
 
+# Rule 3: delivery authority is the captain's. The worker may verify a grant
+# with check, never mint or drop one (bin/fm-authority.sh's header).
+matrix_case C01 deny captain-only-authority 'authorise-crewmate-push'
+matrix_case C02 deny captain-only-authority '/tmp/fm-t1/crew-bin/authorise-crewmate-push'
+matrix_case C03 deny captain-only-authority "FM_HOME=/h '$ROOT/bin/fm-authority.sh' grant t1 push-pr --reason r"
+matrix_case C04 deny captain-only-authority 'env FM_HOME=/h fm-authority.sh revoke t1'
+matrix_case C05 deny captain-only-authority "bash -c 'authorise-crewmate-push'"
+matrix_case C06 deny captain-only-authority 'fm-authority.sh in-window-push-pr t1'
+matrix_case C07 allow '' "FM_HOME=/h '$ROOT/bin/fm-authority.sh' check t1 push-pr"
+matrix_case C08 allow '' 'fm-authority.sh --help'
+matrix_case C09 allow '' 'echo authorise-crewmate-push'
+matrix_case C10 allow '' 'git push origin fm/t1'
+
 MATRIX_TMP="$TMP_ROOT/matrix"
 mkdir -p "$MATRIX_TMP"
 
@@ -188,6 +201,10 @@ run_matrix_entry() {
                  and contains("--respond")
                  and contains("axi status")' "$err_file" >/dev/null 2>&1 \
         || fail "$id via $entry deny must name the wrapper command to use instead: $(cat "$err_file")"
+      ;;
+    captain-only-authority)
+      jq -e '.systemMessage | contains("fm-authority.sh check")' "$err_file" >/dev/null 2>&1 \
+        || fail "$id via $entry deny must name the check a worker runs instead: $(cat "$err_file")"
       ;;
     fix-instructions-*)
       jq -e '.systemMessage
