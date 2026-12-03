@@ -271,10 +271,15 @@ relay_pending_queue() {
   queue_message "$THREAD" "queued wakes are pending that no session may have read"
 }
 
+# The watcher traps TERM, but bash runs that trap only once its foreground
+# child returns, which is usually its poll sleep - up to a full poll interval.
+# Signalling that child too lets the watcher clean up and release the singleton
+# at once, so a replacement relay is never kept waiting on a stopped one.
 stop_watcher() {
   [ -n "${WATCH_PID:-}" ] || return 0
   if child_running "$WATCH_PID"; then
     kill -TERM "$WATCH_PID" 2>/dev/null || true
+    pkill -TERM -P "$WATCH_PID" 2>/dev/null || true
     wait "$WATCH_PID" 2>/dev/null || true
   fi
   WATCH_PID=

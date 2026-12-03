@@ -207,6 +207,22 @@ test_new_thread_replaces_the_relay() {
   pass "a new thread id replaces the relay so wakes reach the active conversation only"
 }
 
+test_replacement_is_not_kept_waiting_by_the_watcher_poll_sleep() {
+  # At the production poll interval the stopped relay's watcher is asleep for up
+  # to 15s, longer than ensure waits for a replaced relay to stop.
+  local home
+  home=$(make_home slow-poll)
+  start_holder "$home" '
+    export FM_POLL=15
+    "$1/bin/fm-codex-relay.sh" ensure --quiet --thread thread-slow-old
+    sleep 2
+    "$1/bin/fm-codex-relay.sh" ensure --thread thread-slow-new > "$FM_HOME/replace.out" 2>&1; echo "rc=$?" >> "$FM_HOME/replace.out"'
+  wait_for 60 grep -q '^rc=' "$home/replace.out" || fail "replacing ensure did not finish"
+  assert_contains "$(cat "$home/replace.out")" "rc=0" "replacing a relay at the production poll interval failed: $(cat "$home/replace.out")"
+  assert_contains "$(cat "$home/state/.codex-relay.target")" "thread-slow-new" "the replacement relay is not the live one"
+  pass "a replaced relay stops its watcher at once instead of waiting out the poll sleep"
+}
+
 test_foreign_watcher_is_waited_out_and_its_unread_wake_relayed() {
   local home foreign
   home=$(make_home foreign)
@@ -274,6 +290,7 @@ test_non_owner_session_is_refused
 test_inherited_thread_variable_alone_is_not_trusted_from_a_worker_pane
 test_lock_moving_stops_the_relay_and_its_messages
 test_new_thread_replaces_the_relay
+test_replacement_is_not_kept_waiting_by_the_watcher_poll_sleep
 test_foreign_watcher_is_waited_out_and_its_unread_wake_relayed
 test_checkpoint_defers_to_a_live_relay_and_never_starts_one
 test_away_mode_and_missing_thread_and_empty_fleet
