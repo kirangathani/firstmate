@@ -55,6 +55,7 @@
 #   fm_nm_db_run_for_branch <db> <branch>   -> newest run id on that branch
 #   fm_nm_db_working_path <db> <run-id>     -> the directory that run ran in
 #   fm_nm_db_toon <db> <run-id>             -> that run's TOON on stdout
+#   fm_nm_db_plan <db> <path> <build-sha>   -> that repo's plan under that build
 #
 # Environment:
 #   FM_NM_DB_NOW   override the clock used for a running step's elapsed, for tests.
@@ -97,6 +98,43 @@ fm_nm_db_run_for_branch() {  # <db> <branch> -> run id, or empty
     return 1
   fi
   printf '%s' "$id"
+}
+
+# The stage plan a task with no run yet will get, as nearly as anything records
+# it. The tool has no command that states its plan before a run exists, and its
+# step list is not fixed: one branch recorded intent rebase review test document
+# lint push pr ci under the fork's ed1a908 (run 01M8VWS82MHB2NJB6GAMPZ4JNT) and
+# intent rebase lint test review screenshots document push pr ci under 77b9e26
+# (run 01M8WBMJ3CS6JD5ET6P5TRMXKF). So a plan is taken from history only where
+# history speaks for this row: the newest run IN THE SAME REPOSITORY that was
+# recorded BY THE INSTALLED BUILD (runs.no_mistakes_build_sha). A run from an
+# older binary, or from another repository whose config runs other stages, is
+# not this row's plan, and no plan is the honest answer then. A database too old
+# to record the build sha has no such column and yields no plan. One name per
+# line, in step_order.
+fm_nm_db_plan() {  # <db> <repo-working-path> <build-sha> -> step names, or empty
+  fm_nm_db_ready "$1" || return 1
+  if [ -z "$2" ] || [ -z "$3" ]; then
+    FM_NM_DB_REASON='no repository or installed build to match'
+    return 1
+  fi
+  local plan
+  plan=$(sqlite3 "file:$1?mode=ro" \
+    "SELECT step_name FROM step_results WHERE run_id =
+       (SELECT r.id FROM runs r JOIN repos p ON p.id = r.repo_id
+         WHERE p.working_path = '$(fm_nm_db_lit "$2")'
+           AND r.no_mistakes_build_sha = '$(fm_nm_db_lit "$3")'
+           AND EXISTS (SELECT 1 FROM step_results s WHERE s.run_id = r.id)
+         ORDER BY r.created_at DESC LIMIT 1)
+      ORDER BY step_order;" 2>/dev/null) || {
+    FM_NM_DB_REASON='database unreadable or records no build'
+    return 1
+  }
+  if [ -z "$plan" ]; then
+    FM_NM_DB_REASON="no run of build $3 recorded for $2"
+    return 1
+  fi
+  printf '%s\n' "$plan"
 }
 
 fm_nm_db_working_path() {  # <db> <run-id> -> the run's repo directory, or empty

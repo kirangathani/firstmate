@@ -59,9 +59,35 @@ A timer tick during a run is still dropped, so a collector slower than `--refres
 The no-outside-reads property the golden-frame tests rely on is unchanged by this.
 `render()` is a pure function of the snapshot plus the frame options; one-shot mode never shells out at all; and a run that shells out does so only to a command it was explicitly given, which no test passes.
 
+## Each row draws its own run's stages
+
+The stage list belongs to the no-mistakes build, not to this viewer, and it moves between builds.
+Recorded 2026-12-02 on one branch of the eln project: run `01M8VWS82MHB2NJB6GAMPZ4JNT` under the fork's `ed1a908` ran intent, rebase, review, test, document, lint, push, pr, ci, and run `01M8WBMJ3CS6JD5ET6P5TRMXKF` under `77b9e26` ran intent, rebase, lint, test, review, screenshots, document, push, pr, ci.
+The renderer used to lay every row out from one fixed list, so the second run was drawn in the first run's order and `screenshots` was not drawn at all.
+
+`rowSteps()` in `bin/fm-flow-tui.mjs` now builds each row from that row's own `steps`, in the order the collector read them, which is the run's `step_order`.
+`building` always comes first, `push` and `pr` fold into one `push+PR` box where the first of them sits, and the run's own `ci` step is not a box because the `GITHUB CI` cell reports the same checks from GitHub.
+A step this file has never heard of is drawn under its own name, cut with an ellipsis when it is wider than a box, and a `skipped` step reads `skipped`, so a stage a build runs only sometimes is drawn exactly when the run states it.
+Before a run exists the row is drawn from `plan`, which the collector hands it only when a run in the same repository by the installed build recorded one: the installed build comes from `no-mistakes --version` and each run's from `runs.no_mistakes_build_sha`.
+With no plan the row draws only what every task has, `building` and `push+PR` beside the CI and pre-merge cells, rather than guessing.
+A testing skip or a direct-PR delivery draws every local stage of that row as skipped, a build's new stage included.
+
+Rows of different shapes share one frame: every row uses the arrow spacing the widest row can afford, so their boxes stay in the same columns as far as both rows go, and the stage cursor is held to the selected row's own cells.
+No source edit is needed when the installed build changes its stages: the next run carries its own list, and the next pre-run row follows that run.
+
+## Repository sections and the bar colour
+
+Agents are grouped under one labelled section per repository, the task's own recorded project, in the order each repository's first agent arrives, and agents keep their order within a section.
+The cursor indexes that grouped order, and after every refresh the watch loop finds the selected agent again by its task id, so a refresh that regroups or reorders rows leaves the cursor, and what enter opens, on the same worker.
+
+`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, cyan, white and back to none.
+The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
+`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
+The footer names the key, and each change is confirmed on screen, including when it could not be saved.
+
 ## Fitting the terminal
 
-Ten cells at full spacing need 161 columns.
+Ten cells at full spacing need 161 columns, and a row with more stages needs more.
 The first version drew all 143 whatever `--cols` said, and that single fact produced both of the defects seen on the captain's first run.
 
 An over-wide line wraps.
@@ -191,8 +217,7 @@ The same fact drives where the CLI read happens.
 The directory comes from the run's own row, through `fm_nm_db_working_path` in `bin/fm-nm-db-lib.sh`, which is the single owner of that read; the task's project remains the fallback for a run whose recorded directory is gone.
 
 Every fact that reaches the screen - step names, statuses, finding counts, durations - is then read through `no-mistakes axi status --run <id>`, the documented CLI, run from that directory.
-`step_results` is never read.
-That table is a private undocumented schema and the installed binary is eight minor versions behind current, so the risk of it changing is real; the run index is the smallest surface that solves the problem.
+`step_results` is read only where the CLI cannot answer: the database fallback below, and the pre-run `plan`, for which the tool has no command at all.
 
 ### The stale `running` trap
 
@@ -383,7 +408,7 @@ It does, and nothing new is looked up: the URL is `agent.pr.url`, the same recor
 `GITHUB CI` carries the action too.
 It is about that same PR - it is the PR's own checks - so a captain who has stepped right onto it to read a failure is one keystroke from the page that explains it.
 `pre-merge` does NOT: that cell is about the merge gate firstmate runs, not about the link.
-`PR_CELLS` derives both indices from the step list rather than writing numbers down, so a stage inserted anywhere moves them with it.
+`rowShape()` derives both indices from that row's own stages rather than writing numbers down, so a stage a build adds anywhere moves them with it.
 
 A row with no pipeline draws none of these cells, so the stage cursor says nothing about it whatever index it happens to be parked at, and enter there keeps its ordinary meaning.
 A row that has the cells but no PR recorded yet says exactly that - `enter: no PR recorded for this task yet` - rather than advertising an action that would do nothing when pressed.
@@ -562,13 +587,16 @@ Both are additive `v2` fields: a consumer that ignores them reads exactly the do
 
 Guarantees the renderer is entitled to rely on:
 
-- `agents` is every task whose recorded endpoint resolved at collection time, whatever its kind, ordered `pipeline: true` first so the wire order is the draw order.
+- `agents` is every task whose recorded endpoint resolved at collection time, whatever its kind, ordered `pipeline: true` first; the viewer keeps that order within each repository section it groups them into.
 - `pipeline` is always present and always a boolean.
   When it is false the agent carries `state` and empty `steps`, `active_steps` and `ci.checks`; when it is true it carries `state: null` and the pipeline fields below.
 - `state` is `bin/fm-crew-state.sh`'s answer, split into its own stated fields and otherwise passed through verbatim.
   `state.ok` false means that read failed or timed out, with `state.reason` saying which; it never falls back to the status log's last line, which is a wake event and not a current state.
-- `steps` carries all nine no-mistakes steps in pipeline order whenever `collection.ok` is true AND `pipeline` is true, using the tool's own step names, preceded by the synthetic `building` step described below.
+- `steps` carries the run's own steps in the run's own order (`step_order`) whenever `collection.ok` is true AND `pipeline` is true, using the tool's own step names, preceded by the synthetic `building` step described below.
+  The list is whatever the build that ran it planned, so it differs between builds and is never assumed (see "Each row draws its own run's stages").
   Folding `push` and `pr` into one box is a rendering decision and is not done here.
+- `plan` is the stage list a row with NO run is drawn with, and `[]` on every row that has one.
+  It is the newest run's step names in that row's own repository recorded by the installed build (`fm_nm_db_plan` in `bin/fm-nm-db-lib.sh` owns the read), and `[]` when no such run exists or the installed build cannot be read.
 - `building` is the worker's own phase and is the only step this collector states rather than reads: the tool has no record of the time before its own run existed.
   It measures the CURRENT building phase only, by the captain's rule.
   For the branch's first run its start is the dispatch time `bin/fm-spawned-at-lib.sh` reads; for Run #N with N of two or more it is the moment Run #N-1 last wrote its record, its `updated_at`, so the earlier runs' time is never counted again.
