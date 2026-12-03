@@ -153,6 +153,13 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 # end silent, and its exit status is the Codex half of reason 1 below.
 CODEX_RELAY_RC=
 CODEX_RELAY_OUT=
+# True when the relay's verdict, not a live watcher, decides reason 1.
+codex_relay_governs() {
+  case "$CODEX_RELAY_RC" in
+    ''|4|5) return 1 ;;
+  esac
+  return 0
+}
 if [ -x "$SCRIPT_DIR/fm-codex-relay.sh" ] && [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ]; then
   codex_thread=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // empty' 2>/dev/null || true)
   CODEX_RELAY_RC=0
@@ -222,11 +229,14 @@ POOL_REQUIRED=1
 [ "$("$SCRIPT_DIR/fm-supervision-instructions.sh" --pool-mode 2>/dev/null)" = none ] && POOL_REQUIRED=0
 
 blind=0
-if [ -n "$CODEX_RELAY_RC" ] && [ "$CODEX_RELAY_RC" != 4 ]; then
+if codex_relay_governs; then
   # Codex outside away mode: supervision is the relay, not a live watcher, so
   # only a relay that could not be confirmed is blind (see the relay block
   # above). Away mode (4) keeps the ordinary watcher check, because the daemon's
-  # watcher is what supervises then.
+  # watcher is what supervises then, and so does a home with no session to
+  # wake (5): no live session holds the lock, where the pre-relay live-watcher
+  # test is the best evidence there is. A missing `codex queue` is not that
+  # case: a session holds the lock and nothing can wake it, so it blocks.
   [ "$CODEX_RELAY_RC" = 0 ] || blind=1
 else
   fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" || blind=1
@@ -361,12 +371,15 @@ rule='━━━━━━━━━━━━━━━━━━━━━━━━�
     REASON=$("$SCRIPT_DIR/fm-supervision-instructions.sh" --afk "$afk" --x-mode "$x_mode" --repair-line 2>/dev/null \
       || printf '%s\n' 'tasks in flight, no live watcher - repair missing watcher supervision according to the session-start operating block before ending the turn')
     printf '●  TURN WOULD END BLIND - SUPERVISION IS OFF\n'
-    if [ -n "$CODEX_RELAY_RC" ] && [ "$CODEX_RELAY_RC" != 4 ]; then
+    if codex_relay_governs; then
       printf '●  %s task(s) in flight, but no wake relay could be confirmed for this Codex session, so nothing would wake it.\n' "$FM_SUP_IN_FLIGHT"
-      [ -z "$CODEX_RELAY_OUT" ] || printf '●  %s\n' "$CODEX_RELAY_OUT"
     else
       printf '●  %s task(s) in flight, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_IN_FLIGHT" "$FM_SUP_BEACON_DESC"
     fi
+    # Why the relay could not supervise, whether it failed (1) or was unavailable (5).
+    case "$CODEX_RELAY_RC" in
+      1|5) [ -z "$CODEX_RELAY_OUT" ] || printf '●  %s\n' "$CODEX_RELAY_OUT" ;;
+    esac
     printf '●  %s\n' "$REASON"
   fi
   if [ -n "$STALE_BASE" ]; then

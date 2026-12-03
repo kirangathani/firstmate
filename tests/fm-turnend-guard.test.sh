@@ -1403,6 +1403,23 @@ test_hook_codex_live_watcher_alone_does_not_pass_a_turn_end() {
   pass "fm-turnend-guard: a live watcher alone does not let a codex turn end without a wake relay"
 }
 
+test_hook_codex_home_with_no_lock_holder_keeps_the_live_watcher_check() {
+  # The pre-relay fixture shape: no session holds this home's lock, so there is
+  # no session to relay to, and the live-watcher test decides as it always did.
+  # Its two base assertions failed at the #159 merge; this keeps that shape green.
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-codex-no-lock-holder")
+  : > "$dir/state/task1.meta"
+  start_live_watcher "$dir"
+  out=$(run_hook_as_codex "$dir"); status=$?
+  stop_live_watcher
+
+  expect_code 0 "$status" "a codex home with no lock holder and a live watcher must not block"
+  [ -z "$out" ] || fail "hook spoke on a codex home with no lock holder and a live watcher: $out"
+  [ ! -e "$dir/state/.codex-relay.lock" ] || fail "a relay started with no session to relay to"
+  pass "fm-turnend-guard: a codex home with no session holding its lock keeps the live-watcher check"
+}
+
 test_hook_codex_second_stop_of_a_turn_still_starts_the_relay() {
   # The incident turn ended on the loop-guard path: the second stop of a turn
   # already blocked once, which is let through unchecked. The relay must be
@@ -2018,6 +2035,7 @@ test_hook_silent_when_the_arm_pool_meets_its_floor
 test_hook_reports_the_pool_alongside_the_other_reasons
 test_hook_codex_foreground_checkpoint_needs_no_dormant_pool
 test_hook_codex_live_watcher_alone_does_not_pass_a_turn_end
+test_hook_codex_home_with_no_lock_holder_keeps_the_live_watcher_check
 test_hook_codex_second_stop_of_a_turn_still_starts_the_relay
 test_hook_codex_missing_watcher_still_blocks_with_the_checkpoint_repair
 test_hook_unknown_harness_keeps_the_pool_floor
