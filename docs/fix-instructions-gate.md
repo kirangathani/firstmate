@@ -116,6 +116,7 @@ Two deliberate allows:
 | `nm-raw-attach` | A raw `no-mistakes axi run` or `axi respond`, which `bin/fm-nm-attach.sh` owns. | default only |
 | `fix-instructions-missing` | A fix round carries no `--instructions` at all. | both |
 | `fix-instructions-thin` | The instructions are shorter than `MIN_INSTRUCTIONS_CHARS`. | both |
+| `captain-only-authority` | The worker's own call of `authorise-crewmate-push`, or of `bin/fm-authority.sh` `grant`, `revoke` or `in-window-push-pr`; its `check` stays allowed. The trust model is in docs/configuration.md "Mid-task delivery authority". | default only |
 
 `--fix-instructions-only` on the policy CLI selects the second mode, which skips the raw-attach rule.
 It exists for exactly one caller, `bin/fm-nm-attach.sh`, because the default mode would refuse the very command that script exists to run.
