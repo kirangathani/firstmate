@@ -339,20 +339,39 @@ fm_backend_required_tool_available() {  # <backend> <tool>
   esac
 }
 
-# fm_meta_get: the LAST value of `key=` in <meta-file>, or empty (never
-# errors) if the file or key is absent. Mirrors the ad hoc `grep '^key=' |
-# tail -1 | cut -d= -f2-` snippet every fm-*.sh script used to repeat inline.
+# fm_meta_var: the LAST value of `key=` in <meta-file>, assigned to the
+# variable named <var>, or empty (never errors) if the file or key is absent.
+# The single owner of reading one record field. It uses builtins only and runs
+# in the caller's own shell, so a caller reading many fields pays neither a
+# program launch nor a subshell per field: the `grep | tail | cut` pipeline it
+# replaced cost the fleet view's record read 0.8 s of 1.7 s on a 28-record home
+# (docs/flow-tui.md "Cost").
+fm_meta_var() {  # <var> <meta-file> <key>
+  local _fm_meta_line _fm_meta_val=
+  if [ -f "$2" ]; then
+    while IFS= read -r _fm_meta_line || [ -n "$_fm_meta_line" ]; do
+      case $_fm_meta_line in
+        "$3="*) _fm_meta_val=${_fm_meta_line#"$3="} ;;
+      esac
+    done 2>/dev/null < "$2"
+  fi
+  printf -v "$1" '%s' "$_fm_meta_val"
+}
+
+# fm_meta_get: fm_meta_var's answer printed, for `$(...)` callers. Same answer
+# as the ad hoc `grep '^key=' | tail -1 | cut -d= -f2-` snippet every fm-*.sh
+# script used to repeat inline.
 fm_meta_get() {  # <meta-file> <key>
-  local meta=$1 key=$2
-  [ -f "$meta" ] || return 0
-  grep "^$key=" "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true
+  local v
+  fm_meta_var v "$1" "$2"
+  [ -z "$v" ] || printf '%s\n' "$v"
 }
 
 # fm_backend_of_meta: the backend recorded in <meta-file>, defaulting to
 # `tmux` when the field is absent - the P1 compatibility contract.
 fm_backend_of_meta() {  # <meta-file>
   local v
-  v=$(fm_meta_get "$1" backend)
+  fm_meta_var v "$1" backend
   printf '%s' "${v:-tmux}"
 }
 
@@ -360,10 +379,10 @@ fm_backend_target_of_meta() {  # <meta-file>
   local meta=$1 backend terminal window
   backend=$(fm_backend_of_meta "$meta")
   if [ "$backend" = orca ]; then
-    terminal=$(fm_meta_get "$meta" terminal)
+    fm_meta_var terminal "$meta" terminal
     [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
   fi
-  window=$(fm_meta_get "$meta" window)
+  fm_meta_var window "$meta" window
   [ -n "$window" ] && printf '%s' "$window"
 }
 
@@ -435,9 +454,10 @@ fm_backend_of_selector() {  # <raw-target> <resolved-target> <state-dir>
 # worse direction. Such a record falls back to a resolution-only read instead:
 # tmux's own target resolution, unchanged from before the label existed.
 fm_backend_expected_label_of_meta() {  # <meta-file> <id>
-  local meta=$1 id=$2
-  if [ "$(fm_backend_of_meta "$meta")" = tmux ] \
-     && [ "$(fm_meta_get "$meta" tmux_window_pinned)" != 1 ]; then
+  local meta=$1 id=$2 backend pinned
+  backend=$(fm_backend_of_meta "$meta")
+  fm_meta_var pinned "$meta" tmux_window_pinned
+  if [ "$backend" = tmux ] && [ "$pinned" != 1 ]; then
     return 0
   fi
   printf 'fm-%s' "$id"
@@ -611,6 +631,20 @@ fm_backend_kill() {  # <backend> <target>
     orca) fm_backend_orca_kill "$@" ;;
     cmux) fm_backend_cmux_kill "$@" ;;
     *) echo "error: no kill implementation for backend '$backend'" >&2; return 1 ;;
+  esac
+}
+
+# fm_backend_pane_pids: the root process id of every pane of the task's
+# endpoint, one per line. Only tmux exposes a verified pane pid today; every
+# other backend returns non-zero, and its caller must fall back to whatever
+# ownership proof it has rather than read that as "no processes".
+fm_backend_pane_pids() {  # <backend> <target> [expected-label]
+  local backend=$1
+  shift
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux) fm_backend_tmux_window_pane_pids "$@" ;;
+    *) return 1 ;;
   esac
 }
 

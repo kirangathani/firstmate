@@ -80,6 +80,15 @@ case "$(fm_session_lock_ownership "$STATE")" in
     ;;
 esac
 
+# The wake relay (bin/fm-codex-relay.sh) is Codex's supervision and already
+# holds the watcher singleton, so a checkpoint would only report the watcher as
+# already running. Say what is actually true instead. This only reads the relay;
+# it never starts one, because this script cannot vouch for the thread id.
+if relay_line=$("$SCRIPT_DIR/fm-codex-relay.sh" status 2>/dev/null); then
+  printf 'checkpoint: not needed - %s; end the turn and wakes arrive as queued messages\n' "$relay_line"
+  exit 0
+fi
+
 OUT=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.out.XXXXXX") || exit 1
 ERR=$(mktemp "${TMPDIR:-/tmp}/fm-watch-checkpoint.err.XXXXXX") || {
   rm -f "$OUT"

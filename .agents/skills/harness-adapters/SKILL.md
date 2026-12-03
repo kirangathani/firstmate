@@ -81,7 +81,7 @@ Full mechanics, scoping, dated commands, payloads, and fail-open evidence live i
 At session start, `bin/fm-session-start.sh` prints exactly one watcher supervision block for the detected primary harness.
 Do not substitute another harness's wait shape when resuming supervision.
 Claude and Grok use tracked background-notify cycles around `bin/fm-watch-arm.sh`.
-Codex uses bounded foreground checkpoints through `bin/fm-watch-checkpoint.sh` because Codex cannot reason while a foreground tool call is running.
+Codex uses the wake relay `bin/fm-codex-relay.sh`, which queues each wake into the session with `codex queue` because an idle Codex session is woken by nothing else; `bin/fm-watch-checkpoint.sh` is only its fallback.
 OpenCode uses `.opencode/plugins/fm-primary-watch-arm.js`, which coordinates with the turn-end guard plugin and wakes the TUI with `client.session.promptAsync`.
 Pi uses the tracked `.pi/extensions/fm-primary-turnend-guard.ts` plus the tracked `.pi/extensions/fm-primary-pi-watch.ts`, both project-local extensions Pi auto-discovers once trusted.
 When changing any primary watcher adapter, update `docs/supervision-protocols/`, `docs/turnend-guard.md` if a shared idle or turn-end hook changed, and the relevant concise fact below.
@@ -211,8 +211,16 @@ Codex Stop hooks block on exit 2 and expose `stop_hook_active` for the same one-
 Codex's Stop payload includes `cwd`, but the tracked primary hook does not use it to choose the guard executable.
 Verified on 2026-07-08: Codex runs the Stop hook command with process PWD set to the hook-loaded project root, and no `CODEX_PROJECT_DIR`, `CODEX_WORKSPACE_ROOT`, or `CODEX_CWD` root variable is set.
 The tracked hook anchors to `pwd -P`, verifies that root is firstmate-shaped and hook-bearing, and then invokes `bin/fm-turnend-guard.sh` with the original payload.
-Codex's primary watcher protocol is `bin/fm-watch-checkpoint.sh --seconds "${FM_CODEX_WATCH_CHECKPOINT:-180}"`, not `bin/fm-watch-arm.sh`.
-The checkpoint is deliberately foreground and bounded so Codex regains control regularly to process user messages and queued wakes.
+Codex's primary watcher protocol is the wake relay, `bin/fm-codex-relay.sh ensure`, not `bin/fm-watch-arm.sh`; `bin/fm-turnend-guard.sh` re-ensures it at every turn end with the Stop payload's `session_id`.
+
+**Codex wake facts (verified 2026-12-02/03, codex-cli 0.172.0, in a disposable fleet and the captain's primary rollout).**
+A process still running when a Codex turn ends wakes nothing when it exits: the rollout logs its `item_completed` and no turn starts.
+`exec_command` with `yield_time_ms` returns while the command keeps running as a background terminal, so a "foreground" checkpoint is the model's choice, not something enforced.
+The PreToolUse payload carries only `tool_input.command`, never the yield, so no hook can tell the two apart.
+`codex queue --thread <id> --message <text>` starts a turn in an idle session within seconds, logged as `task_started` with `turn_trigger: queue`; while a turn is running, the message is delivered as the next turn.
+The queue lives in `$CODEX_HOME`, so the sender must share the session's `CODEX_HOME`.
+Codex sets `CODEX_THREAD_ID` and `CODEX_SESSION_ID` in every command it runs, and the Stop payload carries the same id as `session_id`.
+A tmux server started from a Codex command keeps those variables in its global environment, so every pane opened later, including a Claude worker's, carries the primary's thread id; never trust it without the session-lock ownership check.
 
 ## opencode (VERIFIED 2026-06-11, v1.15.7-1.17.6)
 

@@ -159,6 +159,9 @@ for a in "\$@"; do
   [ "\$prev" = "--run" ] && run=\$a
   prev=\$a
 done
+# FM_FAKE_NM_SLOW_RUN names one run whose read takes FM_FAKE_NM_SLOW_SECS, so a
+# case can make an early row finish last.
+[ "\$run" != "\${FM_FAKE_NM_SLOW_RUN:-}" ] || sleep "\${FM_FAKE_NM_SLOW_SECS:-1}"
 case "\$run" in
   01KZETHEHPT5RQFB14A83FMZCK) cat "$TMP_ROOT/axi-running.txt" ;;
   01KZGM44YAB57YWGBN0E0XFZF4) cat "$TMP_ROOT/axi-failed.txt" ;;
@@ -345,6 +348,43 @@ pass "no run, no steps and no checks for a worker that has none of them"
 got=$(jq -r '[.agents[].pipeline] | join(",")' "$OUT")
 [ "$got" = "true,true,true,false,false" ] || fail "agents not ordered pipeline-first: $got"
 pass "pipeline agents are emitted before the compact ones"
+
+# Rows are collected concurrently (docs/flow-tui.md "Cost"), so the order on the
+# wire must come from the fleet, never from which row happened to finish first.
+# The first pipeline row is made the slowest here; it must still come first.
+want=$(jq -r '[.agents[].id] | join(",")' "$OUT")
+SCRATCH="$TMP_ROOT/row-scratch"
+mkdir -p "$SCRATCH"
+got=$(FM_FAKE_NM_SLOW_RUN=01KZETHEHPT5RQFB14A83FMZCK TMPDIR="$SCRATCH" run_snapshot --no-ci |
+  jq -r '[.agents[].id] | join(",")')
+printf 'order: %s\n' "$got"
+[ "$got" = "$want" ] || fail "a slow early row changed the agent order: $got, want $want"
+[ -z "$(ls -A "$SCRATCH")" ] || fail "the snapshot left scratch files behind"
+pass "agent order is the fleet order however long each row takes, and no scratch is left behind"
+
+# The viewer stops a superseded refresh by sending its process group SIGTERM.
+# A trap that only cleaned up would let bash carry on with the next row, so the
+# run must end, and leave nothing behind.
+if command -v python3 >/dev/null 2>&1; then
+  rc=$(FM_FAKE_NM_SLOW_RUN=01KZETHEHPT5RQFB14A83FMZCK FM_FAKE_NM_SLOW_SECS=20 TMPDIR="$SCRATCH" \
+    PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$NM_DB" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    python3 -c '
+import os, signal, subprocess, sys, time
+p = subprocess.Popen([sys.argv[1], "--no-ci"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1.5)
+os.killpg(p.pid, signal.SIGTERM)
+try:
+    print(p.wait(timeout=10))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    print("still running 10 s after SIGTERM")' "$SNAPSHOT")
+  printf 'stopped snapshot exit: %s\n' "$rc"
+  [ "$rc" = 143 ] || fail "a stopped snapshot did not end on SIGTERM: $rc"
+  [ -z "$(ls -A "$SCRATCH")" ] || fail "a stopped snapshot left scratch files behind"
+  pass "a snapshot stopped with SIGTERM ends at once and leaves no scratch behind"
+fi
 
 # The state is READ, through bin/fm-crew-state.sh - the fleet's own owner of a
 # crew's current state - and not derived here. These are that reader's real
@@ -742,7 +782,7 @@ got=$(zero_read)
 [ "$got" = "true/0/OPEN/no PR CI" ] ||
   fail "the captain's no-pr-ci marker was not stated for a PR with no checks: $got"
 pass "a PR with no checks states the project no-pr-ci marker as its authority"
-got=$(jq -r '.ci.zero_checks_ok' <<<"$(sed -n "s/^CI_EMPTY='\(.*\)'$/\1/p" "$SNAPSHOT")")
+got=$(jq -r '.zero_checks_ok' <<<"$(sed -n "s/^CI_EMPTY='\(.*\)'$/\1/p" "$SNAPSHOT")")
 [ "$got" = "" ] || fail "the unread CI object does not carry an empty zero_checks_ok: $got"
 pass "an unread CI object carries an empty zero-checks authority"
 
@@ -883,6 +923,7 @@ pass "a reported open PR ends building when its head is an ancestor of the task 
 
 : > "$TMP_ROOT/gh-args.txt"
 reported_read "$R_HOME/open.json" --no-ci
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 [ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.url == null and
   .pr.reported.url != null and .steps[0].status == "unknown"' "$R_HOME/out.json" >/dev/null ||
   fail "the offline refresh queried GitHub or claimed a reported PR was verified"
@@ -890,6 +931,7 @@ pass "an offline refresh keeps reported delivery unverified without querying Git
 
 # Each variant changes one of the identity checks, keeping the same PR URL.
 unrelated=$(git -C "$R_WT" -c user.name=fixture -c user.email=fixture@example.invalid commit-tree 'HEAD^{tree}' -m unrelated)
+# shellcheck disable=SC2016  # $other is jq's own variable, bound by --arg.
 for change in '.headRefName="fm/another"' '.headRepository.nameWithOwner="fork/firstmate"' \
     '.createdAt="2020-01-01T00:00:00Z"' '.headRefOid=$other'; do
   jq --arg other "$unrelated" "$change" "$R_HOME/open.json" > "$R_HOME/mismatch.json"
@@ -902,16 +944,176 @@ pass "a different head branch, fork, earlier run or unrelated commit fails PR ve
 git -C "$R_WT" checkout -qb recycled
 : > "$TMP_ROOT/gh-args.txt"
 reported_read "$R_HOME/open.json"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
 [ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0].pr.url == null' "$R_HOME/out.json" >/dev/null ||
   fail "a recycled worktree verified a PR for its previous task"
 pass "a recycled worktree cannot verify an earlier task branch still in the repository"
 
 git -C "$R_WT" checkout -q "fm/$R_ID"
 printf 'working: quoted a previous done: PR %s\n' "$R_URL" > "$R_STATUS"
+# The prose link is never read; the row's own branch query is the only read, and
+# this fake answers it with a non-list, so the lookup reports itself failed.
 reported_read "$R_HOME/open.json"
-[ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.reported == null and .pr.url == null' "$R_HOME/out.json" >/dev/null ||
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
+! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.reported == null and .pr.url == null
+  and .pr.lookup.result == "failed"' "$R_HOME/out.json" >/dev/null ||
   fail "a link embedded in status prose was treated as a delivery report"
 pass "a quoted delivery report in status prose does not trigger a GitHub read"
+
+# --- a PR recorded from the moment it opens, and re-read on every reload ------
+#
+# kirangathani/no-mistakes#10, 2026-12-01. A direct-PR worker reported its PR
+# only as `working: PR <url> open` while its replay continued, then `blocked:
+# infrastructure` when macOS CI was cancelled; the task carried no PR record and
+# a GitHub-enabled refresh still drew `building` and `no PR` after the captain
+# squash-merged it. The status lines below are that task's real ones, and the
+# GitHub replies are real captures made the same day from the merged PR with
+# `gh pr view 10 --repo kirangathani/no-mistakes --json <the ci_json fields>`
+# (gh-nm-pr-10-merged.json) and `gh pr list --repo kirangathani/no-mistakes
+# --head fm/nm-behavior-review-replay --state all --limit 5 --json url,createdAt`
+# (gh-nm-pr-list-branch.json). The OPEN states are derived from the merged
+# capture by jq, as is the head commit, swapped for this disposable repository's.
+# The same worktree's own gh defaulted to the upstream repository, whose #10 is
+# unrelated, so every read here must name kirangathani/no-mistakes explicitly.
+N_HOME="$TMP_ROOT/open-pr-home"
+N_WT="$TMP_ROOT/open-pr-repo"
+N_ID=nm-behavior-review-replay
+N_URL=https://github.com/kirangathani/no-mistakes/pull/10
+N_META="$N_HOME/state/$N_ID.meta"
+N_STATUS="$N_HOME/state/$N_ID.status"
+N_FIX="$ROOT/tests/fixtures/flow-snapshot"
+mkdir -p "$N_HOME/state" "$N_HOME/views"
+fm_git_init_commit "$N_WT"
+git -C "$N_WT" checkout -qb "fm/$N_ID"
+git -C "$N_WT" remote add origin https://github.com/kirangathani/no-mistakes.git
+n_head=$(git -C "$N_WT" rev-parse HEAD)
+printf 'project=%s\nworktree=%s\nmode=direct-PR\nspawned_at=1796143335\n' "$N_WT" "$N_WT" > "$N_META"
+cat > "$N_STATUS" <<'STATUS'
+[t=1796144577] working: deep first review implemented with focused tests; answer key frozen; starting blind replay
+[t=1796146467] working: PR https://github.com/kirangathani/no-mistakes/pull/10 open; replay single arm done, deep arm running
+[t=1796148921] blocked: infrastructure - infrastructure: test (macos-latest) - it reported that it timed out, was cancelled, went stale, or failed to start (PR https://github.com/kirangathani/no-mistakes/pull/10 at c5df727; all other checks pass)
+STATUS
+n_fleet() {  # [recorded-url]
+  jq -n --arg id "$N_ID" --arg wt "$N_WT" --arg meta "$N_META" --arg pr "${1-}" '{tasks:[
+    {id:$id,kind:"ship",mode:"direct-PR",project:$wt,
+     paths:{worktree:{path:$wt},meta:{path:$meta,present:true}},
+     endpoint:{target:"fm:9",exists:true},
+     pr:{url:(if $pr == "" then null else $pr end)}}]}' > "$N_HOME/fleet.json"
+}
+jq --arg sha "$n_head" '.headRefOid=$sha' "$N_FIX/gh-nm-pr-10-merged.json" > "$N_HOME/merged.json"
+jq '.state="OPEN" | .statusCheckRollup |= map(if .name == "test (macos-latest)"
+  then .status="IN_PROGRESS" | .conclusion="" else . end)' "$N_HOME/merged.json" > "$N_HOME/open-pending.json"
+jq '.state="OPEN"' "$N_HOME/merged.json" > "$N_HOME/open-cancelled.json"
+cat > "$FAKEBIN/gh" <<SH
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "\$*" >> "$TMP_ROOT/gh-args.txt"
+if [ "\$1 \$2" = "pr list" ]; then
+  [ "\${FM_TEST_LIST_FAIL:-0}" != 1 ] || exit 1
+  cat "\${FM_TEST_LIST:-\${FM_TEST_ROLLUP:-$TMP_ROOT/ci-rollup.json}}"
+  exit 0
+fi
+if [ "\$1 \$2" = "pr view" ] && [ -n "\${FM_TEST_VIEW_DIR:-}" ] && [ -f "\$FM_TEST_VIEW_DIR/\$3.json" ]; then
+  cat "\$FM_TEST_VIEW_DIR/\$3.json"
+  exit 0
+fi
+cat "\${FM_TEST_ROLLUP:-$TMP_ROOT/ci-rollup.json}"
+SH
+chmod +x "$FAKEBIN/gh"
+n_read() {  # <view-json> [snapshot args...]
+  local view=$1
+  shift
+  : > "$TMP_ROOT/gh-args.txt"
+  PATH="$FAKEBIN:$PATH" FM_HOME="$N_HOME" FM_STATE_OVERRIDE="$N_HOME/state" \
+    FM_TEST_ROLLUP="$view" FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$N_HOME/fleet.json" "$SNAPSHOT" "$@" > "$N_HOME/out.json"
+}
+
+n_fleet
+n_read "$N_HOME/open-pending.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .ci.pr_state == "OPEN"
+  and .ci.pending == 1 and .steps[0].status == "completed"' "$N_HOME/out.json" >/dev/null ||
+  fail "an open PR reported by a working: line, with a check still pending, did not reach the empty-record row"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
+grep -q -- '--repo kirangathani/no-mistakes' "$TMP_ROOT/gh-args.txt" && ! grep -q 'pr list' "$TMP_ROOT/gh-args.txt" ||
+  fail "the reported PR was not read by its exact repository and URL alone"
+pass "an empty record shows the PR a working: line reported at open time, checks still pending"
+
+n_read "$N_HOME/open-cancelled.json"
+jq -e '.agents[0] | .pr.number == 10 and .ci.pr_state == "OPEN" and .ci.failed >= 1' "$N_HOME/out.json" >/dev/null ||
+  fail "a cancelled check at opening hid the open PR"
+pass "a cancelled check at opening leaves the open PR on the row with its failure counted"
+
+n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .ci.pr_state == "MERGED" and .steps[0].status == "completed"' "$N_HOME/out.json" >/dev/null ||
+  fail "the reload after the squash-merge did not show the PR merged"
+pass "the reload after the merge shows the same PR merged"
+
+# Same number, wrong repository: the upstream's unrelated #10 is what a bare
+# `gh pr view 10` in that worktree resolves to. It is refused before any read.
+printf '[t=1796146467] working: PR https://github.com/kirangathani/firstmate/pull/10 open\n' > "$N_HOME/state/wrong.status"
+cp "$N_STATUS" "$N_HOME/state/observed.status"
+cp "$N_HOME/state/wrong.status" "$N_STATUS"
+n_read "$N_HOME/merged.json"
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
+! grep -q 'pr view' "$TMP_ROOT/gh-args.txt" && jq -e '.agents[0] | .pr.url == null
+  and (.pr.reported.unverified | test("not this task.s repository"))' "$N_HOME/out.json" >/dev/null ||
+  fail "a same-number PR in another repository was read or drawn as the task's own"
+pass "a same-number PR in another repository is refused without a GitHub read"
+
+# The old reporting format: no structured PR line at all. The reload asks GitHub
+# by this task's exact branch, in its origin's repository, and verifies the hit.
+printf '[t=1796146467] working: opened the PR; replay running\n' > "$N_STATUS"
+FM_TEST_LIST="$N_FIX/gh-nm-pr-list-branch.json" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .pr.lookup.result == "found"
+  and .ci.pr_state == "MERGED"' "$N_HOME/out.json" >/dev/null ||
+  fail "a worker that never reported its PR in the structured form was not recovered from its branch"
+grep -q -- "pr list --repo kirangathani/no-mistakes --head fm/$N_ID" "$TMP_ROOT/gh-args.txt" ||
+  fail "the branch query did not name the task's own repository and branch"
+pass "an unreported PR is recovered by an exact branch query, including after it merged"
+
+printf '[]\n' > "$N_HOME/empty-list.json"
+FM_TEST_LIST="$N_HOME/empty-list.json" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.url == null and .pr.lookup.result == "none"' "$N_HOME/out.json" >/dev/null ||
+  fail "GitHub listing no PR for the branch was not reported as a confirmed absence"
+FM_TEST_LIST_FAIL=1 n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.url == null and .pr.lookup.result == "failed"
+  and (.pr.lookup.reason | length > 0)' "$N_HOME/out.json" >/dev/null ||
+  fail "a failed GitHub lookup was not distinguished from a confirmed absence"
+pass "a failed GitHub lookup is reported apart from a confirmed absence"
+
+n_read "$N_HOME/merged.json" --no-ci
+# shellcheck disable=SC2015  # fail exits, so it runs only when the test itself failed.
+[ ! -s "$TMP_ROOT/gh-args.txt" ] && jq -e '.agents[0] | .pr.url == null and .pr.lookup == null' "$N_HOME/out.json" >/dev/null ||
+  fail "the offline refresh asked GitHub for the branch's PRs"
+pass "an offline refresh makes no branch query"
+
+# A stale record names an older PR of the same task: the newer verified report
+# wins. A newer record is never displaced by an older report still in the log.
+cp "$N_HOME/state/observed.status" "$N_STATUS"
+jq '.createdAt="2026-12-01T17:00:00Z" | .state="CLOSED"' "$N_HOME/merged.json" > "$N_HOME/views/9.json"
+jq '.createdAt="2026-12-01T18:30:00Z" | .state="OPEN"' "$N_HOME/merged.json" > "$N_HOME/views/11.json"
+cp "$N_HOME/merged.json" "$N_HOME/views/10.json"
+n_fleet https://github.com/kirangathani/no-mistakes/pull/9
+FM_TEST_VIEW_DIR="$N_HOME/views" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 10 and .pr.source == "github" and .ci.pr_state == "MERGED"' "$N_HOME/out.json" >/dev/null ||
+  fail "a stale record of an older PR outranked the newer PR the task reported"
+n_fleet https://github.com/kirangathani/no-mistakes/pull/11
+FM_TEST_VIEW_DIR="$N_HOME/views" n_read "$N_HOME/merged.json"
+jq -e '.agents[0] | .pr.number == 11 and .pr.source == "record" and .ci.pr_state == "OPEN"
+  and .pr.reported == null' "$N_HOME/out.json" >/dev/null ||
+  fail "an older reported PR displaced a newer recorded one"
+pass "a newer verified report replaces a stale record, and never the reverse"
+
+# The shared parser reads the open-time line in every state, keyed or not, and
+# still refuses a link quoted inside prose.
+got=$(bash -c '. "$1/bin/fm-pr-lib.sh"; fm_pr_reported_url "$2"' _ "$ROOT" "$N_HOME/state/observed.status")
+[ "$got" = "$N_URL" ] || fail "the observed working: PR line was not read as a PR report: $got"
+printf 'needs-decision [key=ci]: PR %s/ open\n' "$N_URL" > "$N_HOME/state/keyed.status"
+printf 'blocked [key=ci]: PR %s.\n' "$N_URL" > "$N_HOME/state/keyed.status"
+got=$(bash -c '. "$1/bin/fm-pr-lib.sh"; fm_pr_reported_url "$2"' _ "$ROOT" "$N_HOME/state/keyed.status")
+[ "$got" = "$N_URL" ] || fail "a keyed blocked: PR line was not read as a PR report: $got"
+pass "the PR report parser reads any state's PR line, keyed or not"
 
 # --- which LLM is doing the work --------------------------------------------
 #
@@ -1138,6 +1340,9 @@ if [ "\$(pwd -P)" != "$PROJECT" ]; then
   printf "error: repo not initialized (run 'no-mistakes init' first)\n"
   exit 1
 fi
+# FM_FAKE_NM_SLOW_RUN names one run whose read takes FM_FAKE_NM_SLOW_SECS, so a
+# case can make an early row finish last.
+[ "\$run" != "\${FM_FAKE_NM_SLOW_RUN:-}" ] || sleep "\${FM_FAKE_NM_SLOW_SECS:-1}"
 case "\$run" in
   01KZETHEHPT5RQFB14A83FMZCK) cat "$TMP_ROOT/axi-running.txt" ;;
   01KZGM44YAB57YWGBN0E0XFZF4) cat "$TMP_ROOT/axi-failed.txt" ;;
@@ -2044,3 +2249,127 @@ got=$(jq -r '.agents[] | select(.id=="respawned-r9") | "\(.pr.url)/\(.rework)"' 
 [ "$got" = "null/null" ] ||
   fail "a task with no PR resolved was given one, or work after it: $got"
 pass "with no PR resolved the building phase stays open and no PR is invented for the row"
+
+# --- each row carries its own run's stage order, and a pre-run plan only where
+# --- history speaks for that row ---------------------------------------------
+#
+# The step list is the installed build's, not this repo's. One branch recorded
+# intent rebase review test document lint push pr ci under the fork's ed1a908
+# (run 01M8VWS82MHB2NJB6GAMPZ4JNT) and intent rebase lint test review
+# screenshots document push pr ci under 77b9e26 (run 01M8WBMJ3CS6JD5ET6P5TRMXKF).
+# Both are on screen together here, read through the database fallback so the
+# order asserted is the order the rows are stored in, not a fake's printout.
+# A task with no run is handed a plan only from a run of ITS repository by the
+# build installed NOW: a newer run by the older build, and a newer run in
+# another repository with a stage of its own, are both decoys.
+
+PLAN_DB="$TMP_ROOT/plan.sqlite"
+PROJ_A="$TMP_ROOT/proj-a"
+PROJ_B="$TMP_ROOT/proj-b"
+PROJ_C="$TMP_ROOT/proj-c"
+mkdir -p "$PROJ_A" "$PROJ_B" "$PROJ_C"
+{
+  cat <<SQL
+CREATE TABLE repos (
+  id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE, upstream_url TEXT NOT NULL,
+  fork_url TEXT, default_branch TEXT NOT NULL DEFAULT 'main', created_at INTEGER NOT NULL);
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY, repo_id TEXT NOT NULL REFERENCES repos(id), branch TEXT NOT NULL,
+  head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  pr_url TEXT, error TEXT, awaiting_agent_since INTEGER,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, worktree_dir TEXT,
+  no_mistakes_version TEXT, no_mistakes_build_sha TEXT);
+CREATE TABLE step_results (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), step_name TEXT NOT NULL,
+  step_order INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', exit_code INTEGER,
+  duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT,
+  started_at INTEGER, completed_at INTEGER, last_activity_at INTEGER,
+  last_activity TEXT, agent_pid INTEGER, auto_fix_limit INTEGER);
+INSERT INTO repos VALUES ('ra','$PROJ_A','git@github.com:x/a.git',NULL,'main',1),
+                         ('rb','$PROJ_B','git@github.com:x/b.git',NULL,'main',1);
+INSERT INTO runs VALUES
+  ('R_OLD','ra','fm/old-run-o1','a1','b','running',NULL,NULL,NULL,1000,1100,NULL,'v1.85.2-11-ged1a908','ed1a908'),
+  ('R_NEW','ra','fm/new-run-n2','a2','b','running',NULL,NULL,NULL,2000,2100,NULL,'v1.85.2-17-g77b9e26','77b9e26'),
+  ('R_STALE','ra','fm/elsewhere','a3','b','completed',NULL,NULL,NULL,3000,3100,NULL,'v1.85.2-11-ged1a908','ed1a908'),
+  ('R_OTHER','rb','fm/other-repo','a4','b','completed',NULL,NULL,NULL,4000,4100,NULL,'v1.85.2-17-g77b9e26','77b9e26');
+SQL
+  i=0
+  # Every step row is inserted in REVERSE of step_order (the `tac` below), so a
+  # reader that took table order instead of sorting by step_order fails here.
+  for pair in "R_OLD:intent rebase review test document lint push pr ci" \
+              "R_NEW:intent rebase lint test review screenshots document push pr ci" \
+              "R_STALE:intent rebase review test document lint push pr ci" \
+              "R_OTHER:intent audit rebase lint test review screenshots document push pr ci"; do
+    run=${pair%%:*}; n=0
+    for step in ${pair#*:}; do
+      i=$((i + 1)); n=$((n + 1))
+      printf "INSERT INTO step_results (id,run_id,step_name,step_order,status,duration_ms) VALUES ('p%03d','%s','%s',%d,'pending',0);\n" \
+        "$((1000 - i))" "$run" "$step" "$n"
+    done
+  done | tac
+} | sqlite3 "$PLAN_DB"
+
+PLANBIN="$TMP_ROOT/planbin"
+mkdir -p "$PLANBIN"
+# `--version` answers as the real binary's cobra template does; every axi read
+# prints nothing, which sends each row through the database fallback.
+cat > "$PLANBIN/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  [ -n "${FM_FAKE_NM_VERSION:-}" ] && printf 'no-mistakes version %s\n' "$FM_FAKE_NM_VERSION"
+  exit 0
+fi
+exit 0
+SH
+chmod 755 "$PLANBIN/no-mistakes"
+
+PLAN_HOME="$TMP_ROOT/home-plan"
+mkdir -p "$PLAN_HOME/state"
+jq -n --arg a "$PROJ_A" --arg c "$PROJ_C" '{tasks:[
+  {id:"old-run-o1",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/o1"}},endpoint:{target:"fm:1",exists:true},pr:{url:null}},
+  {id:"new-run-n2",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/n2"}},endpoint:{target:"fm:2",exists:true},pr:{url:null}},
+  {id:"prerun-p1",kind:"ship",mode:"no-mistakes",project:$a,
+   paths:{worktree:{path:"/wt/p1"}},endpoint:{target:"fm:3",exists:true},pr:{url:null}},
+  {id:"prerun-q1",kind:"ship",mode:"no-mistakes",project:$c,
+   paths:{worktree:{path:"/wt/q1"}},endpoint:{target:"fm:4",exists:true},pr:{url:null}}
+]}' > "$TMP_ROOT/fleet-plan.json"
+
+plan_snapshot() {  # <installed-version-line-or-empty>
+  PATH="$PLANBIN:$FAKEBIN:$PATH" FM_HOME="$PLAN_HOME" FM_FAKE_NM_VERSION="$1" \
+    FM_FLOW_SNAPSHOT_DB="$PLAN_DB" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-plan.json" \
+    FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    "$SNAPSHOT" --json --no-ci 2>/dev/null
+}
+PLANOUT="$TMP_ROOT/plan-out.json"
+plan_snapshot 'v1.85.2-17-g77b9e26 (77b9e26) 2026-12-02T10:00:00Z' > "$PLANOUT"
+row_steps() { jq -r --arg id "$1" '.agents[] | select(.id==$id) | [.steps[].step] | join(" ")' "$2"; }
+row_plan() { jq -r --arg id "$1" '.agents[] | select(.id==$id) | .plan | join(" ")' "$2"; }
+
+got=$(row_steps old-run-o1 "$PLANOUT")
+[ "$got" = "building intent rebase review test document lint push pr ci" ] ||
+  fail "the ed1a908 run did not keep its own order: $got"
+got=$(row_steps new-run-n2 "$PLANOUT")
+[ "$got" = "building intent rebase lint test review screenshots document push pr ci" ] ||
+  fail "the 77b9e26 run did not keep its own order or lost screenshots: $got"
+pass "two runs from two builds each carry their own stages in their own order"
+
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ "$got" = "intent rebase lint test review screenshots document push pr ci" ] ||
+  fail "the pre-run plan is not this repository's run under the installed build: $got"
+got=$(row_plan prerun-q1 "$PLANOUT")
+[ -z "$got" ] || fail "a repository with no run under the installed build was handed a plan: $got"
+got=$(row_plan new-run-n2 "$PLANOUT")
+[ -z "$got" ] || fail "a row with a run of its own was handed a plan: $got"
+pass "a pre-run plan comes only from this repository's runs by the installed build"
+
+plan_snapshot 'v1.85.2-11-ged1a908 (ed1a908) 2026-11-30T10:00:00Z' > "$PLANOUT"
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ "$got" = "intent rebase review test document lint push pr ci" ] ||
+  fail "switching the installed build did not switch the pre-run plan: $got"
+plan_snapshot '' > "$PLANOUT"
+got=$(row_plan prerun-p1 "$PLANOUT")
+[ -z "$got" ] || fail "an unreadable installed build still produced a plan: $got"
+pass "the plan follows a binary switch, and an unknown installed build claims none"

@@ -8,7 +8,7 @@
 # progress does not wake anything on green.
 #
 # --from-watcher is for the one caller that is not firstmate: bin/fm-watch.sh
-# records a PR the moment a worker's own `done: PR <url>` line reaches the status
+# records a PR the moment a worker's own `<state>: PR <url>` line reaches the status
 # log, so the recorded fact follows the task rather than waiting for a hand-run.
 # It changes exactly two things, both because the CALLER is the watcher itself:
 #
