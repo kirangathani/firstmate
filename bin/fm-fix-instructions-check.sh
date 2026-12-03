@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Stable PreToolUse transport for the no-mistakes command gate.
 #
-# It carries two refusals, both decided by bin/fm-fix-instructions-policy.mjs.
+# It carries three refusals, all decided by bin/fm-fix-instructions-policy.mjs;
+# the third, a worker granting itself delivery authority (the
+# `authorise-crewmate-push` shim, or bin/fm-authority.sh grant/revoke), is
+# described in the policy's header and bin/fm-authority.sh's.
 #
 # FIRST, AND UNCONDITIONALLY: a raw `no-mistakes axi run` or `axi respond`. Both
 # ATTACH to the branch's run in the shared background daemon and BLOCK until the
@@ -142,7 +145,7 @@ case "$CMD" in
   *"\$'"*|*'$"'*) ;;
   *)
     case "$PREFILTER" in
-      *no-mistakes*) ;;
+      *no-mistakes*|*authorise-crewmate-push*|*fm-authority.sh*) ;;
       *) exit 0 ;;
     esac
     ;;
