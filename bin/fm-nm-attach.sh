@@ -328,6 +328,7 @@ if [ "$1" = --follow-internal ]; then
     drive=(respond "$@")
   else
     drive=(run --intent "$1")
+    [ ! -s "$CAPTURE/conversation.note" ] || say "$(cat "$CAPTURE/conversation.note")"
     # The conversation the caller built (bin/fm-nm-conversation.mjs) is handed
     # over only to a no-mistakes that knows the flag: an older one would refuse
     # the unknown flag and the run would never start.
@@ -742,7 +743,9 @@ LOG="$CAPTURE/nm-attach-$(date +%s).log"
 # turns in this task's crewmate window and firstmate's own messages to it, from
 # its one owner, which documents what it keeps, drops, and redacts. Best effort:
 # a task with nothing to build, or a machine without node, runs on the intent
-# alone, and the reason is the attach log's first line.
+# alone. The note saying which is kept beside the file and printed by the hold
+# itself, so the attach log stays empty until the hold has started: a log with
+# bytes in it is the readiness signal the tests wait on before signalling it.
 if [ "$RESPOND" = run ]; then
   if command -v node >/dev/null 2>&1; then
     CONVERSATION_NOTE=$(node "$SCRIPT_DIR/fm-nm-conversation.mjs" --task "$ID" --state "$STATE" \
@@ -751,7 +754,7 @@ if [ "$RESPOND" = run ]; then
   else
     CONVERSATION_NOTE="conversation not built: node is not installed"
   fi
-  printf '%s\n' "$CONVERSATION_NOTE" >> "$LOG"
+  printf '%s\n' "$CONVERSATION_NOTE" > "$CAPTURE/conversation.note"
 fi
 
 # Sending the response is what answers a parked gate, so the keyed decision the
