@@ -1464,7 +1464,7 @@ test_ownership_walk_has_exactly_one_implementation() {
   definitions=$(grep -rl 'fm_session_lock_ownership()' "$ROOT/bin" 2>/dev/null | wc -l | tr -d '[:space:]')
   [ "$definitions" = 1 ] || fail "expected exactly one ownership resolver, found $definitions"
 
-  for file in fm-lock.sh fm-watch-arm.sh fm-watch-checkpoint.sh fm-turnend-guard.sh \
+  for file in fm-lock.sh fm-watch-arm.sh fm-watch-checkpoint.sh fm-codex-relay.sh fm-turnend-guard.sh \
     fm-continuity-pretool-check.sh fm-sessionstart-nudge.sh fm-statusline.sh; do
     text=$(cat "$ROOT/bin/$file")
     assert_contains "$text" 'fm-session-lock-lib.sh' "bin/$file must resolve ownership through the shared library"
