@@ -29,9 +29,16 @@
 #       watching a different thread or a superseded lock holder is replaced.
 #       Exit codes:
 #         0  a relay is live for this thread, or nothing needs supervising
-#         1  no relay could be confirmed (the line printed says why)
+#         1  the relay should run here but could not be confirmed (the line
+#            printed says why): nothing will wake an idle session
 #         3  read-only: another live session holds this home's session lock
 #         4  away mode is active; the away-mode daemon owns supervision
+#         5  no session to wake: no live session holds this home's session
+#            lock, so there is nobody to relay to; a caller judges supervision
+#            by the ordinary live-watcher test, as it did before the relay
+#            existed. A missing `codex queue` or thread id is 1, not 5: a
+#            session holds the lock and nothing would wake it, which is the
+#            2026-12-02 failure itself
 #       --quiet prints nothing on exit 0 and on exit 4.
 #   fm-codex-relay.sh status
 #       Print "relay: watching for <thread> (pid <n>)" and exit 0 while a relay
@@ -184,8 +191,8 @@ ensure() {
       return 3
       ;;
     missing)
-      QUIET=0 say "FAILED - no live session holds this home's session lock; run bin/fm-session-start.sh to claim it"
-      return 1
+      QUIET=0 say "unavailable - no live session holds this home's session lock; run bin/fm-session-start.sh to claim it"
+      return 5
       ;;
   esac
   # Converge the lock onto this session's own harness process before recording
@@ -224,7 +231,7 @@ ensure() {
     return 0
   fi
   if ! command -v "$CODEX_BIN" >/dev/null 2>&1 || ! "$CODEX_BIN" queue --help >/dev/null 2>&1; then
-    QUIET=0 say "FAILED - '$CODEX_BIN queue' is unavailable; fall back to bin/fm-watch-checkpoint.sh"
+    QUIET=0 say "FAILED - '$CODEX_BIN queue' is not available, so nothing can wake this session between turns; supervise with the foreground checkpoint fallback, bin/fm-watch-checkpoint.sh"
     return 1
   fi
 

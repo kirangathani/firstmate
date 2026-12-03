@@ -194,7 +194,8 @@ Its header owns the lifecycle, the message marker, and the single-supervisor rul
 
 The guard ensures the relay at every Codex turn end, with the Stop payload's `session_id` as the only thread it accepts.
 It does so before the loop guard, because the second stop of an already-blocked turn is let through with no check at all.
-Reason 1 under Codex is then "no confirmed relay" instead of "no live watcher", except in away mode, where the daemon's watcher supervises and the ordinary check applies.
+Reason 1 under Codex is then "no confirmed relay" instead of "no live watcher", except in away mode, where the daemon's watcher supervises, and when no live session holds the home's lock, where there is no session to relay to; both keep the ordinary live-watcher check.
+A missing `codex queue` still blocks, because a session holds the lock and nothing would wake it.
 
 The incident it closes, from the primary's own Codex rollout, `data/latency.tsv`, and `state/miscellaneous-eln-work.status` in the captain's home, all times UTC on 2026-12-02:
 
@@ -369,6 +370,6 @@ The command half of the identity comes from `/proc/<pid>/cmdline` rather than a 
 `tests/fm-unactioned-guard.test.sh` owns the unanswered-report predicate, the forced sweep's full accounting, and every limit of the captain-signed exemption: an unsigned or wrong-signature record, and a real signature lifted from another task, all fail to silence the alarm; the signed reason cannot be edited afterwards; removing the key restores the alarm rather than suppressing it; and the exemption is announced on every render and at session start.
 `tests/fm-turnend-guard.test.sh` covers the guard's half - that a healthy watcher plus an unanswered report still blocks, that a report inside the grace window neither blocks nor prints, that acknowledging or exempting it goes silent, and that the supervision-alive assertion is still reported alongside it - with every offset derived from `FM_ACK_GRACE_DEFAULT` at run time rather than written down.
 `tests/fm-codex-relay.test.sh` owns the relay against the real watcher and a recording fake `codex`: an idle session receives a parked review and a refused restart; concurrent and repeated ensures leave one relay and one watcher; a non-owner, or a worker pane carrying the primary's leaked thread id, cannot start one; a lock that moves stops the relay and its watcher with nothing more sent; a new thread replaces it, also at the production poll interval; a watcher already holding the singleton is waited out and the wake it caught is relayed; a checkpoint defers to a live relay without starting one; and away mode, a missing thread id, and an empty fleet start nothing.
-`tests/fm-turnend-guard.test.sh` covers the guard's half: a Codex turn end starts the relay for its own session, a live watcher alone no longer passes, and the second stop of a turn still starts the relay.
+`tests/fm-turnend-guard.test.sh` covers the guard's half: a Codex turn end starts the relay for its own session, a live watcher alone no longer passes, the second stop of a turn still starts the relay, and a home with no lock holder keeps the live-watcher check.
 The default behavior suite does not invoke live language-model harnesses.
 `FM_PI_LIVE_E2E=1 tests/fm-pi-primary-live-e2e.test.sh` opts into the isolated interactive Pi regression recorded above.
