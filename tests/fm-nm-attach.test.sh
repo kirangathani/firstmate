@@ -42,6 +42,8 @@ NM_STALL_FIXTURES="$ROOT/tests/fixtures/nm-stall"
 # The branch the four on-branch fixtures were captured on, so a case that serves
 # them has to be that task for the wrapper's own branch guard to accept them.
 FIXTURE_TASK=eln-drop-variables-w7
+MONITOR_TASK=add-davids-ideas-to-eln-2
+MONITOR_RUN=01M87EGJ1NM8Y488TV02342E9T
 
 # --- case builder -----------------------------------------------------------
 #
@@ -81,11 +83,17 @@ EOF
 printf '%s\n' "\$*" >> "$dir/invocations"
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then
   [ -n "$fixture" ] && cat "$fixture"
-  exit 0
+  exit "\$(cat "$dir/status.rc")"
 fi
+case "\${2:-}" in
+  run|respond) [ ! -f "$dir/\$2.stdout" ] || cat "$dir/\$2.stdout" ;;
+  *) exit 2 ;;
+esac
+[ ! -f "$dir/drive.stderr" ] || cat "$dir/drive.stderr" >&2
 sleep $sleep_secs
 exit $attach_rc
 EOF
+  echo 0 > "$dir/status.rc"
   chmod +x "$dir/bin/no-mistakes"
   printf '%s\n' "$dir"
 }
@@ -288,18 +296,127 @@ test_a_failed_run_replaces_the_key_with_a_blocker() {
   pass "attach: a failed run replaces the keyed decision with a blocker carrying the error"
 }
 
+test_monitoring_return() {
+  local mode dir line raw expected_lines capture failed=0
+  local -a args
+  for mode in run respond; do
+    args=()
+    expected_lines=1
+    if [ "$mode" = respond ]; then
+      args=(--respond --step document --action approve)
+      expected_lines=2
+    fi
+    dir=$(make_case "monitor-$mode" "$MONITOR_TASK" "$FIXTURES/axi-status-ci-monitoring.toon")
+    cp "$FIXTURES/axi-drive-checks-passed.toon" "$dir/$mode.stdout"
+    run_attach "$dir" "$MONITOR_TASK" "${args[@]}" >/dev/null || fail "attach refused in $mode"
+    await_status "$dir" "$MONITOR_TASK" 15 "$expected_lines" || fail "no return for $mode"
+    raw=$(status_raw_of "$dir" "$MONITOR_TASK")
+    printf '# axi %s\n%s\n' "$mode" "$raw"
+    [ "$(wc -l < "$dir/home/state/$MONITOR_TASK.status")" -eq "$expected_lines" ] || failed=1
+    while IFS= read -r line; do
+      [ -n "$(status_line_epoch "$line")" ] || failed=1
+    done <<< "$raw"
+    if [ "$mode" = respond ]; then
+      line=$(status_line_body "${raw%%$'\n'*}")
+      [[ "$line" = "resolved [key=nm-run]: responded to the gate for $MONITOR_TASK;"* ]] || failed=1
+    fi
+    for capture in "$dir"/tmp/nm-attach-*; do
+      cmp -s "$capture/drive.stdout" "$dir/$mode.stdout" || fail "$mode stdout was lost or mixed with status"
+      cmp -s "$capture/status.stdout" "$FIXTURES/axi-status-ci-monitoring.toon" || fail "$mode status capture differs"
+      [ "$(cat "$capture/drive.rc")" = 0 ] || fail "$mode lost the drive exit status"
+      grep -q 'attach returned rc=0' "$capture"/*.log || fail "$mode lost the logged exit status"
+    done
+    line=$(status_line_body "${raw##*$'\n'}")
+    [ "$line" = "resolved [key=nm-run]: run $MONITOR_RUN checks-passed" ] || failed=1
+  done
+  [ "$failed" = 0 ] || fail "a checks-passed drive on the monitored head must resolve exactly once at return"
+  pass "attach: run and respond each report the verified drive outcome once while CI monitors the open PR"
+}
+
+# Change one observation in the captured pair per case. The parked and failed
+# records use the existing fixture's fields on the incident run identity.
+test_monitoring_counterexamples() {
+  local label dir drive status line expected drive_rc drive_edit status_edit
+  for label in short-status short-drive both-short remote-advanced superseded-head superseded-run other-branch missing-branch \
+    malformed-head duplicate-id duplicate-outcome malformed-outcome nested stderr stale-log missing-drive drive-error \
+    no-status status-error parked failed; do
+    status="$TMP_ROOT/$label.toon"
+    cp "$FIXTURES/axi-status-ci-monitoring.toon" "$status"
+    drive_rc=0
+    [ "$label" != drive-error ] || drive_rc=1
+    dir=$(make_case "pair-$label" "$MONITOR_TASK" "$status" 0 "$drive_rc")
+    drive="$dir/run.stdout"
+    cp "$FIXTURES/axi-drive-checks-passed.toon" "$drive"
+    expected='blocked [key=nm-run]:'
+    drive_edit=""
+    status_edit=""
+    case "$label" in
+      short-status|short-drive|both-short)
+        if [ "$label" != short-drive ]; then status_edit='/^  head_sha:/d'; fi
+        if [ "$label" != short-status ]; then drive_edit='/^  head_sha:/d'; fi
+        if [ "$label" != both-short ]; then expected="resolved [key=nm-run]: run $MONITOR_RUN checks-passed"; fi ;;
+      remote-advanced) printf 'branch_sync:\n  state: remote_advanced\n' >> "$status" ;;
+      # The newer full SHA deliberately shares all eight display digits.
+      superseded-head) status_edit='s/94c870d9/94c870da/' ;;
+      superseded-run) status_edit="s/$MONITOR_RUN/01KZRQJJ2JX66ECFBTNPKPSKGH/" ;;
+      other-branch) drive_edit="s|fm/$MONITOR_TASK|fm/$FIXTURE_TASK|" ;;
+      missing-branch) status_edit='/^  branch:/d' ;;
+      malformed-head) drive_edit='s/^  head: .*/  head: dd/' ;;
+      duplicate-id) status_edit='/^  id:/p' ;;
+      duplicate-outcome) drive_edit='/^outcome:/p' ;;
+      malformed-outcome) drive_edit='s/^outcome: /outcome:/' ;;
+      nested) drive_edit='s/^outcome:/  outcome:/' ;;
+      stderr) mv "$drive" "$dir/drive.stderr" ;;
+      stale-log) mv "$drive" "$dir/tmp/nm-attach-previous.log" ;;
+      missing-drive) : > "$drive" ;;
+      drive-error) ;; # the stub returns a nonzero exit with otherwise valid stdout
+      no-status) : > "$status"
+        expected='blocked [key=nm-daemon]:' ;;
+      status-error) echo 1 > "$dir/status.rc"
+        expected='blocked [key=nm-daemon]:' ;;
+      parked|failed)
+        sed -e "s/$FIXTURE_TASK/$MONITOR_TASK/g" -e "s/01KZRQJJ2JX66ECFBTNPKPSKGH/$MONITOR_RUN/g" \
+          -e 's/a316b52d/dd73c639/g' "$FIXTURES/axi-status-$label.toon" > "$status"
+        if [ "$label" = parked ]; then
+          expected="needs-decision [key=nm-run]: run $MONITOR_RUN parked at review"
+        else
+          expected="blocked [key=nm-run]: run $MONITOR_RUN failed: step review failed"
+        fi ;;
+    esac
+    if [ -n "$drive_edit" ]; then
+      sed "$drive_edit" "$FIXTURES/axi-drive-checks-passed.toon" > "$drive"
+    fi
+    if [ -n "$status_edit" ]; then
+      sed "$status_edit" "$FIXTURES/axi-status-ci-monitoring.toon" > "$status"
+    fi
+    run_attach "$dir" "$MONITOR_TASK" >/dev/null || fail "attach refused for $label"
+    await_status "$dir" "$MONITOR_TASK" 15 || fail "no classification for $label"
+    line=$(status_of "$dir" "$MONITOR_TASK")
+    [[ "$line" = "$expected"* && "$line" != *$'\n'* ]] || fail "$label expected $expected, got $line"
+  done
+  pass "attach: matches full and abbreviated heads and rejects ambiguous, stale or superseded drive evidence"
+}
+
 test_an_elapsed_wait_is_a_declared_pause() {
-  local line
-  # The real capture of a run still live on its ci step: the shape an elapsed
-  # --wait returns on. This must NOT escalate - the daemon is still working.
-  line=$(classify_case elapsed "$NM_STALL_FIXTURES/axi-status-ci-wedged.toon" 1)
+  local line dir elapsed started
+  # Model a 1s deadline with a further second spent returning the result.
+  # emitAxiWaitElapsed at ed1a908 supplies the exact stdout error and exit 1.
+  dir=$(make_case elapsed "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-wedged.toon" 2 1)
+  echo 'error: wait of 1s elapsed while driving the run' > "$dir/run.stdout"
+  started=$(date +%s)
+  FM_NM_ATTACH_WAIT=1s run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "elapsed attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "no elapsed classification"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
   [ "$(printf '%s\n' "$line" | wc -l)" = 1 ] || fail "more than one line: $line"
   case "$line" in
     "paused [key=nm-run]: "*) ;;
     *) fail "an elapsed wait on a live run must be a declared pause, got: $line" ;;
   esac
   assert_contains "$line" 'still running at ci' "the line did not name the status and the live step"
-  assert_contains "$line" 'after 3h' "the line did not say how long the hold waited"
+  [[ "$line" =~ after\ ([0-9]+)s\ \(wait\ limit\ 1s\) ]] || fail "missing elapsed time and bound: $line"
+  elapsed=${BASH_REMATCH[1]}
+  (( elapsed >= 2 && elapsed <= $(date +%s) - started )) || fail "reported time outside measured hold: $line"
+  printf '# timeout: %s\n' "$line"
   assert_contains "$line" 'reattach' "the line did not say what to do next"
   pass "attach: an elapsed wait on a live run is a declared pause naming the step"
 }
@@ -553,7 +670,10 @@ test_refuses_a_fix_round_with_no_substantive_instructions() {
 test_a_substantive_fix_round_is_sent_and_closes_the_gate() {
   local dir invocations status instructions
   command -v node >/dev/null 2>&1 || { pass "node not installed, skipping"; return; }
-  dir=$(make_case respond-ok "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  # A test-step gate: the pipeline's own fixer applies test, document and lint
+  # fixes, so this is where a fix round is still the right response.
+  sed 's/^  step: review$/  step: test/' "$FIXTURES/axi-status-parked.toon" > "$TMP_ROOT/parked-test-gate.toon"
+  dir=$(make_case respond-ok "$FIXTURE_TASK" "$TMP_ROOT/parked-test-gate.toon" 0)
   instructions='The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.'
   run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings r1 --instructions "$instructions" >/dev/null \
     || fail "a substantive fix round was refused"
@@ -562,6 +682,7 @@ test_a_substantive_fix_round_is_sent_and_closes_the_gate() {
   invocations=$(cat "$dir/invocations")
   assert_contains "$invocations" 'axi respond --action fix --findings r1' "the response did not reach the tool"
   assert_contains "$invocations" '--wait 3h' "the response hold did not carry the long wait"
+  assert_contains "$invocations" '--step test --wait 3h' "the response was not pinned to the live gate's step"
   assert_not_contains "$invocations" 'axi run' "a response must not also start a run"
 
   # Sending the response is what answers the gate the previous hold opened, so
@@ -582,6 +703,203 @@ test_rejects_an_unknown_argument() {
   [ "$rc" -ne 0 ] || fail "an unknown argument was accepted"
   assert_contains "$out" 'expected --respond' "the refusal did not name the only accepted flag"
   pass "attach: rejects an unknown argument rather than passing it through"
+}
+
+# --- the await: the worker receives its own return --------------------------
+#
+# The 2026-11-25 incident (bin/fm-nm-attach.sh's header): a worker the captain
+# was driving under a signed record parked at review with warning-severity
+# ask-user findings, wrote them to its status log as needs-decision lines, and
+# told him it had sent them to firstmate. The watcher keeps a captain-driven
+# task's needs-decision lines with the captain (tests/fm-watch-triage.test.sh's
+# test_captain_driven_signal_absorbed), so nobody received them for 2 h 53 min.
+# These cases hold the worker-side half: the await hands the worker the parked
+# result itself and routes the decision to the captain's window.
+
+# Sign a real exemption through the owner that mints them, exactly as the
+# captain's own command does; a hand-written record is rejected by design.
+grant_captain_control() {  # <case-dir> <task-id>
+  mkdir -p "$1/home/config"
+  # bin/fm-monitor.sh exempts only a task it supervises. No window= field, so the
+  # attached-client reading never asks this machine's real tmux.
+  fm_write_meta "$1/home/state/$2.meta" 'kind=ship'
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$1/home/config/ci-waiver-secret"
+  chmod 600 "$1/home/config/ci-waiver-secret"
+  FM_HOME="$1/home" "$ROOT/bin/fm-monitor.sh" --exempt "$2" \
+    --reason "Captain requested direct control and will drive this ELN session." >/dev/null 2>&1 \
+    || fail "could not mint a signed exemption for $2"
+}
+
+run_await() {  # <case-dir> <task-id> [--max <seconds>]
+  local dir=$1 id=$2
+  shift 2
+  PATH="$dir/bin:$PATH" FM_HOME="$dir/home" FM_TASK_TMP_OVERRIDE="$dir/tmp" "$ATTACH" "$id" --await "$@"
+}
+
+test_await_hands_a_captain_driven_worker_its_parked_review() {
+  local dir out rc=0
+  dir=$(make_case await-captain "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 2)
+  grant_captain_control "$dir" "$FIXTURE_TASK"
+  out=$(run_attach "$dir" "$FIXTURE_TASK") || fail "attach refused under captain control: $out"
+  assert_contains "$out" "neither firstmate nor its monitoring will relay it" \
+    "the launch under captain control still implied firstmate would read the status line"
+  assert_contains "$out" "$FIXTURE_TASK --await" "the launch under captain control did not name the await"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 0 "$rc" "the await did not report the hold's return"
+  assert_contains "$out" "received: [t=" "the await did not hand over the line the hold recorded"
+  assert_contains "$out" "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review" \
+    "the await did not hand over the parked gate"
+  assert_contains "$out" 'review-1,warning,main.go,ask-user' \
+    "the await did not show the worker the published ask-user finding"
+  assert_contains "$out" 'to the captain in this window now' \
+    "the await did not route the warning to the captain's window"
+  assert_not_contains "$out" 'to firstmate with keyed needs-decision lines' \
+    "the await sent a captain-driven worker's decision to firstmate, the destination that drops it"
+  assert_contains "$(status_of "$dir" "$FIXTURE_TASK")" 'needs-decision [key=nm-run]' \
+    "the hold no longer records the parked gate as the durable audit line"
+  pass "await: a captain-driven worker receives its parked review and is routed to the captain's window"
+}
+
+test_await_routes_an_ordinary_worker_to_firstmate() {
+  local dir out
+  dir=$(make_case await-ordinary "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 2)
+  out=$(run_attach "$dir" "$FIXTURE_TASK") || fail "attach refused: $out"
+  assert_contains "$out" 'that line is what wakes firstmate' \
+    "the ordinary launch no longer says the status line is what wakes firstmate"
+  assert_not_contains "$out" '--await' "the ordinary launch changed: it now asks for the await"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed in ordinary mode: $out"
+  assert_contains "$out" 'to firstmate with keyed needs-decision lines (rule 6)' \
+    "the await did not route an ordinary worker's warning to firstmate"
+  assert_not_contains "$out" 'in this window now' "the await sent an ordinary worker to a captain who is not there"
+  pass "await: an ordinary worker is routed to firstmate and its launch text is unchanged"
+}
+
+test_await_with_no_live_hold_reports_the_latest_result() {
+  local dir out rc=0
+  dir=$(make_case await-none "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  sleep 1
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 2 "$rc" "an await with no live hold did not say so through its exit code"
+  assert_contains "$out" 'no attach is live' "the await did not say no hold was live"
+  assert_contains "$out" 'evidence only' "the await let an old result read as a new return"
+  assert_contains "$out" 'review-1,warning,main.go,ask-user' "the await did not show the latest recorded result"
+  assert_not_contains "$out" 'Escalate these' "the await turned an old result into a new escalation"
+  pass "await: with no live hold it reports the latest recorded result and exits 2"
+}
+
+# Walking the captain path: once he has answered, a second await must not put
+# the same decision to him again. A hold already received, and the record of a
+# hold that is no longer live, are evidence; only a fresh return is a question.
+# And the result and the findings it came from must be the same hold's.
+test_a_second_await_after_the_answer_does_not_ask_again() {
+  local dir status out rc=0
+  status="$TMP_ROOT/await-again.status.toon"
+  cp "$FIXTURES/axi-status-parked.toon" "$status"
+  dir=$(make_case await-again "$FIXTURE_TASK" "$status" 2)
+  grant_captain_control "$dir" "$FIXTURE_TASK"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  run_await "$dir" "$FIXTURE_TASK" > "$dir/first.out" &
+  local first=$!
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the second await on the same hold failed"
+  wait "$first" || fail "the first await on the same hold failed"
+  out="$out
+$(cat "$dir/first.out")"
+  [ "$(printf '%s\n' "$out" | grep -c 'to the captain in this window now')" = 1 ] \
+    || fail "two awaits on one hold put the same decision to the captain other than exactly once"
+  assert_contains "$out" 'evidence, not a new question' "the await that lost the claim did not say its copy is evidence"
+
+  # The captain answers; the worker responds, and that hold's run has passed.
+  cp "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" "$status"
+  run_attach "$dir" "$FIXTURE_TASK" --respond --step review --action approve >/dev/null \
+    || fail "the respond after the captain's answer was refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await on the respond's hold failed"
+  assert_contains "$out" 'resolved [key=nm-run]: run' "the await did not hand over the respond's own return"
+  assert_contains "$out" 'outcome: passed' "the result and the status it came from were not the same hold's"
+  assert_not_contains "$out" 'review-1,warning' "the await paired the new return with the old hold's findings"
+  assert_not_contains "$out" 'in this window now' "the await asked an answered decision again"
+
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 2 "$rc" "a further await with no live hold did not say so"
+  assert_not_contains "$out" 'in this window now' "a further await asked an answered decision again"
+  assert_contains "$out" 'outcome: passed' "a further await did not show the latest hold's own record"
+  pass "await: one hold is asked once, and a later await never asks an answered decision again"
+}
+
+# The installed `no-mistakes axi answer --help` says a reviewer's live question
+# also appears among the gate's findings as `question-<id>`. Routed as an
+# ordinary ask-user warning it would be asked twice, by the worker in the window
+# and by firstmate through bin/fm-nm-questions.sh, with two owners answering.
+test_await_keeps_reviewer_questions_with_their_one_owner() {
+  local dir out human
+  dir=$(make_case await-questions "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-questions.toon" 2)
+  grant_captain_control "$dir" "$FIXTURE_TASK"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on a gate with reviewer questions"
+  human=$(printf '%s\n' "$out" | grep 'to the captain in this window now' || true)
+  assert_contains "$human" 'review-1' "the ask-user warning was not routed to the captain"
+  assert_not_contains "$human" 'question-q1' "the worker was told to ask a reviewer question firstmate also asks"
+  assert_not_contains "$human" 'review-questions-omitted' "the worker was told to ask the omitted questions itself"
+  assert_not_contains "$human" 'review-3' "an auto-fix finding was routed to the captain"
+  assert_not_contains "$human" 'review-2' "an info finding the worker answers was routed to the captain"
+  assert_contains "$out" 'live questions, not findings for you to route or answer: question-q1 review-questions-omitted' \
+    "the await did not hand the reviewer's questions to their one owner"
+  assert_contains "$out" 'Yours to answer under your brief, unless one is security-shaped: review-2' \
+    "the await did not leave the info finding with the worker"
+  pass "await: a reviewer's live questions stay with firstmate's question owner, and findings are routed by severity"
+}
+
+# bin/fm-worker-wake.sh wakes a captain-driven worker after its hold has
+# returned, so nothing is live by the time the worker runs the await it was told
+# to. The `woken` marker that owner leaves in the hold's capture directory is
+# what lets that first await claim the hold rather than read it as old evidence,
+# and the same `received` claim still makes a second await evidence only.
+test_an_await_after_a_worker_wake_claims_that_hold() {
+  local dir out rc=0 capture
+  dir=$(make_case await-woken "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  grant_captain_control "$dir" "$FIXTURE_TASK"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  sleep 1
+  for capture in "$dir"/tmp/nm-attach-*; do :; done
+  printf 'gate:woken\n' > "$capture/woken"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 0 "$rc" "the await after a worker wake did not claim the returned hold"
+  assert_not_contains "$out" 'evidence only' "the await after a worker wake read its hold as old evidence"
+  assert_contains "$out" 'to the captain in this window now' "the await after a worker wake did not route the decision"
+  rc=0
+  out=$(run_await "$dir" "$FIXTURE_TASK") || rc=$?
+  expect_code 2 "$rc" "a second await after the wake claimed the hold again"
+  assert_not_contains "$out" 'in this window now' "a second await after the wake asked the decision again"
+  pass "await: the first await after a worker wake claims that hold once, and a later one is evidence"
+}
+
+test_await_bound_reports_a_hold_still_running() {
+  local dir out rc=0 pid started elapsed
+  dir=$(make_case await-bound "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 30)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  pid=$(sed -n '1p' "$dir/home/state/$FIXTURE_TASK.nm-attach")
+  started=$(date +%s)
+  out=$(run_await "$dir" "$FIXTURE_TASK" --max 1) || rc=$?
+  elapsed=$(( $(date +%s) - started ))
+  kill "$pid" 2>/dev/null || true
+  expect_code 3 "$rc" "a bounded await on a live hold did not exit 3"
+  [ "$elapsed" -le 5 ] || fail "the bounded await took ${elapsed}s; --max 1 must return promptly"
+  assert_contains "$out" 'still running' "the bounded await did not say the hold is still running"
+  pass "await: --max returns exit 3 while the hold is still live"
+}
+
+test_await_rejects_anything_but_max() {
+  local dir out rc=0
+  dir=$(make_case await-args "$FIXTURE_TASK" "" 0)
+  out=$(run_await "$dir" "$FIXTURE_TASK" --wait 8m 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the await accepted an argument other than --max"
+  assert_contains "$out" 'takes only --max' "the refusal did not name the only accepted flag"
+  rc=0
+  out=$(run_await "$dir" "$FIXTURE_TASK" --max soon 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the await accepted a non-numeric --max"
+  pass "await: refuses any argument but a numeric --max"
 }
 
 # --- the PreToolUse denial that makes the wrapper the only route ------------
@@ -714,6 +1032,213 @@ test_the_transport_denies_on_the_grok_payload() {
   pass "gate: denies through the grok stdin transport"
 }
 
+
+# --- a launch the pipeline refused ------------------------------------------
+#
+# The incident shape (no-mistakes v1.85.2, 2026-12-01): a run started from
+# commit A, its rebase step merged the base into its private copy at B without
+# publishing it, and the worker committed its review fixes at C on top of A.
+# The relaunch exited 1 with a branch_sync refusal, the status read that followed
+# succeeded and described the earlier run still parked at review, and the hold
+# reported that old gate as the new launch's outcome. The two fixtures are that
+# capture's field structure with every identifier replaced (PROVENANCE.md).
+#
+# <slug> <submitted:A|C> <drive:refused|none> [respond] -> echoes the case dir.
+# The worktree holds A (seed) and C (a local fix on top); B is a synthetic head
+# the pipeline holds but never published.
+refusal_case() {
+  local slug=$1 submitted=$2 drive=$3 dir a c b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sub
+  dir=$(make_case "$slug" "$FIXTURE_TASK" "$TMP_ROOT/$slug.status.toon" 0 1)
+  ( cd "$dir/repo" && echo fix > fix.txt && git add fix.txt && git commit -qm 'review fix' )
+  a=$(git -C "$dir/repo" rev-parse HEAD~1)
+  c=$(git -C "$dir/repo" rev-parse HEAD)
+  sub=$a; [ "$submitted" = A ] || sub=$c
+  render() { sed -e "s/@LOCAL@/$c/" -e "s/@SUBMITTED@/$sub/" -e "s/@CURRENT@/$b/" -e "s/@CURRENT8@/${b:0:8}/" "$1"; }
+  render "$FIXTURES/axi-status-parked-branch-sync.toon" > "$TMP_ROOT/$slug.status.toon"
+  if [ "$drive" = refused ]; then
+    render "$FIXTURES/axi-drive-refused-pipeline-owned.toon" > "$dir/${4:-run}.stdout"
+  fi
+  printf '%s\n' "$dir"
+}
+
+test_a_refused_launch_is_never_reported_as_the_earlier_gate() {
+  local dir line
+  dir=$(refusal_case refused-launch A refused)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the refused launch was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  printf '# refused: %s\n' "$line"
+  [ "$(printf '%s\n' "$line" | wc -l)" = 1 ] || fail "more than one line: $line"
+  case "$line" in
+    "blocked [key=nm-run]: the pipeline refused this attach (rc=1) and drove no run: "*) ;;
+    *) fail "a refused launch must report the refusal, got: $line" ;;
+  esac
+  assert_not_contains "$line" 'parked at' "the earlier run's gate was reported as the refused launch's outcome"
+  assert_contains "$line" 'do not make local follow-up commits yet' "the line did not carry the CLI's own error"
+  assert_contains "$line" 'continue_active_run (no-mistakes axi status)' "the line did not carry the CLI's next action"
+  assert_contains "$line" 'holds unpublished commits of its own (head bbbbbbbb)' "the line did not name the pipeline's custody"
+  assert_contains "$line" 'you still implement the review fix yourself' "the line took the review fix away from the worker"
+  assert_contains "$line" 'blocked [key=nm-custody]' "the line did not say to report the custody blocker"
+  assert_not_contains "$line" '--action fix' "the line handed the review fix to the pipeline fixer"
+  pass "attach: a refused launch reports its own error and way forward, never the earlier run's gate"
+}
+
+test_a_refused_respond_is_never_reported_as_the_same_gate() {
+  local dir line
+  command -v node >/dev/null 2>&1 || { pass "node not installed, skipping"; return; }
+  dir=$(refusal_case refused-respond A refused respond)
+  run_attach "$dir" "$FIXTURE_TASK" --respond --action approve >/dev/null || fail "respond refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 2 || fail "the refused respond was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
+  case "$line" in
+    "blocked [key=nm-run]: the pipeline refused this attach (rc=1)"*) ;;
+    *) fail "a refused respond must report the refusal, got: $line" ;;
+  esac
+  pass "attach: a refused respond is reported as refused rather than as the gate it tried to answer"
+}
+
+# Counterexamples: the same nonzero error-only drive is NOT a refusal when the
+# status run is the one this commit submitted - an intentional reattach, or a
+# new run whose internal head has since legitimately moved on.
+test_a_reattach_by_the_submitted_commit_still_reports_its_gate() {
+  local dir line
+  dir=$(refusal_case reattach-own C refused)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused before launch"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the reattach was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (awaiting_approval)"*) ;;
+    *) fail "a run this commit submitted must still report its gate, got: $line" ;;
+  esac
+  assert_contains "$line" 'holds unpublished commits of its own (head bbbbbbbb)' \
+    "the gate did not warn that a local commit cannot supersede this run"
+  pass "attach: a run the launched commit submitted reports its gate even after its internal head moved"
+}
+
+test_ordinary_supersession_carries_no_custody_warning() {
+  local dir line out
+  dir=$(refusal_case ordinary-supersede C none)
+  sed -i "s/^    current_head: .*/    current_head: $(git -C "$dir/repo" rev-parse HEAD)/" "$TMP_ROOT/ordinary-supersede.status.toon"
+  : > "$dir/run.stdout"
+  echo 0 > "$dir/status.rc"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the gate was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (awaiting_approval) - respond through "*) ;;
+    *) fail "an ordinary parked review must open its gate, got: $line" ;;
+  esac
+  assert_not_contains "$line" 'unpublished commits' "a run with no commits of its own was reported as pipeline-owned"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || true
+  assert_not_contains "$out" 'unpublished commits' "the await forbade an ordinary superseding commit"
+  pass "attach: a parked review whose head the pipeline has not moved keeps ordinary supersession"
+}
+
+test_await_checks_custody_before_directing_a_review_fix() {
+  local dir out
+  dir=$(refusal_case await-custody C none)
+  : > "$dir/run.stdout"
+  # A two-second hold, so the await below is the one that receives it.
+  sed -i 's/^sleep 0$/sleep 2/' "$dir/bin/no-mistakes"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed: $out"
+  assert_contains "$out" 'holds unpublished commits of its own (head bbbbbbbb)' \
+    "the await directed a review fix without checking the pipeline's custody"
+  assert_contains "$out" 'never hand the fix to the pipeline fixer' "the await did not keep the review fix with the worker"
+  pass "await: a parked review the pipeline holds unpublished commits on routes fixes through the gate"
+}
+
+test_an_elapsed_wait_is_never_a_refusal() {
+  local dir line
+  dir=$(refusal_case elapsed-not-refused A none)
+  echo 'error: wait of 1s elapsed while driving the run' > "$dir/run.stdout"
+  sed -i 's/^    review,awaiting_approval,1,183573$/    review,running,0,0/; /^gate:$/,$d' "$TMP_ROOT/elapsed-not-refused.status.toon"
+  FM_NM_ATTACH_WAIT=1s run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the elapsed hold was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "paused [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH still running at review"*) ;;
+    *) fail "an elapsed wait must stay a declared pause, got: $line" ;;
+  esac
+  pass "attach: an elapsed wait stays a declared pause whatever commit is checked out"
+}
+
+
+# Who implements a review fix: the original worker, always, captain-decided
+# warnings included. The one response path every worker shares enforces it, so a
+# worker on an older brief that says "let the pipeline apply it" is refused too.
+test_a_review_fix_is_never_handed_to_the_pipeline_fixer() {
+  local dir out rc=0 status
+  dir=$(make_case review-fix-refused "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings review-1 \
+    --instructions 'The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.' 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a review fix round was handed to the pipeline fixer"
+  assert_contains "$out" 'you implement it yourself, captain-decided warning and error findings included' \
+    "the refusal did not say who implements a review fix"
+  assert_contains "$out" "re-attach with" "the refusal did not give the worker's next step"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi respond' "a refused review fix still reached the tool"
+  status=$(status_of "$dir" "$FIXTURE_TASK")
+  [ -z "$status" ] || fail "a refused review fix still closed the gate decision: $status"
+  pass "attach: a review fix is refused at the response path, so the original worker implements it"
+}
+
+test_a_review_approve_is_pinned_to_the_live_step() {
+  local dir
+  dir=$(make_case review-approve "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" --respond --action approve >/dev/null || fail "a review approve was refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 2 || fail "the approve hold never classified its return"
+  assert_contains "$(cat "$dir/invocations")" 'axi respond --action approve --step review --wait 3h' \
+    "the approve was not pinned to the live review step"
+  pass "attach: approving a review gate still works and is pinned to the step that is live"
+}
+
+test_a_response_to_a_gate_that_moved_is_refused() {
+  local dir out rc=0
+  dir=$(make_case moved-gate "$FIXTURE_TASK" "$FIXTURES/axi-status-parked.toon" 0)
+  out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action approve --step test 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a response naming a step that is not live was sent"
+  assert_contains "$out" 'is parked at review, not test' "the refusal did not name the live and the requested step"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi respond' "the mismatched response still reached the tool"
+  pass "attach: a response naming a step other than the live gate is refused"
+}
+
+
+# The same rule at fix-review, on both an ordinary and a private-merge head:
+# fix-review follows a fix round, so a pipeline fixer may already have committed
+# work on the private head. That work stays with the pipeline, the worker's own
+# commit stays on its branch, and the next review edit is still the worker's.
+test_fix_review_keeps_the_next_review_edit_with_the_worker() {
+  local head dir out rc status_file line
+  for head in ordinary private-merge; do
+    dir=$(refusal_case "fix-review-$head" C none)
+    status_file="$TMP_ROOT/fix-review-$head.status.toon"
+    sed -i 's/^    review,awaiting_approval,1,183573$/    review,fix_review,1,183573/; s/^  status: awaiting_approval$/  status: fix_review/' "$status_file"
+    [ "$head" = private-merge ] \
+      || sed -i "s/^    current_head: .*/    current_head: $(git -C "$dir/repo" rev-parse HEAD)/" "$status_file"
+    rc=0
+    out=$(run_attach "$dir" "$FIXTURE_TASK" --respond --action fix --findings review-1 \
+      --instructions 'The uploader deliberately retries only on 503 because a 4xx is a caller bug and retrying it hides the caller bug; keep that split, and do not reintroduce a blanket retry-all.' 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "a fix-review response handed the next review edit to the pipeline fixer ($head)"
+    assert_contains "$out" 'you implement it yourself' "the fix-review refusal did not keep the edit with the worker ($head)"
+    : > "$dir/run.stdout"
+    run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "the reattach was refused ($head)"
+    await_status "$dir" "$FIXTURE_TASK" 15 || fail "the fix-review gate was never classified ($head)"
+    line=$(status_of "$dir" "$FIXTURE_TASK")
+    case "$line" in
+      "needs-decision [key=nm-run]: run 01KZRQJJ2JX66ECFBTNPKPSKGH parked at review (fix_review)"*) ;;
+      *) fail "fix-review was not reported as the review gate ($head), got: $line" ;;
+    esac
+    if [ "$head" = private-merge ]; then
+      assert_contains "$line" 'keep both copies' "the private-merge gate did not preserve both copies"
+    else
+      assert_not_contains "$line" 'unpublished commits' "an ordinary fix-review head was reported as pipeline-owned"
+    fi
+  done
+  pass "attach: at fix-review on ordinary and private-merge heads the next review edit stays with the worker"
+}
+
+test_monitoring_return
+test_monitoring_counterexamples
 test_every_appended_line_is_stamped
 test_scripts_are_shellcheck_clean() {
   command -v shellcheck >/dev/null 2>&1 || { pass "shellcheck not installed, skipping"; return; }
@@ -745,6 +1270,14 @@ test_refuses_yes_in_a_respond
 test_refuses_a_fix_round_with_no_substantive_instructions
 test_a_substantive_fix_round_is_sent_and_closes_the_gate
 test_rejects_an_unknown_argument
+test_await_hands_a_captain_driven_worker_its_parked_review
+test_await_routes_an_ordinary_worker_to_firstmate
+test_await_with_no_live_hold_reports_the_latest_result
+test_await_bound_reports_a_hold_still_running
+test_an_await_after_a_worker_wake_claims_that_hold
+test_a_second_await_after_the_answer_does_not_ask_again
+test_await_keeps_reviewer_questions_with_their_one_owner
+test_await_rejects_anything_but_max
 test_the_gate_denies_every_raw_attach_form
 test_the_gate_leaves_the_read_only_subcommands_alone
 test_the_gate_never_denies_the_wrapper_itself
@@ -752,4 +1285,14 @@ test_the_denial_names_the_exact_wrapper_command
 test_the_fix_instructions_only_mode_allows_the_raw_attach
 test_the_transport_denies_on_the_claude_payload
 test_the_transport_denies_on_the_grok_payload
+test_a_refused_launch_is_never_reported_as_the_earlier_gate
+test_a_refused_respond_is_never_reported_as_the_same_gate
+test_a_reattach_by_the_submitted_commit_still_reports_its_gate
+test_ordinary_supersession_carries_no_custody_warning
+test_await_checks_custody_before_directing_a_review_fix
+test_an_elapsed_wait_is_never_a_refusal
+test_a_review_fix_is_never_handed_to_the_pipeline_fixer
+test_a_review_approve_is_pinned_to_the_live_step
+test_a_response_to_a_gate_that_moved_is_refused
+test_fix_review_keeps_the_next_review_edit_with_the_worker
 test_scripts_are_shellcheck_clean

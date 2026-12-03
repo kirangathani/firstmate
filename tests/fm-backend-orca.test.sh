@@ -757,7 +757,13 @@ test_spawn_releases_orca_resources_when_metadata_write_fails() {
     "$ROOT/bin/fm-spawn.sh" "$id" "$proj" claude --backend orca 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "Orca spawn should fail when metadata cannot be written"
-  assert_contains "$out" "File exists" "spawn should fail at the state directory creation point"
+  # GNU mkdir says "...: File exists"; the multi-call uutils mkdir (Ubuntu 26.04,
+  # GitHub's ubuntu-latest since 2026-11) says "mkdir: Already exists". Both are
+  # the refusal of the one unsilenced mkdir of the state directory.
+  case "$out" in
+    *"File exists"*|*"mkdir: Already exists"*) : ;;
+    *) fail "spawn should fail at the state directory creation point"$'\n'"--- output ---"$'\n'"$out" ;;
+  esac
   assert_contains "$(cat "$LOG")" $'orca\x1f''terminal'$'\x1f''close'$'\x1f''--terminal'$'\x1f''term-meta-fail'$'\x1f''--json' \
     "Orca spawn should close the recorded terminal when a later abort occurs"
   assert_contains "$(cat "$LOG")" $'orca\x1f''worktree'$'\x1f''rm'$'\x1f''--worktree'$'\x1f''id:wt-meta-fail'$'\x1f''--force'$'\x1f''--json' \

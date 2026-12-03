@@ -86,6 +86,9 @@ if [ "${1:-}" = "list-clients" ]; then
   exit 0
 fi
 if [ "${1:-}" = "capture-pane" ]; then
+  # FM_FAKE_TMUX_CAPTURE_LOG, when set, records every capture, so a test can
+  # prove a pane was never read at all.
+  [ -z "${FM_FAKE_TMUX_CAPTURE_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_TMUX_CAPTURE_LOG"
   if [ -n "${FM_FAKE_TMUX_CAPTURE:-}" ]; then
     cat "$FM_FAKE_TMUX_CAPTURE"
   fi

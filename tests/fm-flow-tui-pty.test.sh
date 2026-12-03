@@ -35,7 +35,7 @@ python3 -c 'import pty' 2>/dev/null || { echo "skip: python3 has no pty module";
 # module by path runs its main(), which otherwise waits on stdin forever.
 read -r PR_CELL CI_CELL <<EOF
 $(node --input-type=module -e \
-  'const m = await import(process.argv[1]); process.stdout.write([...m.PR_CELLS].sort((a,b)=>a-b).join(" "))' \
+  'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write([...m.rowShape(c).prCells].sort((a,b)=>a-b).join(" "))' \
   "$TUI" 2>/dev/null </dev/null)
 EOF
 [ -n "$PR_CELL" ] && [ -n "$CI_CELL" ] || fail "the renderer states no PR cells to drive"
@@ -46,14 +46,14 @@ cat >"$TMP_ROOT/drive.py" <<'PY'
 """Run the viewer on a pty, send keys, return what reached the screen.
 
 argv: <snapshot-file> <tui> <marker-dir> <keys> -- <extra tui args...>
-`keys` is a comma-separated list of right/enter/quit.
+`keys` is a comma-separated list of right/left/down/enter/quit/refresh.
 """
 import os, pty, select, sys, time
 
 snap, tui, markers, keys = sys.argv[1:5]
 extra = sys.argv[6:] if len(sys.argv) > 5 else []
 KEY = {"right": b"\x1b[C", "left": b"\x1b[D", "down": b"\x1b[B",
-       "enter": b"\r", "quit": b"q"}
+       "enter": b"\r", "quit": b"q", "refresh": b"R"}
 
 pid, fd = pty.fork()
 if pid == 0:
@@ -122,6 +122,7 @@ ship() {  # <id> <pr-json> -> one agent
     collection:{ok:true,reason:""},
     run:{present:true,id:"01K",status:"running"},
     steps:[{step:"building",status:"completed",findings:0,duration_ms:1000}],
+    plan:["intent","rebase","review","test","document","lint","push","pr","ci"],
     active_steps:[],
     ci:{collection:{ok:true,reason:""},checks:[],total:12,passed:12,failed:0,
         pending:0,skipped:0,excused:0,excused_authority:[],head:"abc1234",
@@ -276,3 +277,298 @@ assert_contains "$plain" "captain driving directly in the window" \
 assert_contains "$plain" "waiting on action from upstream" \
   "the upstream wait was swallowed by the captain-driving marker"
 pass "a row the captain is driving AND that is waiting on upstream shows both, because both are true"
+
+# --- a refresh key pressed while a refresh is running is not dropped ---------
+#
+# Refreshes never overlap, and the viewer used to drop a key that arrived during
+# one. That collector started before the key, so its document can predate what
+# the captain pressed refresh to see: on 2026-11-24 PR 139's record could land a
+# second after a refresh began and the key would bring back the frame without
+# it. A key during a refresh now stops that run and starts a fresh one at once,
+# rather than queueing behind it (the cases after this one).
+#
+# The collector here counts its own runs and takes a second each, so the second
+# key below lands while the first run is still going. The marker appears only
+# when a second run starts, and the interval is far longer than the drive.
+RSNAP=$(snapshot "[$(ship gamma "$(jq -n --arg u "$PR_URL" '{url:$u,number:126}')")]")
+RDIR="$TMP_ROOT/refresh-runs"
+M="$TMP_ROOT/m8"
+mkdir -p "$RDIR"
+# shellcheck disable=SC2016
+RCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > %s/count; [ "$n" -lt 2 ] || : > %s/second; sleep 1; cat %s' \
+  "$RDIR" "$RDIR" "$M" "$RSNAP")
+out=$(drive "$RSNAP" "refresh,refresh" "$M" --refresh-cmd "$RCMD" --refresh-ms 600000)
+[ -f "$M/second" ] || fail "a refresh key pressed during a running refresh was dropped"
+pass "a refresh key pressed during a running refresh earns one follow-up refresh"
+
+# --- a refresh key stops the run in flight rather than queueing behind it ----
+#
+# Waiting for the run in flight and then for a whole second one made a key cost
+# two collector runs: 29 s on the captain's fleet on 2026-12-02, against 8 s
+# for a key pressed while idle (docs/flow-tui.md "Cost"). The first run here
+# would take 30 s and starts a child of its own, so stopping only the shell
+# would leave that child behind. Both must be gone, its answer must never be
+# drawn, and being stopped must never be reported as a failed refresh.
+alive() {  # <pid-file> -> 0 while that process still exists, waiting up to 3 s
+  local pid i
+  pid=$(cat "$1" 2>/dev/null) || return 1
+  [ -n "$pid" ] || return 1
+  for i in 1 2 3 4 5 6; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.5
+  done
+  printf 'still alive after 3 s: pid %s from %s\n' "$pid" "$1"
+  return 0
+}
+SDIR="$TMP_ROOT/stop-runs"
+M="$TMP_ROOT/m9"
+mkdir -p "$SDIR"
+# shellcheck disable=SC2016
+SCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > %s/count; echo $$ > %s/pid.$n; if [ "$n" = 1 ]; then sleep 30 & echo $! > %s/child.1; wait; echo never; exit 0; fi; : > %s/second; cat %s' \
+  "$SDIR" "$SDIR" "$SDIR" "$SDIR" "$M" "$RSNAP")
+out=$(drive "$RSNAP" "refresh,refresh" "$M" --refresh-cmd "$SCMD" --refresh-ms 600000)
+[ -f "$M/second" ] || fail "the second refresh key did not start a fresh run"
+! alive "$SDIR/pid.1" || fail "the refresh run in flight was not stopped by a refresh key"
+! alive "$SDIR/child.1" || fail "a process the stopped refresh started was left running"
+plain=$(printf '%s' "$out" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\r')
+assert_not_contains "$plain" "refresh failed" "stopping a superseded refresh was reported as a failure"
+pass "a refresh key stops the refresh in flight, with every process it started, and starts a fresh one"
+
+# Quitting stops the run in flight too: the collector is in a process group of
+# its own, so nothing else would end it when the view goes away.
+QDIR="$TMP_ROOT/quit-runs"
+M="$TMP_ROOT/m10"
+mkdir -p "$QDIR"
+# shellcheck disable=SC2016
+QCMD=$(printf 'echo $$ > %s/pid; : > %s/started; sleep 30' "$QDIR" "$M")
+out=$(drive "$RSNAP" "refresh" "$M" --refresh-cmd "$QCMD" --refresh-ms 600000)
+[ -f "$M/started" ] || fail "the refresh key did not start a run"
+! alive "$QDIR/pid" || fail "quitting the view left its refresh run behind"
+pass "quitting the view stops the refresh run in flight"
+
+# --- the header says `refreshing` from the key until that run lands ----------
+#
+# A key used to change nothing on screen for the whole run, so the captain could
+# not tell a slow refresh from a dropped key. The header line is row 1, and the
+# viewer repaints a row only when it changes, so every repaint of row 1 is one
+# header; this reads them in order.
+headers() {  # <raw output> -> one header per line, R carrying the marker, - not
+  printf '%s' "$1" | python3 -c '
+import re, sys
+d = sys.stdin.read()
+for h in d.split("\x1b[1;1H")[1:]:
+    h = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", h.split("\x1b[K")[0])
+    print("R" if "refreshing" in h else "-")'
+}
+M="$TMP_ROOT/m11"
+mkdir -p "$M"
+# The run takes a second, then lands a marker half a second later from outside
+# its own output, so the drive quits only after the landed frame was painted.
+# shellcheck disable=SC2016
+LCMD=$(printf 'sleep 1; cat %s; (sleep 0.5; : > %s/landed) >/dev/null 2>&1 &' "$RSNAP" "$M")
+out=$(drive "$RSNAP" "refresh" "$M" --refresh-cmd "$LCMD" --refresh-ms 600000)
+[ -f "$M/landed" ] || fail "the refresh run never landed"
+seq=$(headers "$out" | uniq | tr -d '\n')
+printf 'header sequence: %s\n' "$seq"
+case $seq in
+  -R-) ;;
+  *) fail "the header did not show refreshing from the key until the run landed" ;;
+esac
+pass "the header says refreshing from a refresh key until the run it started lands"
+
+# A timed refresh is the view's own cadence, not an answer to a key, so it
+# carries no marker: the header is not to flash on every tick.
+TDIR="$TMP_ROOT/tick-runs"
+M="$TMP_ROOT/m12"
+mkdir -p "$TDIR"
+# shellcheck disable=SC2016
+TCMD=$(printf 'n=$(cat %s/count 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > %s/count; [ "$n" -lt 2 ] || : > %s/second; sleep 0.3; cat %s' \
+  "$TDIR" "$TDIR" "$M" "$RSNAP")
+out=$(drive "$RSNAP" "" "$M" --refresh-cmd "$TCMD" --refresh-ms 500)
+[ -f "$M/second" ] || fail "the timer did not run the collector twice"
+assert_not_contains "$(headers "$out")" "R" "a timed refresh put the refreshing marker in the header"
+pass "a timed refresh shows no refreshing marker"
+
+# --- the normal entry point: repository sections, a saved bar colour, and the
+# --- selection held on the same worker across a refresh that regroups it -------
+#
+# Driven through bin/fm-flow.sh itself, the captain's own command, over a
+# disposable home: the real collector reads a fixture fleet and a fixture
+# no-mistakes database, and every outside tool is a fake on PATH, so nothing
+# here reads the live fleet or its tmux server. `--open` runs in its dry-run
+# mode, which names the window it would have opened.
+FLOW="$ROOT/bin/fm-flow.sh"
+EP="$TMP_ROOT/entry"
+mkdir -p "$EP/home/state" "$EP/home/config" "$EP/bin" "$EP/alpha" "$EP/beta"
+for t in a1:alpha a2:alpha b1:beta; do
+  printf 'window=fm:%s\nproject=%s\nkind=ship\nmode=no-mistakes\n' \
+    "${t%%:*}" "$EP/${t#*:}" > "$EP/home/state/${t%%:*}.meta"
+done
+fleet() {  # <id...> -> the fleet document, in that wire order
+  local id out=""
+  for id in "$@"; do
+    out="$out$(jq -n --arg id "$id" --arg p "$EP/$(sed -n 's/^project=.*\///p' "$EP/home/state/$id.meta")" \
+      --arg m "$EP/home/state/$id.meta" '{id:$id,kind:"ship",mode:"no-mistakes",project:$p,
+        paths:{worktree:{path:"/wt"},meta:{path:$m,present:true}},
+        endpoint:{target:("fm:"+$id),exists:true},pr:{url:null}}'),"
+  done
+  printf '{"tasks":[%s]}\n' "${out%,}" > "$EP/fleet.json"
+}
+fleet a2 b1 a1
+mv "$EP/fleet.json" "$EP/fleet-after.json"
+fleet a1 b1 a2
+sqlite3 "$EP/state.sqlite" <<SQL
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE, upstream_url TEXT NOT NULL,
+  fork_url TEXT, default_branch TEXT NOT NULL DEFAULT 'main', created_at INTEGER NOT NULL);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, branch TEXT NOT NULL,
+  head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, worktree_dir TEXT, no_mistakes_version TEXT, no_mistakes_build_sha TEXT);
+CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, step_name TEXT NOT NULL,
+  step_order INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', exit_code INTEGER,
+  duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT, started_at INTEGER,
+  completed_at INTEGER, last_activity_at INTEGER, last_activity TEXT, agent_pid INTEGER,
+  auto_fix_limit INTEGER);
+INSERT INTO repos VALUES ('ra','$EP/alpha','x',NULL,'main',1),('rb','$EP/beta','x',NULL,'main',1);
+INSERT INTO runs VALUES ('RA1','ra','fm/a1','h','b','running',NULL,NULL,NULL,100,100,NULL,'v','ed1a908');
+INSERT INTO step_results (id,run_id,step_name,step_order,status) VALUES
+  ('1','RA1','intent',1,'completed'),('2','RA1','rebase',2,'completed'),('3','RA1','review',3,'running'),
+  ('4','RA1','test',4,'pending'),('5','RA1','document',5,'pending'),('6','RA1','lint',6,'pending'),
+  ('7','RA1','push',7,'pending'),('8','RA1','pr',8,'pending'),('9','RA1','ci',9,'pending');
+SQL
+# The data change the refresh must pick up: a2's first run, under the newer
+# build's order and its extra stage, and a wire order that moves a2 to the top.
+cat > "$EP/swap.sh" <<SH
+#!/usr/bin/env bash
+cp "$EP/fleet-after.json" "$EP/fleet.json"
+sqlite3 "$EP/state.sqlite" "INSERT INTO runs VALUES ('RA2','ra','fm/a2','h','b','running',NULL,NULL,NULL,200,200,NULL,'v','77b9e26');
+  INSERT INTO step_results (id,run_id,step_name,step_order,status) VALUES
+  ('21','RA2','intent',1,'running'),('22','RA2','rebase',2,'pending'),('23','RA2','lint',3,'pending'),
+  ('24','RA2','test',4,'pending'),('25','RA2','review',5,'pending'),('26','RA2','screenshots',6,'pending'),
+  ('27','RA2','document',7,'pending'),('28','RA2','push',8,'pending'),('29','RA2','pr',9,'pending'),
+  ('30','RA2','ci',10,'pending');"
+SH
+chmod +x "$EP/swap.sh"
+# shellcheck disable=SC2016  # the fake's own script text, expanded when it runs
+printf '#!/usr/bin/env bash\n[ "${1:-}" = --version ] && echo "no-mistakes version v (77b9e26) d"\nexit 0\n' > "$EP/bin/no-mistakes"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$EP/bin/tmux"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$EP/bin/gh"
+chmod +x "$EP/bin/"*
+
+cat >"$TMP_ROOT/drive-flow.py" <<'PY'
+"""Run bin/fm-flow.sh on a 200x60 pty, send keys, print the final screen.
+
+argv: <fm-flow.sh> <keys>; `swap` runs $DRIVE_SWAP and refreshes after it.
+The screen is rebuilt from the viewer's own row writes (ESC[<row>;1H<line>),
+the last write to each row winning, and printed one row per line.
+"""
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+
+flow, keys = sys.argv[1:3]
+KEY = {"down": b"\x1b[B", "enter": b"\r", "colour": b"c", "refresh": b"R"}
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm-256color"
+    os.execvp(flow, [flow, "--no-ci", "--refresh-ms", "600000"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 200, 0, 0))
+seen = b""
+def pump(secs, until=None):
+    global seen
+    end = time.time() + secs
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            seen += chunk
+            if until and until in seen:
+                return
+pump(20, b"fleet pipeline")
+pump(1.0)
+for k in [k for k in keys.split(",") if k]:
+    if k == "swap":
+        subprocess.run([os.environ["DRIVE_SWAP"]], check=True)
+        mark = len(seen)
+        os.write(fd, KEY["refresh"])
+        end = time.time() + 20
+        while time.time() < end:
+            pump(0.5)
+            if b"refreshing" in seen[mark:] and b"refreshing" not in seen[-4000:]:
+                break
+        pump(1.0)
+        continue
+    os.write(fd, KEY[k])
+    pump(1.5)
+os.write(fd, b"q")
+pump(1.0)
+try:
+    os.kill(pid, 9)
+except ProcessLookupError:
+    pass
+os.waitpid(pid, 0)
+text = seen.decode("utf8", "replace")
+screen = {}
+for m in re.finditer(r"\x1b\[(\d+);1H(.*?)(?=\x1b\[K)", text, re.S):
+    screen[int(m.group(1))] = m.group(2)
+for row in sorted(screen):
+    print(screen[row])
+print("OPENED:" + ";".join(re.findall(r"action=\w+ target=\S+", text)))
+PY
+
+entry() {  # <keys>
+  PATH="$EP/bin:$PATH" FM_HOME="$EP/home" FM_FLOW_OPEN_DRY_RUN=1 DRIVE_SWAP="$EP/swap.sh" \
+    FM_FLOW_SNAPSHOT_DB="$EP/state.sqlite" FM_FLOW_SNAPSHOT_FLEET_JSON="$EP/fleet.json" \
+    python3 "$TMP_ROOT/drive-flow.py" "$FLOW" "$1" 2>/dev/null
+}
+strip() { sed 's/\x1b\[[0-9;]*m//g'; }
+
+# Wire order a1 b1 a2: the frame groups alpha's two under one label, beta's
+# under another. down selects the second ROW ON SCREEN, a2, and c colours it.
+out=$(entry "down,colour")
+plain=$(printf '%s\n' "$out" | strip)
+printf '%s\n' "$plain" | grep -n -e '^── ' -e 'Agent [0-9]' | sed 's/ \{3,\}.*//'
+order=$(printf '%s\n' "$plain" | grep -o -e '^── [a-z]*' -e 'Agent [0-9]  [a-z0-9]*' | tr '\n' '|')
+[ "$order" = "── alpha|Agent 1  a1|Agent 2  a2|── beta|Agent 3  b1|" ] ||
+  fail "the entry point did not group agents under their repositories: $order"
+[ "$(jq -c . "$EP/home/config/flow-bar-colours.json")" = '{"a2":"red"}' ] ||
+  fail "c did not save the selected agent's colour: $(cat "$EP/home/config/flow-bar-colours.json" 2>&1)"
+assert_contains "$plain" "c bar colour" "the colour key is not named on screen"
+assert_contains "$plain" "bar colour for a2: red" "the colour change was not confirmed on screen"
+pass "the entry point groups agents by repository, and c colours and saves only the selected agent"
+
+# Reopened: the saved colour is drawn on a2's block alone, and the state colours
+# of every box are untouched. The bar is the first column of a2's box rows.
+out=$(entry "")
+a2=$(printf '%s\n' "$out" | strip | grep -n 'Agent 2  a2' | cut -d: -f1)
+reds=$(printf '%s\n' "$out" | grep -n $'^\x1b\\[31m▌' | cut -d: -f1 | tr '\n' ' ')
+printf 'a2 head row %s, red bar rows %s\n' "$a2" "$reds"
+[ -n "$reds" ] || fail "the saved colour was not drawn after reopening"
+for r in $reds; do
+  [ "$r" -gt "$a2" ] && [ "$r" -le $((a2 + 11)) ] || fail "a red bar was drawn outside a2's block, row $r"
+done
+other=$(printf '%s\n' "$out" | grep -c $'▌')
+nreds=$(printf '%s' "$reds" | wc -w | tr -d ' ')
+[ "$other" = "$nreds" ] || fail "another agent wears a bar it was never given"
+pass "the saved colour survives a restart and marks only its own agent's block"
+
+# Selected a2, then the data changes under the open viewer: a2's run starts in
+# the newer build's order, and the wire order moves a2 from the second row to
+# the first. After the refresh the cursor is still on a2, its row shows its own
+# run's stages, and enter opens a2's window.
+out=$(entry "down,swap,enter")
+plain=$(printf '%s\n' "$out" | strip)
+printf 'after refresh: %s\n' "$(printf '%s\n' "$plain" | grep -o -e '^── [a-z]*' -e 'Agent [0-9]  [a-z0-9]*' | tr '\n' '|')"
+sel=$(printf '%s\n' "$plain" | grep '▸' | head -1)
+assert_contains "$sel" "a2" "the selection left a2 when a refresh regrouped the rows"
+row=$(printf '%s\n' "$plain" | grep -A2 'Agent [0-9]  a2' | sed -n 3p)
+assert_contains "$row" "screensh" "the refreshed row did not show its new run's extra stage"
+assert_contains "$row" "lint" "the refreshed row lost a stage"
+lint_at=$(printf '%s' "$row" | grep -bo 'lint' | head -1 | cut -d: -f1)
+review_at=$(printf '%s' "$row" | grep -bo 'review' | head -1 | cut -d: -f1)
+[ "$lint_at" -lt "$review_at" ] || fail "the refreshed row is not in its run's order: $row"
+assert_contains "$(printf '%s\n' "$out" | tail -1)" "target=fm:a2" "enter after the refresh did not open a2"
+pass "an open viewer picks up a new run on refresh, keeps the cursor on the same worker, and enter opens it"

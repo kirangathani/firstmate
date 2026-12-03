@@ -29,18 +29,22 @@ A task is captain-driven when either source says so, and the signed record wins 
 2. **Attached.** A tmux client is viewing the window recorded in `state/<id>.meta` and its last keystroke was inside `FM_CAPTAIN_DRIVEN_GRACE`.
    `bin/fm-captain-driven-lib.sh` owns that reading.
 
-While a task is captain-driven, all of the following go quiet for it, and each reads the one predicate rather than either source:
+The supervision paths share the captain-driven predicate.
 
-- `bin/fm-watch.sh` does not wake firstmate on its status appends, on a wedge escalation, or through the heartbeat backstop.
-  Those wakes never reach the durable queue, so none of them spends a waiting arm.
-- Its quiet pane is absorbed rather than surfaced, but on the bounded re-surface cadence a declared pause uses, so it wakes firstmate once per `FM_PAUSE_RESURFACE_SECS` and the wake says the task is the captain's.
-  That is the captain's own ruling, and it is deliberately not "no wake at all": `bin/fm-watch.sh` gained that cadence for the signed record before this change, and one recheck a window is what keeps a task he has forgotten from rotting invisibly.
-  Both routes to the verdict arrive at that same branch and share its wake wording, so a window he is sitting in and a record he signed behave identically; the parenthetical in the wake is what tells them apart.
+- The watcher absorbs routine status appends, turn-ends, wedge escalations and heartbeat signals.
+  A fresh `blocked:` or `blocked [key=<slug>]:` report asks firstmate for help and reaches its terminal and durable queue with the task ID and the worker's words.
+  The watcher folds unread events after its grace period, so progress preserves an open blocker and a matching resolution cancels it before delivery.
+  Questions stay with the captain in the window.
+  An explicit captain pause or verified upstream wait suppresses blocker delivery even when the captain is also driving.
+- Its pane is never captured, its run's review is never polled, and nothing is typed into its window or retried by the watcher or firstmate.
+  The captain's ruling, 2026-12-01: "Captain-driven agents notify themselves ... Watcher doesn't do it. You don't do it because they're captain-driven."
+  It replaced the bounded recheck PR 115 gave a captain-driven pane; both routes to the verdict, a window he is sitting in and a record he signed, are skipped before the capture alike.
 - The unactioned-direct-report predicate (`bin/fm-ack-lib.sh`) classifies it captain-driven instead of owed, which is what takes it out of the turn-end guard and out of `bin/fm-monitor.sh`'s needs-action count.
 - The stale-base sweep (`bin/fm-stale-base.sh`) leaves it out of its findings.
 - The stalled-validation sweep (`bin/fm-nm-stall.sh`) leaves it out of its findings, while still observing it, so its record is current the moment supervision resumes.
 
-The signal skip sits ahead of the away-mode branch, so a task the captain declared his stays his while `state/.afk` is set and the daemon owns triage, rather than being escalated the moment he steps away.
+While `state/.afk` is set, the watcher retains open captain-driven blocker reports in `state/<id>.captain-blockers` and leaves the worker's conversation in its window.
+The next normal pass checks those reports against later resolutions and delivers each surviving request, even if the captain has since left the window.
 The stale branch sits below it, as it did for the signed record before this change, so away mode still hands every stale pane to the daemon.
 
 Firstmate never peeks at it, steers it, acks it, or relays a dialog out of it.
@@ -57,6 +61,55 @@ Silencing the poll would trade a wake firstmate cannot act on for a landing nobo
 So `bin/fm-watch.sh`'s skip still calls `record_reported_pr` on the way past, because that recorder is otherwise reached only from the surfaced branch: a worker the captain drove to a PR would keep the previous PR on record with its poll armed for a PR nobody is watching, which is the fault that recorder exists to close.
 
 The review-question sweep (`bin/fm-nm-questions.sh`) also keeps running, for the same shape of reason: those questions come from the validation pipeline's own reviewer rather than from the pane, they are answered through `axi answer` rather than by steering the worker, and they route to the captain either way.
+While he drives the worker, the route is that worker's own window rather than firstmate (the next section).
+
+## Review results while the captain drives
+
+The worker's review hold reports by appending one `needs-decision [key=nm-run]` line, and the watcher keeps a captain-driven task's decisions with the captain, so that line reaches nobody.
+On 2026-11-25 a worker under the signed record wrote five warning-severity review findings and one security-related info finding to its status log as decisions, and said it had sent them to firstmate.
+The captain first saw them as a question 2 h 53 min later, when he asked.
+So the worker receives its own holds' returns through `bin/fm-nm-attach.sh <id> --await`, whose header owns its output and exit codes, and the attach says so whenever it starts under captain control.
+The worker then puts every warning, error or security-shaped ask-user finding to the captain in its own window, and still answers info and suggestion findings itself.
+It records `needs-decision [key=<slug>]: asked the captain in this window - ...` as the durable keyed audit, and closes it with `resolved [key=<slug>]` once he answers, through the usual decision record and `--respond`.
+
+The await alone still left the worker to remember to run it.
+On 2026-12-01 a worker under the signed record, eln-email-visibility, attached, ended its turn, and sat at an empty prompt while its hold recorded `needs-decision [key=nm-run]: run 01M8RV7SJC9R8FJCB806G1XFN7 parked at review (awaiting_approval)` at 13:16:40; the watcher absorbed it as designed and nothing reached the window.
+So the worker no longer has to remember: `bin/fm-worker-wake.sh`, whose header owns the events, keys, checks and ledger, types one `[firstmate worker-wake]` line into that worker's own recorded window when its hold parks at a gate, returns with the run still going, or reaches an outcome, and when its reviewer asks a question.
+Only the worker's own hold sends it, and only for its own task: while attached it reads its own run for new reviewer questions every few seconds, and when it returns it queues that return and keeps trying until the line is typed, moot, or no longer the worker's.
+The watcher never queues, types, retries or hands back any of it, and the reviewer-question sweep skips the task.
+The line names the owner command that prints the update: the await for a hold, whose first read after the wake claims that hold once, and `bin/fm-nm-questions.sh list` and `answer ... --by captain` for a question, so the captain's answer still goes straight to the reviewer.
+It types only when the worker's input row is empty, outside copy mode, and with no keystroke in that window for a few seconds, and it never moves the captain's view.
+A claude worker is typed into even mid-turn, because claude queues the line and hands it to the model at its next break; every other runtime still waits for its turn to end.
+Each pass that does not type records why in the ledger.
+Before any typing or hand-back it drops a wake that is no longer actionable: the run moved on in the status log, the worker already put that review to the captain in its window, or the pipeline's own database shows the run replaced or ended.
+On 2026-12-01 eln-attachments-as-file-objects-store-ea-72's wake for run 01M8SGM5A5PYGYNFR9734GCK12 was typed at 19:46:48, after the worker had asked the captain at 19:33:05, he had answered at 19:38:32, and run 01M8SJ8487WSRZ2WN89TBNZ4FY had replaced it at 19:45:31; replayed against its own records, the wake is now dropped on either fact alone.
+It holds the event while a captain pause or upstream wait stands, and hands it to firstmate, with the reason, only when his control ends first, so a queued line never lands in a window whose control changed.
+While he drives, nothing is handed to anyone: an event whose window or agent is gone, or whose delivery was interrupted or not confirmed, is dropped with that reason, and one still deferred after a day is recorded expired.
+A run that fails, an unreachable daemon, and the worker's own blockers still reach firstmate through the blocker route above.
+
+Verified 2026-12-01 on Claude Code 2.1.333 with `FM_CLAUDE_LIVE_E2E=1 tests/fm-worker-wake-claude-live-e2e.test.sh`, a real interactive claude worker on a private tmux server under a signed record.
+Idle at its prompt, it received the parked-review line, ran the await it named, and put `review-1 (warning, main.go)` to the captain as a decision, while firstmate's queue stayed empty.
+Busy in a 25-second foreground tool call, it showed `esc to interrupt` throughout: 21 delivery passes deferred, and its transcript orders the tool call, then its own reply, then the update as a separate prompt.
+That wait was the fault: on 2026-12-01 tem-integration's parked review was queued at 18:30:14 and typed at 18:31:34, 80 s spent waiting out a turn in which the worker was answering the captain.
+Re-verified the same day on Claude Code 2.1.333 against a real busy pane on a private tmux server: during a 40-second foreground tool call the old script typed nothing over 8 passes, the new one typed the line in 1.3 s and claude showed it as `Queued` with the tool call still running, and a captain draft in the input box deferred it with `its input box holds text nobody has sent` and was left untouched.
+While a draft sits in claude's input box its footer drops `esc to interrupt` although the turn is still running, so the footer is not a reliable busy signal there either.
+Re-verified with the worker's own hold as the only sender, 2026-12-01 on Claude Code 2.1.333, by `FM_CLAUDE_LIVE_E2E=1 tests/fm-worker-wake-claude-live-e2e.test.sh` through the real attach owner with only no-mistakes faked: with the watcher stopped, a live reviewer question was typed while the hold was still attached and the gate 1 s after it parked; with an instrumented watcher running, a new gate was typed 3 s after it parked while the worker was in a 25-second tool call, the transcript recorded it as a `queued_command` inside that turn, the turn still replied, and the watcher made no tmux or sqlite3 call at all.
+A worker that puts a question to the captain as a multiple-choice dialog holds its input box until he answers, so the next update waits behind that dialog; a dialog opened within a second of a submit can make the submit read as unconfirmed, which records the entry dropped with the input row it read and never retypes it.
+`tests/fm-worker-wake.test.sh` replays the same incident on every run without credentials, through the real attach owner, with the watcher stopped and again running under an instrument that fails on any read of or send to the captain-driven worker, beside a firstmate-managed control.
+
+Five stages are distinct, and only the last reaches a person:
+1. The hold records the line.
+2. The same hold queues it for the worker's window.
+3. The wake line lands in that window and starts the worker's turn.
+4. The await delivers the result to the worker.
+5. The worker's question reaches the captain.
+
+A line in the status log is never evidence that anyone read it.
+A reviewer's live question is a different thing from a finding.
+It exists only where the project's trusted default branch sets `review.conversation: true`, which the no-mistakes fork leaves off by default; for a captain-driven worker its own hold relays it to its window, and for any other worker the watcher's sweep relays it to firstmate.
+It also appears among the gate's findings as a `question-<id>` row, with a `review-questions-omitted` row naming any the gate had no room for, and the await leaves those rows with that one owner so nobody asks or answers a question twice.
+The first await to see a returned hold claims it, so a decision is put to the captain once; any later read of that hold, or of a hold no longer live, prints the record as evidence only.
+Findings exist only once the reviewer publishes them at the end of its pass, so nothing here can show one earlier.
 
 ## The tmux reading, and the evidence for it
 
@@ -93,6 +146,7 @@ Switching window or detaching ends it immediately, because the client is then vi
 Resumption never replays what it suppressed.
 The watcher advances each skipped signal's suppression marker as it skips it, and the stale path's own bounded cadence keeps no backlog either, so there is no queue of wakes waiting to arrive at once.
 The first ordinary poll after the captain leaves simply reads current state.
+The one thing handed back is a pipeline event already queued for the worker's window and not yet typed: the worker's own hold, on its next pass, gives it to firstmate as the wake it would have had, rather than dropping it.
 If he left a worker genuinely needing something, the heartbeat backstop finds it there and surfaces it once, which is the intended safety net rather than a leak.
 
 # Waiting on action from upstream

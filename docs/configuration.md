@@ -171,6 +171,12 @@ Every mode requires `tmux` on `PATH` and prints `tmux -V`.
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs that same script as `--shard K/N` across parallel jobs instead of delegating the test step to an agent, and stays exhaustive with no change-based selection, because CI is the authority that catches the host-dependence class of bug a local run passes by construction.
 `tests/fm-test.test.sh` asserts both that the shards' union is exactly this whole set and that the selected, sharded local path returns the whole set's verdict for every file it runs, so the gate and CI cannot diverge.
 
+## Fleet view bar colours (config/flow-bar-colours.json)
+
+`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`).
+The viewer writes it, through the `c` key, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
+It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Repository sections and the bar colour" owns its behaviour.
+
 ## The standing merge rule (config/merge-green)
 
 `config/merge-green` is a local, gitignored marker file - any file or directory - and its presence is the whole configuration.
@@ -491,7 +497,7 @@ The verified adapter knowledge - busy signatures, interrupt and exit commands, s
 Launch mechanics, including the verified command templates, live in [`bin/fm-spawn.sh`](../bin/fm-spawn.sh).
 Primary-session turn-end guard integrations for verified harnesses are tracked as repo-level hook files and documented in [`docs/turnend-guard.md`](turnend-guard.md).
 Primary-session watcher wake protocols are rendered at session start by [`bin/fm-supervision-instructions.sh`](../bin/fm-supervision-instructions.sh) from [`docs/supervision-protocols/`](supervision-protocols/).
-Claude and Grok use background-notify cycles, Codex uses bounded foreground checkpoints, Pi uses its two tracked primary extensions, and OpenCode uses its TUI plugin.
+Claude and Grok use background-notify cycles, Codex uses a wake relay that queues each wake into the session, Pi uses its two tracked primary extensions, and OpenCode uses its TUI plugin.
 `config/crew-harness` is a local, gitignored file containing one adapter name for crewmate and scout launches.
 When it is absent or contains `default`, crewmates mirror the firstmate's own harness.
 `config/secondmate-harness` is a separate local, gitignored file containing the adapter the primary uses to launch secondmate agents, optionally followed by model and effort tokens on the same line.

@@ -162,6 +162,9 @@ if [ -n "$OPEN_ID" ]; then
           }
           tmux select-window -t "$target" >/dev/null 2>&1 \
             || { echo "error: could not select $target" >&2; exit 1; }
+          # Where `! crewmate-teardown` sends this client back to; that
+          # script owns the record. Best-effort: the open works without it.
+          "$SCRIPT_DIR/fm-crewmate-teardown.sh" --remember-viewer switch "$client" "$target" "${TMUX_PANE:--}" 2>/dev/null || true
           tmux switch-client -c "$client" -t "${target%%:*}" >/dev/null 2>&1 \
             || { echo "error: could not switch this terminal to ${target%%:*}" >&2; exit 1; }
           # Proof, not assumption: ask the client itself where it now is. This
@@ -177,7 +180,12 @@ if [ -n "$OPEN_ID" ]; then
         attach)
           tmux select-window -t "$target" >/dev/null 2>&1 \
             || { echo "error: could not select $target" >&2; exit 1; }
+          # The attached client's tty is this terminal's, so
+          # `! crewmate-teardown` detaches exactly this client back to here.
+          own_tty=$(tty 2>/dev/null) || own_tty=
+          [ -z "$own_tty" ] || "$SCRIPT_DIR/fm-crewmate-teardown.sh" --remember-viewer attach "$own_tty" "$target" 2>/dev/null || true
           if tmux attach-session -t "${target%%:*}"; then
+            [ -z "$own_tty" ] || "$SCRIPT_DIR/fm-crewmate-teardown.sh" --forget-viewer "$own_tty" 2>/dev/null || true
             echo "back from $target" >&2
             exit 0
           fi
@@ -240,5 +248,6 @@ fi
   --open-hint "$OPEN_HINT" \
   --open-pr-cmd "$(printf '%q' "$SCRIPT_DIR/fm-open-url.sh") \"\$FM_FLOW_PR\"" \
   --open-pr-hint "enter: open this PR in your browser" \
+  --colours-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/flow-bar-colours.json" \
   <"$first"
 exit $?

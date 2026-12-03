@@ -74,14 +74,31 @@ start_subprocess_root() {  # <detached|plain> -> echoes root pid
   fi
   pid=$!
   SUBPROC_ROOT_PIDS="$SUBPROC_ROOT_PIDS $pid"
-  # The child is spawned by the root after it starts, so wait for the tree to
-  # exist rather than racing it. Bounded well under a second.
-  local i=0
-  while [ "$i" -lt 40 ]; do
-    [ -n "$(ps --ppid "$pid" -o pid= 2>/dev/null)" ] && break
+  # The child is spawned by the root after it starts, so wait for the shape the
+  # caller asked for rather than racing it. A detached child exists as a plain
+  # fork of the root before setsid(1) has exec'd and called setsid(), so "the
+  # root has a child" is not readiness: probing in that gap reads `none`, which
+  # failed CI once (job 143863561092) and fails every time a delay is put in
+  # front of setsid. Ready means a child whose session id is its own pid; a
+  # plain child is ready once it exists. Bounded at 5 s, and a child that never
+  # gets there fails the case instead of being probed.
+  local i=0 kid ready=
+  while [ "$i" -lt 200 ]; do
+    for kid in $(ps --ppid "$pid" -o pid= 2>/dev/null); do
+      if [ "$shape" = plain ] || [ "$(ps -o sid= -p "$kid" 2>/dev/null | tr -d ' ')" = "$kid" ]; then
+        ready=1
+        break
+      fi
+    done
+    [ -z "$ready" ] || break
     sleep 0.025
     i=$((i + 1))
   done
+  if [ -z "$ready" ]; then
+    kill "$pid" 2>/dev/null || true
+    echo "start_subprocess_root: the $shape child of $pid was not ready within 5s" >&2
+    return 1
+  fi
   printf '%s\n' "$pid"
 }
 
@@ -100,7 +117,7 @@ stop_subprocess_roots() {
 test_subprocess_state_detached_child_is_seen() {
   local fb root out
   fb=$(make_subprocess_fakebin "$TMP_ROOT")
-  root=$(start_subprocess_root detached)
+  root=$(start_subprocess_root detached) || fail "the detached fixture child never became a session leader"
   out=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID="$root" \
     fm_backend_subprocess_state tmux sess:fm-a 0)
   stop_subprocess_roots
@@ -111,7 +128,7 @@ test_subprocess_state_detached_child_is_seen() {
 test_subprocess_state_same_session_child_is_not_seen() {
   local fb root out
   fb=$(make_subprocess_fakebin "$TMP_ROOT")
-  root=$(start_subprocess_root plain)
+  root=$(start_subprocess_root plain) || fail "the plain fixture child never started"
   out=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID="$root" \
     fm_backend_subprocess_state tmux sess:fm-a 0)
   stop_subprocess_roots
@@ -126,7 +143,7 @@ test_subprocess_state_same_session_child_is_not_seen() {
 test_subprocess_state_age_bound_excludes_a_just_started_child() {
   local fb root out_young out_any
   fb=$(make_subprocess_fakebin "$TMP_ROOT")
-  root=$(start_subprocess_root detached)
+  root=$(start_subprocess_root detached) || fail "the detached fixture child never became a session leader"
   out_any=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID="$root" \
     fm_backend_subprocess_state tmux sess:fm-a 0)
   out_young=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID="$root" \
@@ -140,7 +157,7 @@ test_subprocess_state_age_bound_excludes_a_just_started_child() {
 test_subprocess_state_unreadable_inputs_are_unknown() {
   local fb root gone_out noroot_out badage_out other_out
   fb=$(make_subprocess_fakebin "$TMP_ROOT")
-  root=$(start_subprocess_root detached)
+  root=$(start_subprocess_root detached) || fail "the detached fixture child never became a session leader"
   gone_out=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID="$root" FM_FAKE_TMUX_PANE_ALIVE=0 \
     fm_backend_subprocess_state tmux sess:fm-a 0)
   noroot_out=$(PATH="$fb:$PATH" FM_FAKE_TMUX_PANE_PID='' \

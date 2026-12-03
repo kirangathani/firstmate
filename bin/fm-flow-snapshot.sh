@@ -13,7 +13,10 @@
 #
 # It layers over bin/fm-fleet-snapshot.sh, which stays the single owner of
 # fleet state, and adds two things that view does not carry: the named pipeline
-# step each agent is on, and its GitHub check rollup.
+# step each agent is on, and its GitHub check rollup. It reads that owner's
+# --flow-tasks-json projection rather than the full --json document, because
+# the full document's per-record crew-state and backlog reads cost about 90% of
+# a refresh and this view reads none of them.
 #
 # An agent in this document is a task with a LIVE worker behind it - EVERY live
 # worker, whatever its kind. A `state/<id>.meta` outlives the window it names -
@@ -29,8 +32,8 @@
 # CARRIES: `pipeline:true` agents carry a no-mistakes run, its steps, and its
 # GitHub checks, and `pipeline:false` agents - a scout, a secondmate - carry a
 # `state` object read through bin/fm-crew-state.sh, the fleet's own owner of a
-# crew's current state, instead. Emitting them in that order, pipeline agents
-# first, makes the wire order the draw order.
+# crew's current state, instead. They are emitted pipeline agents first; the
+# viewer keeps that order inside each repository section it groups them into.
 #
 # Cleaning up the leftover records is a SEPARATE question, and not this
 # command's: the record is durable state other tools depend on, and this one is
@@ -41,9 +44,7 @@
 #
 #   --json        emit the snapshot (default; accepted explicitly for symmetry
 #                 with bin/fm-fleet-snapshot.sh)
-#   --no-ci       skip every GitHub read, so the whole snapshot is local. The
-#                 fast collector cadence uses this; only the slow cadence pays
-#                 for the network.
+#   --no-ci       skip every GitHub read, so the whole snapshot is local.
 #   --task <id>   restrict the snapshot to one task, for a targeted refresh
 #                 rather than a whole-fleet sweep.
 #   --include-dead  keep tasks whose recorded endpoint no longer resolves. They
@@ -65,8 +66,9 @@
 #                                 (default $HOME/.no-mistakes/state.sqlite).
 #                                 Tests point this at a fixture database.
 #   FM_FLOW_SNAPSHOT_FLEET_JSON   consume this file instead of running
-#                                 bin/fm-fleet-snapshot.sh. Tests use it to feed
-#                                 a recorded fleet document.
+#                                 bin/fm-fleet-snapshot.sh --flow-tasks-json.
+#                                 Tests use it to feed a recorded fleet
+#                                 document; a full --json document also works.
 #   FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT  override the Claude Code transcript root
 #                                 (default $HOME/.claude/projects), which is
 #                                 where the agents the pipeline launches record
@@ -100,7 +102,7 @@ ONLY_TASK=
 INCLUDE_DEAD=0
 
 usage() {
-  sed -n '2,82p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,86p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -343,7 +345,7 @@ toon_field() {  # <axi-status-output> <key>
     }'
 }
 
-CI_EMPTY='{"collection":{"ok":false,"reason":""},"checks":[],"total":0,"passed":0,"failed":0,"pending":0,"skipped":0,"excused":0,"excused_authority":[],"head":"","pr_state":"","superseded":null}'
+CI_EMPTY='{"collection":{"ok":false,"reason":""},"checks":[],"total":0,"passed":0,"failed":0,"pending":0,"skipped":0,"excused":0,"excused_authority":[],"zero_checks_ok":"","head":"","head_ref":"","head_repo":"","created_epoch":0,"pr_state":"","superseded":null}'
 ci_unread() {  # <reason>
   printf '%s' "$CI_EMPTY" | jq --arg r "$1" '.collection.reason = $r'
 }
@@ -379,7 +381,9 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   # amber asking for a decision the captain had already made and the header
   # counted it ready to merge - seen 2026-09-16 on PR 92, merged the night
   # before. A green check tally is not evidence that anything is still open.
-  raw=$(run_bounded "$GH_TIMEOUT" gh pr view "$num" --repo "$owner/$repo" --json statusCheckRollup,headRefOid,state 2>/dev/null) || raw=
+  # A worker-reported PR needs its head repository, branch and creation time
+  # in the same response so verify_reported_pr can check ownership in one read.
+  raw=$(run_bounded "$GH_TIMEOUT" gh pr view "$num" --repo "$owner/$repo" --json statusCheckRollup,headRefOid,headRefName,headRepository,headRepositoryOwner,createdAt,state 2>/dev/null) || raw=
   if [ -z "$raw" ]; then
     ci_unread "gh read failed or timed out"
     return
@@ -463,8 +467,36 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
     fi
   fi
 
-  local head pr_state
+  # Whether a PR that reports NOTHING that verified it - no checks at all, or
+  # only the excused one - is absent CI by decision rather than broken CI.
+  # bin/fm-pr-merge.sh's zero-checks gate accepts exactly two authorities for
+  # that, and this asks the same two in its order: the captain's per-project
+  # data/no-pr-ci/<project> marker, then this task's signed CI skip through
+  # fm_signed_ci_skip, the owner that gate itself calls - a bare ci_skip=on line
+  # is not one. Paid only for such a PR, so an ordinary PR never runs a signature
+  # check on a refresh timer. The value is the cell's own words, "" for neither.
+  # Seen 2026-11-24 on PR 139: a direct-PR task with a signed CI skip pushed
+  # with [skip ci], so GitHub reported no checks, and the view drew CI as not
+  # reached and pre-merge blank over a PR that was open and mergeable.
+  local zero_ok='' proj
+  if printf '%s' "$norm" | jq -e --argjson excuse "$excuse" --arg n "$FM_ATTESTATION_CHECK_NAME" \
+      'all(.[]; $excuse and .verdict == "failed" and .name == $n)' >/dev/null 2>&1; then
+    proj=$(grep '^project=' "$meta" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+    if [ -n "$proj" ] && [ -e "$FM_HOME/data/no-pr-ci/$(basename "$proj")" ]; then
+      zero_ok="no PR CI"
+    elif FM_ATTESTATION_QUIET=1 fm_signed_ci_skip "$id" "$meta" "$CONFIG_DIR/ci-waiver-secret" 2>/dev/null; then
+      zero_ok="CI waived"
+    fi
+  fi
+
+  local head pr_state head_ref head_repo created_epoch
   head=$(printf '%s' "$raw" | jq -r '.headRefOid // ""' 2>/dev/null) || head=
+  head_ref=$(printf '%s' "$raw" | jq -r '.headRefName // ""' 2>/dev/null) || head_ref=
+  head_repo=$(printf '%s' "$raw" | jq -r '.headRepository.nameWithOwner
+    // (if (.headRepositoryOwner.login // "") != "" and (.headRepository.name // "") != ""
+        then "\(.headRepositoryOwner.login)/\(.headRepository.name)" else "" end)' 2>/dev/null) || head_repo=
+  created_epoch=$(printf '%s' "$raw" | jq -r '(.createdAt // "") | (fromdateiso8601? // 0)' 2>/dev/null) || created_epoch=0
+  case "$created_epoch" in ''|*[!0-9]*) created_epoch=0 ;; esac
   # Empty when GitHub did not report it, which the renderer treats as a state it
   # could not read rather than as an open PR.
   pr_state=$(printf '%s' "$raw" | jq -r '.state // ""' 2>/dev/null) || pr_state=
@@ -472,6 +504,10 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
     --arg attest "$FM_ATTESTATION_CHECK_NAME" \
     --arg head "$head" \
     --arg pr_state "$pr_state" \
+    --arg zero_ok "$zero_ok" \
+    --arg head_ref "$head_ref" \
+    --arg head_repo "$head_repo" \
+    --argjson created_epoch "$created_epoch" \
     --argjson excuse "$excuse" \
     --argjson authority "$authority" '
     map(if $excuse and .verdict == "failed" and .name == $attest
@@ -486,10 +522,160 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
         skipped: (map(select(.verdict == "skipped")) | length),
         excused: (map(select(.verdict == "excused")) | length),
         excused_authority: $authority,
+        zero_checks_ok: $zero_ok,
         head: $head,
+        head_ref: $head_ref,
+        head_repo: $head_repo,
+        created_epoch: $created_epoch,
         pr_state: $pr_state,
         superseded: null
       }'
+}
+
+# Whether a PR the worker REPORTED, but that nothing has recorded yet, is this
+# task's own - and if so its CI document, from the same single read.
+#
+# The open-window case, seen 2026-11-24 on PR 139: the worker wrote
+# `done: PR <url>` at 20:20:41, the watcher that turns that line into the
+# recorded `pr=` (bin/fm-watch.sh -> bin/fm-pr-check.sh) never processed it,
+# and the record was first written at 20:23:56, after the 20:23:19 merge. The
+# row drew `building running` and push+PR not done for the whole of the time
+# the PR was open. bin/fm-pr-check.sh stays the ONE writer of the record and
+# nothing here writes; this only decides what a fresh frame may DRAW while the
+# record lags.
+#
+# The status line is a hint about which PR to ask after, read through its one
+# owner (fm_pr_reported_url), never evidence. GitHub is the evidence, and every
+# test below must pass or the PR stays unverified and is drawn as such:
+#   - the link parses as a pull request link;
+#   - it is in the repository this task's own copy names as origin, decided
+#     both ways - an origin that is not GitHub verifies nothing;
+#   - GitHub reports its head branch as this task's own, fm/<id>, AND its head
+#     REPOSITORY as that same origin, so a fork's same-named branch - a PR from
+#     somebody else's copy of the repository - is never this task's;
+#   - GitHub reports it opened no earlier than this task was dispatched, so an
+#     older PR from an earlier task of the same id is never drawn as this one's;
+#   - its head commit is ON this task's own branch: the local fm/<id> tip, or
+#     an ancestor of it, which also holds when the task has committed locally
+#     past what it pushed. Merely being in the object store proves nothing,
+#     because every worktree of a project shares one store.
+# Sets FM_REPORTED_CI on success and FM_REPORTED_WHY, the plain reason, on
+# failure. Under --no-ci it is never called: nothing is read from the network.
+verify_reported_pr() {  # <url> <task-id> <meta> <worktree>
+  local url=$1 id=$2 meta=$3 wt=$4 owner repo origin since ci ref created head head_repo branch
+  FM_REPORTED_CI=
+  FM_REPORTED_WHY=
+  if ! fm_pr_url_parse "$url"; then
+    FM_REPORTED_WHY="not a pull request link"
+    return 1
+  fi
+  owner=$FM_PR_OWNER
+  repo=$FM_PR_REPO
+  origin=
+  [ -z "$wt" ] || [ ! -d "$wt" ] || origin=$(git -C "$wt" remote get-url origin 2>/dev/null || true)
+  if [ -z "$origin" ] || ! fm_pr_remote_parse "$origin"; then
+    FM_REPORTED_WHY="this task's copy names no GitHub origin to match it against"
+    return 1
+  fi
+  # Folded once, here: the GitHub read below runs other parsers, and this
+  # identity must not depend on what they leave behind in shared globals.
+  local origin_slug
+  origin_slug=$(fm_pr_github_slug_fold "$FM_PR_REMOTE_OWNER" "$FM_PR_REMOTE_REPO")
+  if [ "$(fm_pr_github_slug_fold "$owner" "$repo")" != "$origin_slug" ]; then
+    FM_REPORTED_WHY="it is in $owner/$repo, not this task's repository"
+    return 1
+  fi
+  branch=$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || true)
+  if [ "$branch" != "refs/heads/fm/$id" ]; then
+    FM_REPORTED_WHY="the worktree is not on this task's branch fm/$id"
+    return 1
+  fi
+  # The display can estimate a duration from file times. A reused status log's
+  # age cannot establish which dispatch a PR belongs to.
+  since=$(fm_meta_get "$meta" spawned_at)
+  case "$since" in
+    ''|*[!0-9]*|0) FM_REPORTED_WHY="this task's dispatch time is unknown"; return 1 ;;
+  esac
+  ci=$(ci_json "$url" "$id" "$meta")
+  if [ "$(printf '%s' "$ci" | jq -r '.collection.ok')" != true ]; then
+    FM_REPORTED_WHY="GitHub $(printf '%s' "$ci" | jq -r '.collection.reason')"
+    return 1
+  fi
+  ref=$(printf '%s' "$ci" | jq -r '.head_ref // ""')
+  created=$(printf '%s' "$ci" | jq -r '.created_epoch // 0')
+  head=$(printf '%s' "$ci" | jq -r '.head // ""')
+  head_repo=$(printf '%s' "$ci" | jq -r '.head_repo // ""')
+  if [ "$ref" != "fm/$id" ]; then
+    FM_REPORTED_WHY="its branch is ${ref:-not stated}, not fm/$id"
+    return 1
+  fi
+  if [ -z "$head_repo" ] || [ "$(fm_pr_github_slug_fold "${head_repo%%/*}" "${head_repo#*/}")" != "$origin_slug" ]; then
+    FM_REPORTED_WHY="its branch lives in ${head_repo:-an unstated repository}, not this task's"
+    return 1
+  fi
+  if [ "${created:-0}" -lt "$since" ]; then
+    FM_REPORTED_WHY="it was opened before this task was dispatched"
+    return 1
+  fi
+  if ! fm_pr_head_valid "$head" || ! git -C "$wt" merge-base --is-ancestor "$head" "$branch" 2>/dev/null; then
+    FM_REPORTED_WHY="its head commit is not on this task's branch fm/$id"
+    return 1
+  fi
+  FM_REPORTED_CI=$ci
+}
+
+# The task's PR found by asking GitHub for it by BRANCH, for a row that neither
+# the record nor any structured report names: a worker that reported in prose
+# (`working: opened the PR`), a report whose line has scrolled out of reach, or
+# a worker dispatched before the open-time report existed. It is one exact
+# query - this task's own fm/<id> head in the repository its own copy names as
+# origin, never a sweep and never the repository gh would default to, which in
+# a fork's copy is the upstream with unrelated PRs of the same numbers (seen
+# 2026-11-30 on kirangathani/no-mistakes#10). Every PR it lists is still only a
+# candidate: verify_reported_pr is the evidence, newest first.
+#
+# Sets FM_LOOKUP_RESULT to one of:
+#   ""       not asked: the copy names no GitHub origin or is not on fm/<id>, so
+#            no PR of this task's can be found by its branch at all;
+#   found    FM_REPORTED_CI and FM_LOOKUP_URL hold the verified PR;
+#   none     GitHub answered and lists no PR from fm/<id>: a confirmed absence;
+#   failed   GitHub could not be read, so whether a PR exists is NOT known;
+#   unverified  GitHub lists PRs from that branch name and none is this task's;
+#            FM_LOOKUP_URL is the newest and FM_LOOKUP_REASON says why not.
+lookup_branch_pr() {  # <task-id> <meta> <worktree>
+  local id=$1 meta=$2 wt=$3 origin raw urls url first='' first_why=''
+  FM_LOOKUP_RESULT=
+  FM_LOOKUP_REASON=
+  FM_LOOKUP_URL=
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  [ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || true)" = "refs/heads/fm/$id" ] || return 1
+  origin=$(git -C "$wt" remote get-url origin 2>/dev/null || true)
+  [ -n "$origin" ] && fm_pr_remote_parse "$origin" || return 1
+  raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
+    --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  if [ -z "$raw" ] || ! urls=$(printf '%s' "$raw" | jq -r 'if type == "array"
+      then sort_by(.createdAt // "") | reverse | .[].url // empty else error end' 2>/dev/null); then
+    FM_LOOKUP_RESULT=failed
+    FM_LOOKUP_REASON="GitHub could not list this task's branch PRs (gh read failed, timed out or was unreadable)"
+    return 1
+  fi
+  if [ -z "$urls" ]; then
+    FM_LOOKUP_RESULT=none
+    FM_LOOKUP_REASON="GitHub lists no PR from fm/$id"
+    return 1
+  fi
+  while IFS= read -r url; do
+    if verify_reported_pr "$url" "$id" "$meta" "$wt"; then
+      FM_LOOKUP_RESULT=found
+      FM_LOOKUP_URL=$url
+      return 0
+    fi
+    [ -n "$first" ] || { first=$url; first_why=$FM_REPORTED_WHY; }
+  done <<< "$urls"
+  FM_LOOKUP_RESULT=unverified
+  FM_LOOKUP_URL=$first
+  FM_LOOKUP_REASON=$first_why
+  return 1
 }
 
 # Whether the checks GitHub reports for `ci_head` describe a head that the live
@@ -749,9 +935,12 @@ row_common() {  # <task-json>
   # Presence is the whole answer for the record - the signature inside it is
   # bin/fm-monitor.sh's own thing to verify, and this view only draws a marker,
   # never an authority - while the attached reading needs no signature at all.
+  # The captain's name for this worker after `! crewmate-rename`, or empty
+  # (bin/fm-crewmate-rename.sh). Emitted only when set, so a record that was
+  # never renamed snapshots byte-identically to before.
+  fm_meta_var FM_ROW_NAME "$STATE_DIR/$FM_ROW_ID.meta" display_name
   FM_ROW_CAPTAIN_DRIVING=false
-  if [ -e "$STATE_DIR/$FM_ROW_ID.monitor-exempt" ] \
-     || fm_captain_attached "$STATE_DIR" "$FM_ROW_ID"; then
+  if fm_captain_driving_marker "$STATE_DIR" "$FM_ROW_ID"; then
     FM_ROW_CAPTAIN_DRIVING=true
   fi
   # The sibling standing declaration: firstmate verified this task has nothing
@@ -866,9 +1055,15 @@ agent_json() {  # <task-json>
   default_branch=main
   local collect_ok=true collect_reason='' collect_source=axi
 
+  local plan='[]'
   idx=$(run_index "$branch")
   if [ -z "$idx" ]; then
     collect_reason='no pipeline run for this branch'
+    # What this row will run, only where history speaks for it: this row's
+    # repository under the build installed now. Empty otherwise, and the viewer
+    # then draws only the stages every task has.
+    plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .)
+    [ -n "$plan" ] || plan='[]'
   else
     # The error text is the last field on purpose: `read` hands the remainder
     # of the line to the last name, so a separator inside the text stays in it.
@@ -884,7 +1079,7 @@ agent_json() {  # <task-json>
     case ${run_updated:-} in ''|*[!0-9]*) run_updated=0 ;; esac
     case ${run_created:-} in ''|*[!0-9]*) run_created=0 ;; esac
     local axi_err
-    axi_err="${TMPDIR:-/tmp}/fm-flow-axi-err.$$.$id"
+    axi_err="$ROWS_DIR/axi-err.$id"
     axi=$(axi_read "$project" "$run_id" "$axi_err")
     rc=$?
     if [ $rc -ne 0 ] || [ -z "$axi" ]; then
@@ -919,7 +1114,7 @@ agent_json() {  # <task-json>
       # returned nothing in FM_NM_DB_REASON, and a substitution runs in a
       # subshell, so that assignment dies with it and the captain is handed a
       # bare `db: ` where the reason should be.
-      local db_out="${TMPDIR:-/tmp}/fm-flow-db.$$.$id"
+      local db_out="$ROWS_DIR/db.$id"
       if fm_nm_db_toon "$NM_DB" "$run_id" > "$db_out" 2>/dev/null; then
         axi=$(cat "$db_out")
         collect_source=db
@@ -948,6 +1143,60 @@ agent_json() {  # <task-json>
         [ -n "$open_questions" ] || open_questions=0
       fi
     fi
+  fi
+
+  # Where this row's PR comes from: the record (or the run's own `pr:` field),
+  # GitHub after verifying the worker's report, GitHub's own answer for the
+  # task's branch, or nowhere. A report that could not be verified - under
+  # --no-ci, or failing any test above - is carried as `pr.reported` with its
+  # reason and is never this row's PR.
+  #
+  # A report naming a DIFFERENT PR from the record is the record lagging: a task
+  # that has moved on to a newer PR, or a record the watcher has not caught up
+  # with. It wins only once verified AND opened later than the recorded one, so
+  # a newer record is never displaced by an older report still in the log.
+  local pr_source='' pr_created=0 ci_pre='' reported='' reported_why='' ci_rec=''
+  local lookup_result='' lookup_reason=''
+  [ -z "$pr_url" ] || pr_source=record
+  reported=$(fm_pr_reported_url "$STATE_DIR/$id.status")
+  if [ -n "$reported" ] && [ "$reported" = "$pr_url" ]; then
+    reported=
+  elif [ -n "$reported" ]; then
+    if [ "$WANT_CI" != 1 ]; then
+      reported_why="GitHub is not read with --no-ci"
+    elif verify_reported_pr "$reported" "$id" "$meta" "$worktree"; then
+      local rep_created
+      rep_created=$(printf '%s' "$FM_REPORTED_CI" | jq -r '.created_epoch // 0')
+      if [ -n "$pr_url" ]; then
+        ci_rec=$(ci_json "$pr_url" "$id" "$meta")
+      fi
+      if [ -z "$pr_url" ] || [ "$(printf '%s' "$ci_rec" | jq -r '.created_epoch // 0')" -lt "$rep_created" ]; then
+        pr_url=$reported
+        pr_source=github
+        ci_pre=$FM_REPORTED_CI
+        pr_created=$rep_created
+      else
+        ci_pre=$ci_rec
+      fi
+      reported=
+    else
+      reported_why=$FM_REPORTED_WHY
+    fi
+    # A recorded PR stands over a report that could not displace it.
+    [ -z "$pr_url" ] || { reported=; reported_why=; }
+  fi
+  if [ -z "$pr_url" ] && [ -z "$reported" ] && [ "$WANT_CI" = 1 ] && [ "$mode" != local-only ]; then
+    if lookup_branch_pr "$id" "$meta" "$worktree"; then
+      pr_url=$FM_LOOKUP_URL
+      pr_source=github
+      ci_pre=$FM_REPORTED_CI
+      pr_created=$(printf '%s' "$ci_pre" | jq -r '.created_epoch // 0')
+    elif [ "$FM_LOOKUP_RESULT" = unverified ]; then
+      reported=$FM_LOOKUP_URL
+      reported_why=$FM_LOOKUP_REASON
+    fi
+    lookup_result=$FM_LOOKUP_RESULT
+    lookup_reason=$FM_LOOKUP_REASON
   fi
 
   # The worker's own implementation phase, which no pipeline record describes
@@ -985,10 +1234,23 @@ agent_json() {  # <task-json>
   # A task with no pipeline run of its own ends its building phase at the PR.
   # Every `direct-PR` task is in that position permanently, and a no-mistakes
   # task is in it only before its run exists, where there is no PR yet either.
+  # The PR is what ENDS the phase; the record's time only measures it. So a
+  # recorded PR ends it even when that time is unusable - no readable dispatch
+  # time, or a record rewritten no later than dispatch - and the cell then says
+  # done with no duration rather than `running` beside a delivered PR, or
+  # `unknown` about a phase whose end is a fact.
   local build_end=${run_created:-0}
-  local pr_at=''
+  local pr_at='' pr_delivered=0
   if [ "${run_created:-0}" -le 0 ] && [ -n "$pr_url" ]; then
-    pr_at=$(pr_recorded_at "$meta")
+    pr_delivered=1
+    # A PR verified on GitHub has no record to date it, and GitHub's own
+    # opening time is exact; it is only ever read on the CI-bearing refresh,
+    # which is the only refresh that can verify it at all.
+    if [ "$pr_source" = github ]; then
+      pr_at=$pr_created
+    else
+      pr_at=$(pr_recorded_at "$meta")
+    fi
     if [ -n "$pr_at" ] && [ -n "$built_at" ] && [ "$pr_at" -gt "$built_at" ]; then
       build_end=$pr_at
     else
@@ -1015,6 +1277,12 @@ agent_json() {  # <task-json>
     [ "$since" -ge 0 ] || since=0
     build_step='{"step":"building","status":"running","findings":0,"duration_ms":0}'
     build_active="{\"step\":\"building\",\"status\":\"running\",\"active_for\":\"\",\"active_ms\":$since,\"last_activity\":\"\",\"agent_pid\":\"\",\"round\":\"\"}"
+  elif [ "$pr_delivered" = 1 ] && [ "$build_end" -le 0 ]; then
+    build_step='{"step":"building","status":"completed","findings":0,"duration_ms":null}'
+  elif [ -n "$reported" ] && [ "${run_created:-0}" -le 0 ]; then
+    # The worker says it delivered and nothing could confirm it, so whether the
+    # phase has ended is not known: neither `running` nor done.
+    build_step='{"step":"building","status":"unknown","findings":0,"duration_ms":0}'
   elif [ -z "$built_at" ]; then
     build_step='{"step":"building","status":"unknown","findings":0,"duration_ms":0}'
   elif [ "$build_end" -gt 0 ]; then
@@ -1037,7 +1305,7 @@ agent_json() {  # <task-json>
   # It is a FACT ABOUT THE AGENT, not a tenth step. The renderer draws it as a
   # marker under the push+PR box, whose own aftermath it is; a step of its own
   # would have said the row grew a stage the pipeline does not have, and
-  # `steps` stays exactly the nine the tool names plus `building`.
+  # `steps` stays exactly the run's own steps, in its order, plus `building`.
   #
   # It is claimed only on the evidence for it: a recorded PR, no pipeline run to
   # own the work instead, and a worker still there. A gone worker leaves it null
@@ -1066,7 +1334,7 @@ agent_json() {  # <task-json>
 
   ci=$(ci_unread "skipped")
   if [ "$WANT_CI" = 1 ] && [ -n "$pr_url" ]; then
-    ci=$(ci_json "$pr_url" "$id" "$meta")
+    if [ -n "$ci_pre" ]; then ci=$ci_pre; else ci=$(ci_json "$pr_url" "$id" "$meta"); fi
     # Checks on a head the live run will replace. Claimed only on the evidence
     # for it: a GitHub head that was read and differs from the run's own, a run
     # still going on a worker still there, and a rebase step already completed -
@@ -1104,6 +1372,11 @@ agent_json() {  # <task-json>
     --arg kind "$kind" \
     --arg mode "$mode" \
     --arg pr_url "$pr_url" \
+    --arg pr_source "$pr_source" \
+    --arg reported "$reported" \
+    --arg reported_why "$reported_why" \
+    --arg lookup_result "$lookup_result" \
+    --arg lookup_reason "$lookup_reason" \
     --arg run_id "$run_id" \
     --arg run_status "$run_status" \
     --arg waiting_on "$waiting_on" \
@@ -1121,6 +1394,7 @@ agent_json() {  # <task-json>
     --argjson pr_num "${pr_num:-null}" \
     --argjson rework "$rework" \
     --argjson captain_driving "$FM_ROW_CAPTAIN_DRIVING" \
+    --arg display_name "$FM_ROW_NAME" \
     --argjson upstream_waiting "$FM_ROW_UPSTREAM_WAITING" \
     --arg upstream_action "$FM_ROW_UPSTREAM_ACTION" \
     --argjson skip_local "$skip_local" \
@@ -1131,6 +1405,7 @@ agent_json() {  # <task-json>
     --arg w_effort "$FM_ROW_EFFORT" \
     --argjson steps "$steps" \
     --argjson actives "$actives" \
+    --argjson plan "$plan" \
     --argjson ci "$ci" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
@@ -1149,7 +1424,10 @@ agent_json() {  # <task-json>
         model:(if $w_model == "" then null else $w_model end),
         effort:(if $w_effort == "" then null else $w_effort end)
       },
-      pr:{url:(if $pr_url == "" then null else $pr_url end), number:$pr_num},
+      pr:{url:(if $pr_url == "" then null else $pr_url end), number:$pr_num,
+          source:(if $pr_source == "" then null else $pr_source end),
+          reported:(if $reported == "" then null else {url:$reported, unverified:$reported_why} end),
+          lookup:(if $lookup_result == "" then null else {result:$lookup_result, reason:$lookup_reason} end)},
       collection:{ok:$collect_ok, reason:$collect_reason, source:$collect_source,
                   at:$now_iso, epoch:$now_epoch},
       run:{
@@ -1163,8 +1441,9 @@ agent_json() {  # <task-json>
       },
       steps:$steps,
       active_steps:$actives,
+      plan:$plan,
       ci:$ci
-    }'
+    } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
 
 # A live worker that runs no no-mistakes pipeline: a scout, a secondmate.
@@ -1241,6 +1520,7 @@ compact_json() {  # <task-json>
     --argjson endpoint_alive "$FM_ROW_ENDPOINT_ALIVE" \
     --argjson state "$state" \
     --argjson captain_driving "$FM_ROW_CAPTAIN_DRIVING" \
+    --arg display_name "$FM_ROW_NAME" \
     --argjson upstream_waiting "$FM_ROW_UPSTREAM_WAITING" \
     --arg upstream_action "$FM_ROW_UPSTREAM_ACTION" \
     --argjson ci "$CI_EMPTY" \
@@ -1269,7 +1549,7 @@ compact_json() {  # <task-json>
       steps:[],
       active_steps:[],
       ci:($ci | .collection.reason = "this worker opens no PR")
-    }'
+    } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
 
 if [ -n "${FM_FLOW_SNAPSHOT_FLEET_JSON:-}" ]; then
@@ -1280,7 +1560,7 @@ if [ -n "${FM_FLOW_SNAPSHOT_FLEET_JSON:-}" ]; then
 else
   FLEET=$(
     FM_ROOT_OVERRIDE="$FM_ROOT" FM_HOME="$FM_HOME" \
-      "$SCRIPT_DIR/fm-fleet-snapshot.sh" --json 2>/dev/null
+      "$SCRIPT_DIR/fm-fleet-snapshot.sh" --flow-tasks-json 2>/dev/null
   ) || FLEET=
 fi
 
@@ -1324,23 +1604,69 @@ else
   ]')
 fi
 
-AGENTS_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-flow-agents.XXXXXX")
-trap 'rm -f "$AGENTS_FILE"' EXIT INT TERM
-printf '[' > "$AGENTS_FILE"
-FIRST=1
+# Every scratch file of this run, the rows' own included, lives in ROWS_DIR, so
+# a run the viewer stops part way leaves nothing behind.
+ROWS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-flow-agents.XXXXXX")
+AGENTS_FILE="$ROWS_DIR/agents.json"
+trap 'rm -rf "$ROWS_DIR"' EXIT
+# A signal ends the run. A trap that only cleaned up would let bash carry on
+# with the next row, and the viewer stops a superseded refresh with SIGTERM.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+row_json() {  # <task-json>
+  if [ "$(printf '%s' "$1" | jq -r '.kind // ""')" = ship ]; then
+    agent_json "$1" | jq -c '.'
+  else
+    compact_json "$1" | jq -c '.'
+  fi
+}
+
+# Rows are collected concurrently, because each row's time is mostly a GitHub
+# or daemon read that waits on something else: one after another, nine rows
+# took 7.5-15 s, about 4 s of it six GitHub reads in a row (docs/flow-tui.md
+# "Cost"). Each row writes only its own numbered file and is joined in number
+# order, so the wire order is still the draw order. The run-index column probe
+# is primed here so the rows inherit it rather than each repeating it.
+# ponytail: a fixed cap of 8 rows at once, a knob if a fleet ever needs another.
+ROW_JOBS=8
+# The installed no-mistakes build, read once: `no-mistakes --version` prints
+# `no-mistakes version <version> (<commit>) <date>` (buildinfo.String() under
+# cobra's default template). Only the commit in parentheses is kept, because it
+# is what runs.no_mistakes_build_sha records, and it is what decides whether a
+# past run's plan is the plan this binary will run (bin/fm-nm-db-lib.sh's
+# fm_nm_db_plan). Unreadable means no plan is claimed for any row.
+NM_BUILD=$(run_bounded "$NM_TIMEOUT" no-mistakes --version 2>/dev/null |
+  sed -n 's/.*(\([0-9a-f]\{7,40\}\)).*/\1/p' | head -1)
+export NM_BUILD
+if [ -f "$NM_DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+  run_index_has id || true
+fi
+ROWS=0
+ROW_PIDS=()
 while IFS= read -r task; do
   [ -n "$task" ] || continue
-  [ "$FIRST" = 1 ] || printf ',' >> "$AGENTS_FILE"
-  FIRST=0
-  if [ "$(printf '%s' "$task" | jq -r '.kind // ""')" = ship ]; then
-    agent_json "$task" | jq -c '.' >> "$AGENTS_FILE"
-  else
-    compact_json "$task" | jq -c '.' >> "$AGENTS_FILE"
+  ROWS=$((ROWS + 1))
+  row_json "$task" > "$ROWS_DIR/$ROWS" &
+  ROW_PIDS+=("$!")
+  if [ "${#ROW_PIDS[@]}" -ge "$ROW_JOBS" ]; then
+    wait "${ROW_PIDS[0]}"
+    ROW_PIDS=("${ROW_PIDS[@]:1}")
   fi
 done <<EOF
 $TASKS
 EOF
-printf ']' >> "$AGENTS_FILE"
+wait
+{
+  printf '['
+  i=1
+  while [ "$i" -le "$ROWS" ]; do
+    [ "$i" = 1 ] || printf ','
+    cat "$ROWS_DIR/$i"
+    i=$((i + 1))
+  done
+  printf ']'
+} > "$AGENTS_FILE"
 
 # The agents array is passed by FILE, never as an argv string. fm-fleet-snapshot.sh
 # passes its whole document through a single --argjson argument, so it stops
