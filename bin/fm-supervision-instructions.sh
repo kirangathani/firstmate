@@ -15,14 +15,19 @@ READ_ONLY=0
 AFK=0
 X_MODE=0
 REPAIR_LINE=0
+POOL_MODE=0
 QUEUE_PENDING=0
 
 usage() {
   cat <<'EOF'
-Usage: fm-supervision-instructions.sh [--harness <name>] [--read-only 0|1] [--afk 0|1] [--x-mode 0|1] [--repair-line] [--queue-pending 0|1]
+Usage: fm-supervision-instructions.sh [--harness <name>] [--read-only 0|1] [--afk 0|1] [--x-mode 0|1] [--repair-line] [--pool-mode] [--queue-pending 0|1]
 
 Print the current primary harness's supervision operating instructions.
 With --repair-line, print one concise repair instruction for guard and hook messages.
+With --pool-mode, print "dormant-pool" when this harness's protocol runs a
+dormant-arm pool, "none" when it never does, or "unknown" when the harness is
+not a verified one; any caller must treat everything except "none" as needing
+the pool.
 EOF
 }
 
@@ -62,6 +67,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --repair-line)
       REPAIR_LINE=1
+      shift
+      ;;
+    --pool-mode)
+      POOL_MODE=1
       shift
       ;;
     -h|--help)
@@ -137,7 +146,7 @@ repair_line() {
       printf '%s%s\n' "$prefix" 'repair missing watcher supervision by issuing six waiting arms in one reply, each its own Claude Code Monitor at the 1800000ms maximum described exactly as "dormant arm <N>" and running bin/fm-watch-arm.sh --dormant <N> 2>&1 with the same number, never shell &.'
       ;;
     codex)
-      printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds ' "$checkpoint_seconds" '.'
+      printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with the wake relay: run bin/fm-codex-relay.sh ensure once, which returns at once and reports why if it cannot start; only if it reports codex queue not available, repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds ' "$checkpoint_seconds" '.'
       ;;
     pi)
       printf '%s%s%s%s%s%s\n' "$prefix" 'repair a missing or failed watcher cycle with the Pi tool fm_watch_arm_pi, or restart Pi with -e ' "$pi_turnend_ext" ' -e ' "$pi_ext" ' if the extensions are not loaded.'
@@ -160,7 +169,7 @@ ordinary_wake_line() {
       printf '%s\n' '- Ordinary wake: a waiting arm has already taken the watcher; do not arm, just handle the wake. Refill only when the turn-end guard asks or a watch reports its own expiry.'
       ;;
     codex)
-      printf '%s\n' '- Ordinary wake: take the next foreground bin/fm-watch-checkpoint.sh checkpoint as directed below.'
+      printf '%s\n' '- Ordinary wake: the wake relay already keeps watching; drain, handle the wake, and end the turn. Do not start a watcher or checkpoint.'
       ;;
     pi)
       printf '%s\n' '- Ordinary wake: the Pi extension already owns watcher continuity; do not arm another cycle.'
@@ -176,6 +185,22 @@ ordinary_wake_line() {
       ;;
   esac
 }
+
+# Which protocols run a dormant-arm pool, chosen from the same harness
+# selection as the snippet and repair line above rather than from the rendered
+# text, which carries operator paths that can contain any string.
+pool_mode() {
+  case "$HARNESS" in
+    claude) printf '%s\n' dormant-pool ;;
+    codex|opencode|pi|grok) printf '%s\n' none ;;
+    *) printf '%s\n' unknown ;;
+  esac
+}
+
+if [ "$POOL_MODE" -eq 1 ]; then
+  pool_mode
+  exit 0
+fi
 
 if [ "$REPAIR_LINE" -eq 1 ]; then
   repair_line

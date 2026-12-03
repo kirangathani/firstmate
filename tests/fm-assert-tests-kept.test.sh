@@ -367,6 +367,57 @@ test_the_lib_is_sourced_before_the_gate_overrides_the_locale() {
   pass "the runner lib is sourced before the gate overrides the locale it captures"
 }
 
+# A base test file may read the history it runs in, as firstmate's own
+# tests/fm-backend.test.sh does to build its old-vs-new teardown comparison from
+# `merge-base HEAD main`. Exported trees gave it no history, so that file
+# aborted before its first assertion and all 29 of its assertions came back
+# unexecuted on every PR that edited it (PR 158). Each run records the commit it
+# saw as HEAD and as main: the baseline must see the base on both, the branch
+# run the branch's own commit with main still the base, and the live worktree's
+# refs and status must be exactly as they were.
+test_base_test_file_sees_its_own_history_and_the_base_it_is_measured_against() {
+  local dir out code main_sha work_sha refs_before refs_after status_before status_after probe errf
+  dir=$(locale_repo history-visible <<'EOF'
+head=$(git rev-parse --verify HEAD) || fail "the base test file runs inside its own history"
+main=$(git rev-parse --verify main) || fail "the base test file runs inside its own history"
+git merge-base HEAD main >/dev/null || fail "the base test file runs inside its own history"
+printf '%s %s\n' "$head" "$main" >> "$FM_HISTORY_PROBE_OUT"
+pass "the base test file runs inside its own history"
+EOF
+)
+  printf 'work only\n' > "$dir/work.txt"
+  commit_all "$dir" "work"
+  main_sha=$(git -C "$dir" rev-parse main)
+  work_sha=$(git -C "$dir" rev-parse work)
+  # The probe and stderr live outside the worktree, and run_explicit's own
+  # .state is excluded, so the status comparison sees only what the gate did.
+  probe="$TMP_ROOT/history-visible.probe"
+  errf="$TMP_ROOT/history-visible.stderr"
+  refs_before=$(git -C "$dir" for-each-ref)
+  status_before=$(git -C "$dir" status --porcelain -- . ':!.state')
+  : > "$probe"
+
+  set +e
+  out=$(FM_HISTORY_PROBE_OUT="$probe" run_explicit "$dir" 2> "$errf")
+  code=$?
+  set -e
+
+  expect_code 0 "$code" "history-visible: a clean branch must verify"$'\n'"$out"$'\n'"$(cat "$errf")"
+  assert_not_contains "$out" 'unexecuted:' \
+    "history-visible: the base test file could not run against its own history"
+  assert_contains "$out" 'executed-files=1' \
+    "history-visible: the base test file was never run against the branch"
+  [ "$(sed -n 1p "$probe")" = "$main_sha $main_sha" ] ||
+    fail "history-visible: the baseline saw HEAD/main as '$(sed -n 1p "$probe")', not the base $main_sha on both"
+  [ "$(sed -n 2p "$probe")" = "$work_sha $main_sha" ] ||
+    fail "history-visible: the branch run saw HEAD/main as '$(sed -n 2p "$probe")', not $work_sha over the base $main_sha"
+  refs_after=$(git -C "$dir" for-each-ref)
+  status_after=$(git -C "$dir" status --porcelain -- . ':!.state')
+  [ "$refs_after" = "$refs_before" ] || fail "history-visible: the gate changed the live worktree's refs"
+  [ "$status_after" = "$status_before" ] || fail "history-visible: the gate changed the live worktree's files"
+  pass "a base test file that reads its history runs against the base it is measured against"
+}
+
 # make_repo <name>: a plain local repo with the baseline committed on main and
 # a work branch checked out, for the explicit --worktree/--base mode. Echoes dir.
 make_repo() {
@@ -2457,6 +2508,7 @@ test_explicit_mode_never_consults_github
 test_gate_locale_does_not_reach_the_test_files_it_runs
 test_multibyte_base_test_measures_characters_not_bytes
 test_the_lib_is_sourced_before_the_gate_overrides_the_locale
+test_base_test_file_sees_its_own_history_and_the_base_it_is_measured_against
 test_removed_shell_test_reported_via_meta
 test_removed_python_test_reported
 test_added_tests_removed_none_loses_nothing

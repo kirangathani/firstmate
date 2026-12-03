@@ -108,6 +108,33 @@ _fm_captain_clients_refresh() {
   return 0
 }
 
+# Seconds since the most recent keystroke of any human client viewing <id>'s
+# window, in FM_CAPTAIN_WINDOW_IDLE; returns 1, leaving it empty, when no client
+# is viewing that window or the task has no tmux window at all.
+FM_CAPTAIN_WINDOW_IDLE=
+fm_captain_window_idle() {  # <state-dir> <id>
+  local win now act by_name by_index by_id idle best=
+  FM_CAPTAIN_WINDOW_IDLE=
+  [ -n "${2:-}" ] || return 1
+  win=$(fm_captain_driven_window "$1" "$2")
+  [ -n "$win" ] || return 1
+  _fm_captain_clients_refresh
+  [ -n "$_FM_CAPTAIN_CLIENTS" ] || return 1
+  now=$(fm_captain_driven_now)
+  while IFS=$'\t' read -r act by_name by_index by_id; do
+    case "$act" in ''|*[!0-9]*) continue ;; esac
+    [ "$win" = "$by_name" ] || [ "$win" = "$by_index" ] || [ "$win" = "$by_id" ] || continue
+    idle=$((now - act))
+    [ "$idle" -ge 0 ] || idle=0
+    { [ -z "$best" ] || [ "$idle" -lt "$best" ]; } && best=$idle
+  done <<FMCLIENTS
+$_FM_CAPTAIN_CLIENTS
+FMCLIENTS
+  [ -n "$best" ] || return 1
+  FM_CAPTAIN_WINDOW_IDLE=$best
+  return 0
+}
+
 # 0 when a human tmux client is viewing <id>'s window and pressed a key inside
 # the grace window. On success FM_CAPTAIN_ATTACHED_REASON says so in the
 # captain's own terms, because every surface that reports this has to tell him
@@ -115,26 +142,21 @@ _fm_captain_clients_refresh() {
 # shellcheck disable=SC2034 # Read by bin/fm-ack-lib.sh's fm_captain_driven, not this file.
 FM_CAPTAIN_ATTACHED_REASON=
 fm_captain_attached() {  # <state-dir> <id>
-  local win now grace act by_name by_index by_id idle
   FM_CAPTAIN_ATTACHED_REASON=
+  fm_captain_window_idle "$1" "${2:-}" || return 1
+  [ "$FM_CAPTAIN_WINDOW_IDLE" -lt "$(fm_captain_driven_grace)" ] || return 1
+  # shellcheck disable=SC2034 # Read by bin/fm-ack-lib.sh's fm_captain_driven, not this file.
+  FM_CAPTAIN_ATTACHED_REASON="you are sitting in its window (last keystroke $((FM_CAPTAIN_WINDOW_IDLE / 60))m ago)"
+  return 0
+}
+
+# The DISPLAY reading of who drives <id>, shared by every surface that only draws
+# it: the fleet pipeline view (bin/fm-flow-snapshot.sh) and the worker's own
+# status line (bin/fm-statusline.sh). 0 = captain-driven. It is
+# fm_captain_driven's two routes with the signed record taken on presence
+# alone, because a marker is not an authority and verifying the signature is
+# the job of the surfaces that decide supervision (bin/fm-ack-lib.sh).
+fm_captain_driving_marker() {  # <state-dir> <id>
   [ -n "${2:-}" ] || return 1
-  win=$(fm_captain_driven_window "$1" "$2")
-  [ -n "$win" ] || return 1
-  _fm_captain_clients_refresh
-  [ -n "$_FM_CAPTAIN_CLIENTS" ] || return 1
-  now=$(fm_captain_driven_now)
-  grace=$(fm_captain_driven_grace)
-  while IFS=$'\t' read -r act by_name by_index by_id; do
-    case "$act" in ''|*[!0-9]*) continue ;; esac
-    [ "$win" = "$by_name" ] || [ "$win" = "$by_index" ] || [ "$win" = "$by_id" ] || continue
-    idle=$((now - act))
-    [ "$idle" -ge 0 ] || idle=0
-    [ "$idle" -lt "$grace" ] || continue
-    # shellcheck disable=SC2034 # Read by bin/fm-ack-lib.sh's fm_captain_driven, not this file.
-    FM_CAPTAIN_ATTACHED_REASON="you are sitting in its window (last keystroke $((idle / 60))m ago)"
-    return 0
-  done <<FMCLIENTS
-$_FM_CAPTAIN_CLIENTS
-FMCLIENTS
-  return 1
+  [ -e "$1/$2.monitor-exempt" ] || fm_captain_attached "$1" "$2"
 }

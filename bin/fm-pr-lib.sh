@@ -139,6 +139,30 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=$number
 }
 
+# fm_pr_reported_url <status-file>: the PR link a worker's LAST status line of
+# the shape `<state>: PR <url>` names, printed, or nothing. Any state counts, with
+# or without a `[key=...]` token: a direct-PR worker reports `working: PR <url>
+# opened` the moment it opens the PR (bin/fm-brief.sh), long before CI or a
+# `done:` - measured 2026-11-30 on kirangathani/no-mistakes#10, whose only report
+# of its PR was `working: PR <url> open` followed by `blocked: infrastructure`,
+# and which went unrecorded through its squash-merge because this read accepted
+# only `done:`. The state word says nothing about readiness here; this only
+# names which PR the task opened.
+# The one reading of that line, shared by bin/fm-watch.sh, which hands it to
+# bin/fm-pr-check.sh to record, and by bin/fm-flow-snapshot.sh, which may draw it
+# only once GitHub verifies it belongs to the task. It is a HINT about which PR
+# to ask after, never the recorded fact: the last line rather than the first,
+# because a task opening several PRs in sequence names the newest last, and the
+# shape is matched exactly - `PR <url>` directly after the state's colon - rather
+# than any link in the prose.
+fm_pr_reported_url() {
+  local url
+  [ -r "${1-}" ] || return 0
+  url=$(sed -nE 's/^[[:space:]]*(\[t=[0-9]+\][[:space:]]*)?[a-z][a-z-]*([[:space:]]*\[key=[^]]*\])?:[[:space:]]+PR[[:space:]]+([^[:space:]]+).*/\3/p' "$1" | tail -1)
+  url=${url%[.,;]}  # Sentence punctuation after a URL is not part of it.
+  if fm_pr_url_parse "$url"; then printf '%s' "$url"; fi
+}
+
 # fm_pr_remote_parse <raw>: the sole GIT REMOTE ADDRESS parser, for what
 # `git remote get-url` prints. It accepts the scp-style git@host:owner/repo, the
 # ssh:// and https:// forms, an optional embedded credential, an optional port,

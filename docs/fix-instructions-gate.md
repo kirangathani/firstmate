@@ -8,6 +8,16 @@ This document is the authoritative human-readable contract for the mechanisms th
 
 A crewmate that reaches a no-mistakes gate has exactly three responses: `approve`, `fix`, `skip`.
 `--action fix` hands the work to no-mistakes' own gate agent, which is not the crewmate.
+That is only ever done at a test, document or lint gate.
+
+## Who does each part at a review gate
+
+The original coding worker implements every accepted review fix: the findings it fixes on its own, the warning and error findings once the captain has decided them, and every later review round.
+No Mistakes independently reviews the exact commit that results, by re-reviewing the run that commit supersedes.
+No Mistakes never writes a review fix, so `bin/fm-nm-attach.sh` refuses `--respond --action fix` at a review gate, whatever an older brief says.
+Test, document and lint findings stay with the pipeline's own fixer, through that same `--respond --action fix`.
+When the pipeline holds unpublished commits of its own, the worker's commit cannot supersede the run yet; the worker keeps both copies, never hands the fix to the pipeline's fixer, and reports the blocker with the run's `branch_sync` state.
+`AGENTS.md` section 7, the generated brief and the gate's own directions all state this one rule.
 That agent sees the finding text and the diff, and nothing else.
 
 It cannot see the crewmate's brief, because the brief lives at `data/<id>/brief.md` inside the firstmate home, outside the project repo, while the gate agent runs in a gate worktree of the project.
@@ -228,7 +238,7 @@ Three guarantees are what make it worth having, and none of them is an instructi
 2. **It always uses a multi-hour wait.**
    `FM_NM_ATTACH_WAIT` defaults to `3h`, comfortably past a 25-35 minute run, so the hold returns on a real event rather than on the clock.
 3. **The hold's return becomes a wake, not a thing to notice.**
-   The same detached process re-reads `no-mistakes axi status` and appends exactly one line to `state/<task-id>.status`, so the run's next event reaches firstmate even if the worker is idle, compacted, or gone.
+   The same detached process compares the drive result with a fresh `no-mistakes axi status` and appends exactly one line to `state/<task-id>.status`, so the run's next event reaches firstmate even if the worker is idle, compacted, or gone.
 
 Verified 2026-09-15 against `no-mistakes version v1.70.1`:
 
@@ -248,10 +258,11 @@ Every line carries the same `[key=nm-run]` token, because a task has at most one
 | Situation | Line | Why that verb |
 | --- | --- | --- |
 | parked at a gate | `needs-decision [key=nm-run]: run <id> parked at <step> (<gate-status>) - respond through ...` | captain-relevant, and it OPENS the keyed decision so a park cannot rot silently |
-| run passed | `resolved [key=nm-run]: run <id> <passed\|checks-passed>` | CLOSES the key, since nothing is owed at the gate. Not captain-relevant by verb, which is correct: the watcher then asks `bin/fm-crew-state.sh` whether the crew is provably working, and a finished run is not, so the wake surfaces on the real state rather than on a hardcoded word |
+| run passed, or checks passed on the head still under CI monitoring | `resolved [key=nm-run]: run <id> <passed\|checks-passed>` | CLOSES the key, since nothing is owed at the gate. Not captain-relevant by verb, which is correct: the watcher then asks `bin/fm-crew-state.sh` whether the crew is provably working, and a finished run is not, so the wake surfaces on the real state rather than on a hardcoded word |
 | run failed or cancelled | `blocked [key=nm-run]: run <id> <outcome>: <error>` | captain-relevant, and `blocked` REPLACES the record under the same key: what firstmate owes moved from answering the gate to dealing with a dead run, which is one open decision, not two |
-| `--wait` elapsed, run still live | `paused [key=nm-run]: run <id> still <status> at <step> after <wait>; reattach with ...` | the library's exact declared-external-wait case: expected to clear on its own, so an idle pane is not escalated as a possible wedge |
+| `--wait` elapsed, run still live | `paused [key=nm-run]: run <id> still <status> at <step> after <elapsed>s (wait limit <wait>); reattach with ...` | the library's exact declared-external-wait case: expected to clear on its own, so an idle pane is not escalated as a possible wedge |
 | daemon did not answer | `blocked [key=nm-daemon]: daemon unreachable while attached to run <id>` | its own key, because a dead daemon is not this run's gate |
+| the CLI refused the launch or response before driving anything | `blocked [key=nm-run]: the pipeline refused this attach (rc=<n>) and drove no run: <error>; its next action is <code> (<command>)` | the status read that follows describes whatever run already existed, so reporting its gate would invent an outcome; a drive counts as accepted only when that run's `submitted_head` is the commit this launch submitted, so a reattach, or a run whose internal head has since moved, still classifies normally. When the pipeline holds unpublished commits the line adds the supported way forward, which `bin/fm-nm-attach.sh`'s `custody_way` owns |
 | no run for this branch | `blocked [key=nm-run]: no run exists for fm/<id> after attaching (rc=<n>)` | the attach started nothing, and nothing will clear on its own |
 
 A `--respond` attach appends one further line at SEND time, `resolved [key=nm-run]: responded to the gate ...`, because sending the response is what answers the park.
@@ -265,6 +276,8 @@ A record whose own `branch:` is not `fm/<task-id>` is discarded rather than repo
 - A working directory that is not a git worktree on `fm/<task-id>`. Both `axi run` and `axi status` answer for the worktree they are called in, so a wrong cwd drives another task's run.
 - `--yes` anywhere in the respond arguments, in every spelling Cobra accepts: `--yes`, `--yes=true`, `-y`, and `-y` inside a short-flag cluster. The cluster test is narrowed to a pure dash-and-letters word so an ordinary flag value cannot trip it.
 - A fix round below the substance floor, delegated to `bin/fm-fix-instructions-policy.mjs --fix-instructions-only`. The PreToolUse gate never sees a fix round again, so this is where that floor now lives.
+- A response that does not match the live gate. The wrapper reads `no-mistakes axi status`, and when this branch's run is parked it pins that step onto the response with `--step`, so a gate that moves on before the send is refused by the CLI rather than answered blind; a caller's own `--step` naming another step is refused outright.
+- `--action fix` at a review gate, because the worker implements review fixes itself (see "Who does each part at a review gate").
 - A second attach while one is already alive for the task, pointing at the live log. The marker holds the follower's pid, and a pid that is no longer alive is treated as a dead hold's leftover rather than as a reason to strand the task.
 - A composed intent over the push-option size limit, with the measured size.
 

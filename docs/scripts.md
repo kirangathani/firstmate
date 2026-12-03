@@ -53,7 +53,8 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-marker-lib.sh`       | Shared from-firstmate request marker, detector, and idempotent transformation         |
 | `fm-gate-refuse-lib.sh`  | Shared no-mistakes gate-context refusal for fleet lifecycle entrypoints               |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper, gated on session-lock ownership, with loud cycle endings and bounded lifecycle ledger |
-| `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision, gated on session-lock ownership |
+| `fm-codex-relay.sh` | Codex wake relay: one background watcher per home that queues each wake into the lock-holding Codex session with `codex queue` |
+| `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint, Codex's fallback when the wake relay is unavailable, gated on session-lock ownership |
 | `fm-watch.sh`            | Singleton-safe always-on watcher: absorb benign wakes, queue and exit on actionable ones |
 | `fm-afk-start.sh`        | Run the common sourceable away-mode daemon entry in the foreground                      |
 | `fm-afk-launch.sh`       | Own away-mode entry, exit, rollback, and any backend terminal lifecycle                 |
@@ -62,6 +63,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, escalate batched digests, alert on failed delivery |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-stall.sh`         | Report and acknowledge validations whose no-mistakes step has stopped advancing (docs/turnend-guard.md) |
+| `fm-worker-wake.sh`      | A captain-driven worker's own run waking its own window for its parked gates, outcomes, and reviewer questions; the watcher never does (docs/captain-driven.md) |
 | `fm-release-watch.sh`    | Report a newly failed post-merge release workflow run on an opted-in project's default branch |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-supervision-lib.sh`  | Shared in-flight-work-without-fresh-watcher-beacon predicate                         |
@@ -102,7 +104,9 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-ci-waiver.sh`        | Generate, publish, sign, and (as `waive`) issue from the worker's own request the CI testing waiver, refusing to sign for a task the captain did not dispatch with a CI skip or for a repository that task does not push to |
 | `fm-ci-waiver-verify.sh` | Decide in CI whether a published waiver line covers the pull request's current head commit |
 | `fm-ci-waiver-lib.sh`    | Own the waiver's signed payload, per-repository key derivation, published line grammar, and constant-time comparison, shared by signer and verifier |
-| `fm-promote.sh`          | Promote a scout task in place to a protected ship task                               |
+| `fm-promote.sh`          | Promote a scout task in place to a protected ship task, converging its runtime record and backlog kind; re-running finishes a half-done promotion |
+| `fm-scout-guard.sh`      | Scout worker PreToolUse transport: refuses a write outside the scout's lab until the task is promoted (docs/scout-guard.md) |
+| `fm-scout-guard-policy.mjs` | Sole owner of the scout write guard's allow/deny decision over edit tools, shell writes, git, and PR commands |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes |
 | `fm-harness.sh`          | Detect the running harness and resolve crew or secondmate harness, model, and effort |
 | `fm-lock.sh`             | Per-home firstmate session lock; `ownership` also answers owned/other/missing read-only for the adapters, and any other argument prints the usage and exits 2 rather than acquiring |

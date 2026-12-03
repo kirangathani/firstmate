@@ -66,8 +66,9 @@
 // 2 usage error.
 
 import fs from "node:fs";
+import path from "node:path";
 import tty from "node:tty";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 
 const ESC = "\x1b[";
 const R = `${ESC}0m`;
@@ -128,25 +129,66 @@ const lilac = sgr("38;5;147");
 // spelled once is what keeps them the same when the palette is next tuned.
 const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
 
+// THE ROW'S STAGES ARE THE RUN'S OWN. A no-mistakes build decides its own step
+// list and order, and the list moves between builds: one branch recorded intent
+// rebase review test document lint push pr ci under the fork's ed1a908 and
+// intent rebase lint test review screenshots document push pr ci under 77b9e26.
+// A fixed list here drew the second run in the first run's order and dropped
+// `screenshots` entirely, and the next binary would have needed a source edit.
+// So each row is laid out from its own run's steps, in the order the collector
+// read them (the run's step_order), and a step this file has never heard of is
+// drawn under its own name. Before a run exists the row uses the plan the
+// collector verified for it (`agent.plan`: this repository, the installed
+// build), and with no plan it draws only what every task has: building, and
+// the push+PR box.
+//
 // `building` is the worker's own implementation phase - from the moment
 // dispatch wrote its record until the pipeline run for that branch starts - so
 // the row covers every stage of a task's life rather than beginning at the
-// gate. A task that has not yet reached validation used to draw nine pending
-// boxes and no indication that anything was happening at all.
-export const STEPS = [
-  { key: "building", label: "building" },
-  { key: "intent", label: "intent" },
-  { key: "rebase", label: "rebase" },
-  { key: "review", label: "review" },
-  { key: "test", label: "test" },
-  { key: "document", label: "docs" },
-  { key: "lint", label: "lint" },
-  { key: "pr", label: "push+PR", folds: ["push", "pr"] },
-];
+// gate. It always comes first.
+//
+// push and pr fold into one box where the first of them sits. The run's own
+// `ci` step is not a box: the GITHUB CI cell after the stages reports the same
+// checks from GitHub itself.
+const BUILDING = { key: "building", label: "building" };
+const PR_SPEC = { key: "pr", label: "push+PR", folds: ["push", "pr"] };
+const LABELS = new Map([["document", "docs"]]);
+const DELIVERY = new Set(["building", "push", "pr", "ci"]);
+// Whether a stage is part of the LOCAL validation pipeline, which is what a
+// --local-skip or a direct-PR delivery removes: every stage a run names except
+// the worker's own building phase and the delivery of the PR.
+export const isLocalStage = (key) => typeof key === "string" && key !== "" && !DELIVERY.has(key);
+
+const ownStepNames = (agent) =>
+  agent?.run?.present === true && agent?.collection?.ok !== false
+    ? (agent.steps ?? []).map((s) => s?.step).filter((k) => typeof k === "string" && k !== "")
+    : [];
+
+export function rowSteps(agent) {
+  const own = ownStepNames(agent);
+  const names = own.some((k) => k !== "building")
+    ? own
+    : (Array.isArray(agent?.plan) ? agent.plan : []).filter((k) => typeof k === "string" && k !== "");
+  const specs = [BUILDING];
+  const seen = new Set(["building", "ci"]);
+  for (const k of names) {
+    if (seen.has(k)) continue;
+    if (k === "push" || k === "pr") {
+      seen.add("push"); seen.add("pr");
+      specs.push(PR_SPEC);
+      continue;
+    }
+    seen.add(k);
+    specs.push({ key: k, label: LABELS.get(k) ?? k });
+  }
+  if (!seen.has("pr")) specs.push(PR_SPEC);
+  return specs;
+}
+// The stage boxes plus GITHUB CI and pre-merge.
+export const cellCount = (agent) => rowSteps(agent).length + 2;
 const W = 9;
 const CIW = 13;
 const MW = 9;
-const NCELLS = STEPS.length + 2;
 // One PIPELINE block: the head, the three box rows, the TWO timer rows, the
 // TWO model rows, one further detail row, a blank, and the facts row. One
 // COMPACT block: the head, the state row, and one blank. scrollWindow() below derives the frame from these two numbers, so a
@@ -268,6 +310,11 @@ export const PAINT = {
 // runs the base's own test assertions under EVERY flag combination and no skip
 // can disable that. Under ci_skip it runs at full cost, because it is then the
 // merge's only test evidence.
+//
+// The rule is "every local stage", which isLocalStage() above decides for any
+// step a run or plan names, a build's new stage included. LOCAL_SKIP_STAGES is
+// that rule applied to the fixed step columns bin/fm-timeline.sh's ledger
+// carries, which mirrors it; the viewer itself draws from isLocalStage().
 export const LOCAL_SKIP_STAGES = new Set(["intent", "rebase", "review", "test", "document", "lint"]);
 
 // A `direct-PR` PROJECT never enters the pipeline at all: its delivery mode
@@ -303,7 +350,7 @@ export const isDirectPR = (agent) => agent?.mode === "direct-PR";
 const ranThePipeline = (agent) =>
   agent?.run?.present === true &&
   agent?.collection?.ok !== false &&
-  (agent.steps ?? []).some((s) => LOCAL_SKIP_STAGES.has(s?.step));
+  ownStepNames(agent).some(isLocalStage);
 
 // What authorised the short journey this row draws, named in the title so the
 // skipped cells are never a mystery. The delivery mode comes first because it
@@ -326,7 +373,7 @@ export function skipAuthority(agent) {
 export const drawsSkippedStages = (agent) =>
   (isDirectPR(agent) || skipsOf(agent).local) &&
   !ranThePipeline(agent) &&
-  STEPS.some((spec) => LOCAL_SKIP_STAGES.has(spec.key));
+  rowSteps(agent).some((spec) => isLocalStage(spec.key));
 
 export function skipsOf(agent) {
   return { local: agent?.skips?.local === true, ci: agent?.skips?.ci === true };
@@ -552,10 +599,22 @@ function box(label, state, width, opts = {}) {
 // Either way every cell that is drawn is drawn whole. There is no third option
 // where a box is cut in half.
 const GAPS = [5, 3, 1];
-// Exported so a test can address one cell of the timer row by the same
-// arithmetic the renderer lays it out with, rather than by a column number
-// copied out of a frame that a width change would silently move.
-export const CELL_WIDTHS = [...STEPS.map(() => W + 2), CIW + 2, MW + 2];
+// A row's SHAPE: the width of every cell, left to right, and which gutter the
+// PR number rides. It comes from the row's own stages, so two rows from two
+// builds each lay out their own cells. Exported so a test addresses a cell by
+// the renderer's own arithmetic rather than by a column copied out of a frame.
+export function rowShape(agent) {
+  const steps = rowSteps(agent);
+  const pr = steps.findIndex((s) => s.key === "pr");
+  return {
+    widths: [...steps.map(() => W + 2), CIW + 2, MW + 2],
+    // The gutter LEAVING push+PR, wherever that box sits in this row.
+    prConnector: pr + 1,
+    // The two cells that are ABOUT the PR rather than about the worker: the
+    // box that pushed it and the box reporting its checks.
+    prCells: new Set([pr, steps.length]),
+  };
+}
 const INDENT = 2;
 
 // The PR number is drawn under the arrow leaving push+PR, so that ONE gutter is
@@ -565,41 +624,30 @@ const INDENT = 2;
 // columns on the same frame. The widest ordinary spacing is already five, so at
 // full width nothing moves at all.
 const PR_LABEL_W = 5;
-// The two cells that are ABOUT the PR rather than about the worker: the box
-// that pushed it and the box reporting its checks. Enter means something
-// different on them, so they are derived from the step list and the cell order
-// rather than written down as numbers a step inserted anywhere would move.
-// Exported so a test addresses them the way the renderer does.
-export const PR_CELLS = new Set([
-  STEPS.findIndex((s) => s.key === "pr"),
-  STEPS.length,
-]);
-export const isPRCell = (cell) => PR_CELLS.has(cell);
-// The gutter LEAVING push+PR, which is the one the PR number rides. Derived
-// from where that step actually sits rather than from the end of the row, so a
-// step added after it does not silently move the label onto another connector.
-const PR_CONNECTOR = STEPS.findIndex((s) => s.key === "pr") + 1;
-// The width of the gutter drawn BEFORE cell `i`. Exported for the same reason
-// CELL_WIDTHS is: a test addressing a cell by arithmetic has to use the
-// renderer's own spacing rather than a number copied out of one frame.
-export const gutterWidth = (i, gap) =>
-  (i === PR_CONNECTOR ? Math.max(gap, PR_LABEL_W) : gap);
+export const isPRCell = (agent, cell) => rowShape(agent).prCells.has(cell);
+// The width of the gutter drawn BEFORE cell `i` of a row of this shape.
+export const gutterWidth = (i, gap, shape) =>
+  (i === shape.prConnector ? Math.max(gap, PR_LABEL_W) : gap);
 
-const span = (first, count, gap) => {
+const span = (shape, first, count, gap) => {
   let total = 0;
   for (let i = first; i < first + count; i++) {
-    total += CELL_WIDTHS[i] + (i > first ? gutterWidth(i, gap) : 0);
+    total += shape.widths[i] + (i > first ? gutterWidth(i, gap, shape) : 0);
   }
   return total;
 };
 
-export function layout(cols, focus = 0) {
+// `maxGap` lets every row on one frame share the spacing the widest row can
+// afford, so a short row does not spread out and put its cells in other
+// columns than a long row's above it.
+export function layout(cols, focus = 0, shape = rowShape({}), maxGap = GAPS[0]) {
   const avail = Math.max(1, Math.floor(cols) - INDENT);
-  const n = CELL_WIDTHS.length;
+  const n = shape.widths.length;
 
   for (const gap of GAPS) {
-    const total = span(0, n, gap);
-    if (total <= avail) return { gap, first: 0, count: n, width: INDENT + total };
+    if (gap > maxGap) continue;
+    const total = span(shape, 0, n, gap);
+    if (total <= avail) return { gap, first: 0, count: n, width: INDENT + total, n };
   }
 
   const gap = GAPS[GAPS.length - 1];
@@ -607,14 +655,14 @@ export function layout(cols, focus = 0) {
     let used = 0;
     let count = 0;
     for (let i = first; i < n; i++) {
-      const add = (count === 0 ? 0 : gutterWidth(i, gap)) + CELL_WIDTHS[i];
+      const add = (count === 0 ? 0 : gutterWidth(i, gap, shape)) + shape.widths[i];
       if (used + add > avail) break;
       used += add;
       count++;
     }
     // A terminal too narrow for even one cell still gets one whole cell and
     // lets clip() take the overflow, because half a box is not information.
-    return count > 0 ? { count, used } : { count: 1, used: CELL_WIDTHS[first] };
+    return count > 0 ? { count, used } : { count: 1, used: shape.widths[first] };
   };
 
   const want = Math.max(0, Math.min(n - 1, Math.floor(focus)));
@@ -622,7 +670,7 @@ export function layout(cols, focus = 0) {
   for (;;) {
     const f = fitFrom(first);
     if (want < first + f.count || first >= n - 1) {
-      return { gap, first, count: f.count, width: INDENT + f.used };
+      return { gap, first, count: f.count, width: INDENT + f.used, n };
     }
     first++;
   }
@@ -702,7 +750,7 @@ function skipOverride(agent, spec) {
   // Every branch below, `by hand` included: a run that pushed and opened the PR
   // itself did not do it by hand either.
   if (ranThePipeline(agent)) return null;
-  if (LOCAL_SKIP_STAGES.has(spec.key)) return { state: "skipped", timer: "skipped" };
+  if (isLocalStage(spec.key)) return { state: "skipped", timer: "skipped" };
   if (spec.key === "pr") {
     // The pipeline did not push or open this PR, but somebody did: the brief
     // sends a local-skip worker straight to `git push` and `gh-axi`. Drawing
@@ -715,6 +763,13 @@ function skipOverride(agent, spec) {
     // as a marker rather than a stage of its own. It belongs here because it is
     // this box's own aftermath, and a column would have said the row grew a
     // stage the pipeline does not have.
+    //
+    // A PR the worker REPORTED that nothing could verify is neither: the
+    // collector carries it as `pr.reported` only when GitHub could not confirm
+    // it is this task's own, so the box says it was reported and not confirmed.
+    if (reportedOnly(agent)) {
+      return { state: "unknown", timer: "reported", timer2: "unverified" };
+    }
     return {
       state: agent.pr?.url ? "done" : "pending",
       timer: "by hand",
@@ -769,7 +824,9 @@ function stepBox(agent, spec, anim) {
   else if (state === "live") timer = "running";
   else if (state === "done") timer = dur(st?.duration_ms);
   else if (state === "skipped") timer = "skipped";
-  else if (state === "unknown") timer = st ? "stale" : "?";
+  // A building phase the collector cannot call ended or not, because the
+  // worker reported a PR nothing could verify, is a question, not a stale run.
+  else if (state === "unknown") timer = st && !(spec.key === "building" && reportedOnly(agent)) ? "stale" : "?";
 
   // The second line says how long the word above it has been true. It is drawn
   // only for the two states that used to carry no time at all: a step that is
@@ -830,7 +887,7 @@ function stepBox(agent, spec, anim) {
 // in the line above it.
 export function ciVerdict(agent) {
   const ci = agent.ci;
-  if (!ci || ci.collection?.ok === false) return agent.pr?.url ? "unread" : "none";
+  if (!ci || ci.collection?.ok === false) return agent.pr?.url || reportedOnly(agent) ? "unread" : "none";
   const { total = 0, failed = 0, pending = 0, excused = 0 } = ci;
   // A failure is this cell's VERDICT only once there is nothing left to hear
   // from. While checks on this same head are still running, the run has not
@@ -847,7 +904,10 @@ export function ciVerdict(agent) {
   // cell now says both: it keeps the runner band and the counter, and states
   // the failure in its own words on a row of its own.
   if (failed > 0) return pending > 0 ? "running-failed" : "failed";
-  if (total === 0) return "none";
+  // A rollup that was READ and holds nothing is a recorded PR with no checks,
+  // never "not reached": PR 139 shipped with [skip ci] under a signed CI skip
+  // and the cell drew dim beside a PR that was open (2026-11-24).
+  if (total === 0) return agent.pr?.url ? "no-checks" : "none";
   // An excused check is an authorized RED, not evidence that anything ran, so
   // bin/fm-pr-merge.sh subtracts it before asking whether this PR reported any
   // checks at all - and refuses a PR whose only entries were excused exactly
@@ -967,8 +1027,18 @@ function ciBox(agent, anim) {
         model: failing ? PAINT.failed(b.model) : b.model,
       };
     }
+    case "no-checks":
     case "nothing-ran": {
-      const b = box("GITHUB CI", "unknown", CIW, { dashed: true, timer: "nothing ran" });
+      const word = ciVerdict(agent) === "no-checks" ? "no checks" : "nothing ran";
+      // Absent BY DECISION - the collector found one of the merge gate's own
+      // two authorities for an empty rollup - is the skipped colour with that
+      // authority beneath it. Without one the gate refuses, so it stays unknown.
+      const why = zeroChecksOk(agent);
+      if (why) {
+        const b = box("GITHUB CI", "skipped", CIW, { dashed: true, timer: word, timer2: why });
+        return { ...b, timer: PAINT.skipped(b.timer), timer2: PAINT.skipped(b.timer2) };
+      }
+      const b = box("GITHUB CI", "unknown", CIW, { dashed: true, timer: word });
       return { ...b, timer: magenta(b.timer) };
     }
     case "superseded": {
@@ -1028,17 +1098,20 @@ export function ciTally(agent) {
   // nobody looked - which the other branch states in full.
   //
   // "no PR" is a CLAIM, and it is only made from evidence. A task's PR reaches
-  // this row two ways: firstmate's own record of it, and the pipeline run's own
-  // `pr:` field. When that run could not be read at all, neither has answered,
-  // and the honest word is that nobody knows rather than that there is none.
+  // this row from the metadata, a run, or a verified delivery report. An
+  // unverified report or an unreadable run leaves its existence undecided.
   // The captain's 2026-09-15 ruling that these captions be plain English
   // applies to certainty too: say it does not know, rather than assert
   // something that may be false.
   const why = agent.pr?.url
     ? `not read: ${ci?.collection?.reason || "no reason recorded"}`
-    : agent.collection?.ok === false
-      ? "PR unknown: could not read this task's pipeline"
-      : "no PR";
+    : reportedOnly(agent)
+      ? `PR reported, not verified: ${agent.pr.reported.unverified || "no reason recorded"}`
+      : agent.collection?.ok === false
+        ? "PR unknown: could not read this task's pipeline"
+        : lookupFailed(agent)
+          ? `PR unknown: ${agent.pr.lookup.reason || "GitHub could not be read"}`
+          : "no PR";
   return `CI checks:  ${counts}  (${why})`;
 }
 
@@ -1074,12 +1147,27 @@ export function ciTally(agent) {
 // both always write the key, `CI_EMPTY` baking in `pr_state:""` for every
 // unread reason and `ci_json` passing it explicitly, so a collected document
 // can never carry an absent one.
+//
+// A recorded PR whose checks were not read at all - `--no-ci`, or a failed
+// read - is also `unknown`: nobody knows whether it is still open, and an empty
+// cell there claimed "not reached" about a PR that existed. A PR whose checks
+// are running, red or superseded stays `pending`, because the CI cell beside it
+// already states that wait.
+// A PR with no checks counts as a pass only on one of the merge gate's own two
+// authorities for an empty rollup (`ci.zero_checks_ok`), never on the bare
+// flag line, so a direct-PR task pushed with [skip ci] under a signed CI skip
+// asks for the captain's word like any green PR.
+export const zeroChecksOk = (agent) =>
+  typeof agent?.ci?.zero_checks_ok === "string" ? agent.ci.zero_checks_ok : "";
+
 export function premergeVerdict(agent) {
   const raw = agent?.ci?.pr_state;
   const state = String(raw ?? "").toUpperCase();
   if (state === "MERGED") return "merged";
   if (state === "CLOSED") return "closed";
-  if (ciVerdict(agent) !== "ready") return "pending";
+  const v = ciVerdict(agent);
+  const clear = v === "ready" || ((v === "no-checks" || v === "nothing-ran") && zeroChecksOk(agent) !== "");
+  if (!clear) return v === "unread" ? "unknown" : "pending";
   if (state === "OPEN") return "ready";
   return raw === undefined || raw === null ? "ready" : "unknown";
 }
@@ -1122,7 +1210,28 @@ function premergeBox(agent) {
 // with no PR recorded reads as a dash, never as empty space.
 export function prLabel(agent) {
   const n = agent?.pr?.number;
-  return n === null || n === undefined || n === "" ? "-" : `#${n}`;
+  if (n === null || n === undefined || n === "") return reportedOnly(agent) ? "?" : "-";
+  return `#${n}`;
+}
+
+// A PR the worker reported that the collector could not verify as this task's
+// own, and so is not this row's PR. Every cell that would otherwise say "no PR"
+// says "reported, not verified" instead, because both claims would be false.
+function reportedOnly(agent) {
+  return !agent?.pr?.url && !!agent?.pr?.reported?.url;
+}
+
+// The collector asked GitHub for this task's branch PRs and got no answer, so
+// whether a PR exists is not known - a different fact from GitHub confirming
+// there is none (`pr.lookup.result` "none").
+function lookupFailed(agent) {
+  return !agent?.pr?.url && agent?.pr?.lookup?.result === "failed";
+}
+
+function missingPRMessage(agent) {
+  if (reportedOnly(agent)) return "reported PR is unverified";
+  if (lookupFailed(agent)) return "GitHub could not be read for this task's PR";
+  return "no PR recorded for this task yet";
 }
 
 const DEFAULT_OPEN_HINT = "enter: open this worker's window";
@@ -1141,11 +1250,11 @@ const DEFAULT_OPEN_PR_HINT = "enter: open this PR in your browser";
 // with no pipeline draws none of these cells, so the stage cursor says nothing
 // about its row whatever index it happens to be parked at, and enter there
 // keeps meaning what it always did.
-export const opensPR = (agent, cell) => hasPipeline(agent) && isPRCell(cell);
+export const opensPR = (agent, cell) => hasPipeline(agent) && isPRCell(agent, cell);
 
 export function enterHint(agent, cell, hints = {}) {
   if (!opensPR(agent, cell)) return hints.window || DEFAULT_OPEN_HINT;
-  if (!agent?.pr?.url) return "enter: no PR recorded for this task yet";
+  if (!agent?.pr?.url) return `enter: ${missingPRMessage(agent)}`;
   return hints.pr || DEFAULT_OPEN_PR_HINT;
 }
 
@@ -1197,8 +1306,15 @@ export function runEnd(agent) {
   return reason ? `run ${status}: ${reason}` : `run ${status}`;
 }
 
+// The name the captain gave this worker with `! crewmate-rename`, else its id.
+// Display only: every command this view runs is still handed the id.
+function shownName(agent) {
+  return typeof agent.name === "string" && agent.name !== "" ? agent.name : agent.id;
+}
+
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
-  const cells = STEPS.map((s) => stepBox(agent, s, anim));
+  const shape = rowShape(agent);
+  const cells = rowSteps(agent).map((s) => stepBox(agent, s, anim));
   cells.push(ciBox(agent, anim));
   cells.push(premergeBox(agent));
 
@@ -1218,7 +1334,7 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   shown.forEach((c, i) => {
     const idx = lay.first + i;
     if (i > 0) {
-      const g = gutterWidth(idx, lay.gap);
+      const g = gutterWidth(idx, lay.gap, shape);
       const blank = " ".repeat(g);
       top.push(blank);
       mid.push(dim("─".repeat(Math.max(0, g - 1)) + "→"));
@@ -1227,7 +1343,7 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
       // drawn on every frame a PR cell is on: a task with no PR gets a dash,
       // because not evaluated and absent are different answers and a blank
       // says neither.
-      bot.push(idx === PR_CONNECTOR ? dim(pad(prLabel(agent), g)) : blank);
+      bot.push(idx === shape.prConnector ? dim(pad(prLabel(agent), g)) : blank);
       tim.push(blank); tim2.push(blank); mod.push(blank); eff.push(blank); ext.push(blank);
     }
     top.push(c.top); mid.push(c.mid); bot.push(c.bot);
@@ -1238,8 +1354,8 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const onHead = selected && cell < 0;
   const marker = selected ? greenBold("▸") : " ";
   const name = (onHead
-    ? `${ESC}7m Agent ${n}  ${agent.id} ${R}`
-    : `${cyan(`Agent ${n}`)}  ${white(agent.id)}`) + runCounter(agent);
+    ? `${ESC}7m Agent ${n}  ${shownName(agent)} ${R}`
+    : `${cyan(`Agent ${n}`)}  ${white(shownName(agent))}`) + runCounter(agent);
   const authority = skipAuthority(agent);
   const notes = [];
   if (authority) notes.push(blue(authority));
@@ -1496,8 +1612,8 @@ export function compactState(agent) {
 function compactBlock(agent, n, selected, openHint) {
   const marker = selected ? greenBold("▸") : " ";
   const name = (selected
-    ? `${ESC}7m Agent ${n}  ${agent.id} ${R}`
-    : `${cyan(`Agent ${n}`)}  ${white(agent.id)}`) + runCounter(agent);
+    ? `${ESC}7m Agent ${n}  ${shownName(agent)} ${R}`
+    : `${cyan(`Agent ${n}`)}  ${white(shownName(agent))}`) + runCounter(agent);
   const notes = [];
   // Only reachable under the collector's --include-dead; the live view holds
   // these back. Drawn the same way the pipeline block draws it, so the captain
@@ -1620,13 +1736,118 @@ export function headerLine(segs, cols) {
   return segs.filter((seg, i) => keep.has(i) && seg.s).map((seg) => seg.s).join(join);
 }
 
+// --- repository sections ------------------------------------------------------
+//
+// Agents are drawn grouped under the repository each one works in, so a fleet
+// spread over several projects reads as one labelled section per project rather
+// than one interleaved list. The repository is the task's own recorded project.
+// Sections keep the order their first agent arrived in and agents keep their
+// order inside a section, so a refresh that changes nothing moves nothing.
+//
+// Selection is by POSITION IN THIS ORDER, never in the snapshot's own order, and
+// the watch loop re-finds the selected agent by id after every refresh: a row
+// that regroups under the cursor must not hand enter to a different worker.
+export const repoKey = (agent) => String(agent?.project ?? "");
+
+export function groupByRepo(agents) {
+  const order = [];
+  const by = new Map();
+  for (const a of agents ?? []) {
+    const k = repoKey(a);
+    if (!by.has(k)) { by.set(k, []); order.push(k); }
+    by.get(k).push(a);
+  }
+  return order.flatMap((k) => by.get(k));
+}
+
+const startsSection = (agents, i) => i === 0 || repoKey(agents[i]) !== repoKey(agents[i - 1]);
+
+// Every agent's height on the frame, its section label included when it is the
+// first of its section. One owner, so the scroll window and the frame agree.
+export const frameHeights = (agents) =>
+  agents.map((a, i) => blockRows(a) + (startsSection(agents, i) ? 1 : 0));
+
+function sectionLabel(agents, i, width) {
+  const key = repoKey(agents[i]);
+  const short = shortProject(key);
+  // Two repositories sharing a last path segment are told apart by full path.
+  const clash = agents.some((a) => repoKey(a) !== key && shortProject(repoKey(a)) === short);
+  const name = key === "" ? "no repository recorded" : clash ? key : short;
+  const n = agents.filter((a) => repoKey(a) === key).length;
+  const text = `── ${name} `;
+  const tail = `${n} agent${n === 1 ? "" : "s"} `;
+  return white(text) + dim(tail + "─".repeat(Math.max(2, width - text.length - tail.length)));
+}
+
+// --- the captain's bar colour per agent -----------------------------------------
+//
+// One glyph column down the left edge of an agent's block, in a colour the
+// captain picks for that agent with `c`. It is a separate column on purpose:
+// every box keeps its state colour, so failure, approval and stage states read
+// the same whatever bar an agent wears. Chosen per task id and saved by the
+// watch loop to the file --colours-file names (bin/fm-flow.sh passes
+// config/flow-bar-colours.json), so it survives refreshes and restarts.
+export const BAR_COLOURS = [
+  ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
+  ["magenta", "35"], ["cyan", "36"], ["white", "37"],
+];
+const BAR_SGR = new Map(BAR_COLOURS);
+// The colour after `cur` in the cycle; after the last one, back to none.
+export function nextBarColour(cur) {
+  const i = BAR_COLOURS.findIndex(([n]) => n === cur);
+  return i === BAR_COLOURS.length - 1 ? "" : BAR_COLOURS[i + 1][0];
+}
+
+function withBar(lines, colour) {
+  const code = BAR_SGR.get(colour);
+  if (!code) return lines;
+  const bar = `${ESC}${code}m▌${R}`;
+  return lines.map((l, i) => {
+    if (i === 0) return l;
+    if (l === "") return bar;
+    return l.startsWith(" ") ? bar + l.slice(1) : l;
+  });
+}
+
+export function loadColours(file) {
+  if (!file) return {};
+  try {
+    const v = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter(([, c]) => BAR_SGR.has(c)));
+  } catch {
+    return {};
+  }
+}
+
+// Written whole to a sibling file and renamed over the old one, so a viewer
+// stopped mid-write never leaves a half file to be read back as no choices.
+export function saveColours(file, colours) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(colours, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
 export function render(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
-    flash = "", note = "", openHint = "", openPrHint = "",
+    flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
+    colours = {},
   } = opts;
-  const agents = snap.agents ?? [];
-  const lay = layout(cols, cell < 0 ? 0 : cell);
+  const agents = groupByRepo(snap.agents ?? []);
+  // Rows can have different stages, so the cursor is held to the selected
+  // row's own cells, and every row shares the spacing the widest one affords.
+  const pipes = agents.filter(hasPipeline);
+  const widest = pipes.reduce((m, a) => (cellCount(a) > cellCount(m) ? a : m), pipes[0] ?? {});
+  const widestShape = rowShape(widest);
+  const gapCap = layout(cols, 0, widestShape).gap;
+  const selAgent = agents[sel];
+  const selCell = selAgent && hasPipeline(selAgent) ? Math.min(cell, cellCount(selAgent) - 1) : cell;
+  const focus = selCell < 0 ? 0 : selCell;
+  const rowLay = (a) => layout(cols, focus, rowShape(a), gapCap);
+  const lay = selAgent && hasPipeline(selAgent) ? rowLay(selAgent) : layout(cols, focus, widestShape, gapCap);
+  const fullWidth = Math.max(lay.width, ...pipes.map((a) => layout(cols, 0, rowShape(a), gapCap).width));
   const out = [];
 
   // The data age must be honest and prominent. A green box that is thirty
@@ -1657,12 +1878,15 @@ export function render(snap, opts) {
     { s: broken ? magenta(`${broken} unreadable`) : dim("0 unreadable"), pri: broken ? 1 : 5 },
     { s: hidden ? dim(`${hidden} hidden, worker gone`) : "", pri: 3 },
     { s: flat ? dim(`${flat} without a pipeline`) : "", pri: 3 },
-    { s: wide && lay.count < NCELLS ? yellow(`stages ${lay.first + 1}-${lay.first + lay.count} of ${NCELLS}`) : "", pri: 1 },
+    { s: wide && lay.count < lay.n ? yellow(`stages ${lay.first + 1}-${lay.first + lay.count} of ${lay.n}`) : "", pri: 1 },
     // The legend for the one colour a reader cannot decode from the word
     // alone. It appears exactly when a skipped cell is on screen, and never
     // otherwise, so it names something the captain can actually see.
     { s: agents.some(drawsSkippedStages) ? blue("skipped") : "", pri: 2 },
     { s: dim(`updated ${ageSec}s ago`), pri: 2 },
+    // The answer to "did my key land": shown from a refresh key until the run
+    // it started returns, so a slow collector is visibly working, never idle.
+    { s: refreshing ? cyan("refreshing") : "", pri: 1 },
     // Belongs beside the age, not in the key hints: an age that keeps climbing
     // while nothing on screen changes needs its reason on the same line.
     { s: note ? magenta(note) : "", pri: 1 },
@@ -1671,7 +1895,7 @@ export function render(snap, opts) {
   // The rule spans the pipeline only when a pipeline is on screen. A fleet of
   // scouts alone draws nothing that wide, and a rule reaching past every row
   // beneath it implies content that is not there.
-  const ruleW = Math.max(1, Math.min(cols, agents.length ? (wide ? lay.width : 60) : 40));
+  const ruleW = Math.max(1, Math.min(cols, agents.length ? (wide ? fullWidth : 60) : 40));
   const rule = dim("─".repeat(ruleW));
   out.push(rule);
 
@@ -1683,18 +1907,20 @@ export function render(snap, opts) {
     return out.map((l) => clip(l, cols));
   }
 
-  const win = scrollWindow(agents.map(blockRows), rows - chromeRows(flash), topIn, sel);
+  const win = scrollWindow(frameHeights(agents), rows - chromeRows(flash), topIn, sel);
   const shown = agents.slice(win.top, win.top + win.count);
   shown.forEach((a, i) => {
     const n = win.top + i;
     const selected = n === sel;
+    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW));
     // The sentence is resolved per ROW and per CELL rather than handed down as
     // one string, because enter no longer does one thing.
-    const hint = enterHint(a, cell, { window: openHint, pr: openPrHint });
-    out.push(...(hasPipeline(a)
-      ? agentBlock(a, n + 1, selected, cell, anim, lay, hint)
-      : compactBlock(a, n + 1, selected, hint)));
-    out.push("");
+    const c = selected ? selCell : cell;
+    const hint = enterHint(a, c, { window: openHint, pr: openPrHint });
+    const block = hasPipeline(a)
+      ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
+      : compactBlock(a, n + 1, selected, hint);
+    out.push(...withBar([...block, ""], colours[a.id]));
   });
 
   out.push(rule);
@@ -1707,7 +1933,7 @@ export function render(snap, opts) {
         // cell, so this line says only that there are two rather than spelling
         // out cell names a row's own hint states more precisely.
         "up/down agent   left/right stage   enter open worker or PR   " +
-          "r refresh   q quit",
+          "c bar colour   r/R refresh   q quit",
       ),
   );
   if (flash) out.push(yellow(flash));
@@ -1723,7 +1949,7 @@ function parseArgs(argv) {
   const o = {
     watch: false, cols: null, rows: null, tick: 0, tickGiven: false,
     refreshCmd: "", refreshMs: 10000, openCmd: "", openHint: "",
-    openPrCmd: "", openPrHint: "",
+    openPrCmd: "", openPrHint: "", coloursFile: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -1737,6 +1963,7 @@ function parseArgs(argv) {
     else if (a === "--open-hint") o.openHint = String(argv[++i] ?? "");
     else if (a === "--open-pr-cmd") o.openPrCmd = String(argv[++i] ?? "");
     else if (a === "--open-pr-hint") o.openPrHint = String(argv[++i] ?? "");
+    else if (a === "--colours-file") o.coloursFile = String(argv[++i] ?? "");
     else if (a === "-h" || a === "--help") o.help = true;
     else { o.bad = a; }
   }
@@ -1779,7 +2006,9 @@ async function main() {
     process.stdout.write(
       "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
-        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]]\n" +
+        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
+        "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
+        "       selected agent's colour and saves it there.\n" +
         "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
     );
     return 0;
@@ -1825,6 +2054,7 @@ async function main() {
       cols,
       anim: opts.tick,
       ageSeconds: opts.tickGiven ? 0 : ageOf(snap),
+      colours: loadColours(opts.coloursFile),
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -1892,8 +2122,9 @@ const KEY = {
   left: new Set(["h", "\x1b[D", "\x1bOD"]),
   quit: new Set(["q", "\x03", "\x04"]),
   open: new Set(["\r", "\n"]),
-  refresh: new Set(["r"]),
+  refresh: new Set(["r", "R"]),
   first: new Set(["g", "\x1b[H"]),
+  colour: new Set(["c"]),
   last: new Set(["G", "\x1b[F"]),
 };
 
@@ -1904,6 +2135,11 @@ function watch(snap0, cols0, rows0, opts) {
   // resolveTop(). A frame-local top makes the window follow the selector
   // instead of the other way round.
   let top = 0;
+  // Each agent's bar colour, read once and written back on every change.
+  let colours = loadColours(opts.coloursFile);
+  // The frame's own order, which is what `sel` indexes: agents grouped by
+  // repository (groupByRepo), never the snapshot's order.
+  const ordered = () => groupByRepo(snap.agents ?? []);
   const w = () => process.stdout.columns || cols0;
   const h = () => process.stdout.rows || rows0;
   // With no refresh source the age counter climbs while nothing on screen
@@ -1929,6 +2165,7 @@ function watch(snap0, cols0, rows0, opts) {
       note,
       openHint: opts.openHint,
       openPrHint: opts.openPrHint,
+      colours,
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -1989,9 +2226,7 @@ function watch(snap0, cols0, rows0, opts) {
     }
     if (flash && Date.now() > flashUntil) flash = "";
     // Held here, not inside render(), so it survives from frame to frame.
-    top = scrollWindow(
-      (snap.agents ?? []).map(blockRows), h() - chromeRows(flash), top, sel,
-    ).top;
+    top = scrollWindow(frameHeights(ordered()), h() - chromeRows(flash), top, sel).top;
     const next = render(snap, {
       rows: h(),
       cols: w(),
@@ -2004,6 +2239,8 @@ function watch(snap0, cols0, rows0, opts) {
       openHint: opts.openHint,
       openPrHint: opts.openPrHint,
       ageSeconds: ageOf(snap),
+      refreshing: keyWait,
+      colours,
     });
     let buf = "\x1b[?2026h";
     const n = Math.max(prev.length, next.length);
@@ -2027,24 +2264,64 @@ function watch(snap0, cols0, rows0, opts) {
   // is handed in whole with --refresh-cmd. bin/fm-flow.sh builds the first
   // snapshot and that command from one array, so the two cannot diverge.
   // Without the flag the view stays honestly static and says so.
-  let refreshing = false;
-  const refresh = () => {
-    if (!opts.refreshCmd || refreshing) return;
-    refreshing = true;
-    execFile(
-      "/bin/sh",
-      ["-c", opts.refreshCmd],
-      { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 60000, killSignal: "SIGKILL" },
-      (err, stdout, stderr) => {
-        refreshing = false;
-        if (err) { setFlash(`refresh failed: ${firstLine(stderr) || err.message}`); paint(); return; }
-        const { snap: next, error } = parseSnapshot(stdout);
-        if (error) { setFlash(`refresh failed: snapshot is ${error}`); paint(); return; }
-        snap = next;
-        sel = Math.max(0, Math.min(sel, (snap.agents ?? []).length - 1));
-        paint();
-      },
-    );
+  //
+  // Refreshes never overlap. A timer tick during one is dropped, so a slow
+  // collector sets the cadence. A KEYPRESS during one stops it and starts a
+  // fresh run at once: that run began before the key, so its document can
+  // predate whatever the captain pressed refresh to see, and waiting for it
+  // and then for a whole second run made the key cost two collector runs
+  // (measured 29 s on 2026-12-02, docs/flow-tui.md). The header says
+  // `refreshing` from the key until the run it started lands.
+  //
+  // The collector runs in its own process group, so stopping it reaches every
+  // process it started rather than only the shell, and a superseded run's
+  // answer is discarded rather than drawn or reported. That takes spawn():
+  // execFile() silently drops `detached`, leaving the collector in this
+  // process's own group where a group kill cannot single it out.
+  let child = null;
+  let keyWait = false;
+  const stop = (c) => {
+    try { process.kill(-c.pid, "SIGTERM"); } catch { /* already gone */ }
+  };
+  process.on("exit", () => { if (child) stop(child); });
+  const refresh = (byKey = false) => {
+    if (!opts.refreshCmd) return;
+    if (child) {
+      if (!byKey) return;
+      stop(child);
+    }
+    if (byKey) keyWait = true;
+    let timedOut = false, out = "", err = "", done = false;
+    const c = spawn("/bin/sh", ["-c", opts.refreshCmd], {
+      detached: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const timer = setTimeout(() => { timedOut = true; stop(c); }, 60000);
+    c.stdout.setEncoding("utf8").on("data", (d) => { out += d; });
+    c.stderr.setEncoding("utf8").on("data", (d) => { err += d; });
+    const finish = (failure) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (child !== c) return;
+      child = null;
+      keyWait = false;
+      if (timedOut) { setFlash("refresh failed: the snapshot took longer than 60s"); paint(); return; }
+      if (failure) { setFlash(`refresh failed: ${firstLine(err) || failure}`); paint(); return; }
+      const { snap: next, error } = parseSnapshot(out);
+      if (error) { setFlash(`refresh failed: snapshot is ${error}`); paint(); return; }
+      // The cursor stays on the same WORKER, wherever the new document puts it.
+      const was = ordered()[sel]?.id;
+      snap = next;
+      const now = ordered();
+      const at = was == null ? -1 : now.findIndex((a) => a.id === was);
+      sel = at >= 0 ? at : Math.max(0, Math.min(sel, now.length - 1));
+      paint();
+    };
+    c.on("error", (e) => finish(e.message));
+    c.on("close", (code, signal) => {
+      finish(code === 0 ? "" : signal ? `killed by ${signal}` : `exit ${code}`);
+    });
+    child = c;
   };
 
   // Hand the terminal to one command and take it back afterwards. Shared by
@@ -2128,7 +2405,7 @@ function watch(snap0, cols0, rows0, opts) {
   // when it returns, by the same rule: what the command SAYS it did, never what
   // its exit code implies.
   const openPR = (a) => {
-    if (!a.pr?.url) { setFlash(`${a.id}: no PR recorded for this task yet`); return; }
+    if (!a.pr?.url) { setFlash(`${a.id}: ${missingPRMessage(a)}`); return; }
     if (!opts.openPrCmd) { setFlash(`no PR-open command wired up; the PR is ${a.pr.url}`); return; }
     setFlash(`opening ${a.pr.url}`);
     execFile(
@@ -2147,9 +2424,9 @@ function watch(snap0, cols0, rows0, opts) {
   };
 
   const open = () => {
-    const a = (snap.agents ?? [])[sel];
+    const a = ordered()[sel];
     if (!a) return;
-    if (opensPR(a, cell)) { openPR(a); return; }
+    if (opensPR(a, Math.min(cell, cellCount(a) - 1))) { openPR(a); return; }
     if (!opts.openCmd) {
       setFlash(`no open command wired up; that worker is at ${a.window || "an unrecorded window"}`);
       return;
@@ -2167,19 +2444,43 @@ function watch(snap0, cols0, rows0, opts) {
     } else setFlash(said || `${a.id}: open command exited 0 without saying what it did`);
   };
 
+  const cycleColour = () => {
+    const a = ordered()[sel];
+    if (!a?.id) return;
+    const next = nextBarColour(colours[a.id] ?? "");
+    const updated = { ...colours };
+    if (next) updated[a.id] = next; else delete updated[a.id];
+    colours = updated;
+    if (!opts.coloursFile) {
+      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: no --colours-file)`);
+      return;
+    }
+    try {
+      saveColours(opts.coloursFile, colours);
+      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"}`);
+    } catch (e) {
+      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: ${e.message})`);
+    }
+  };
+
   keyboard.setRawMode(true);
   keyboard.resume();
   keyboard.on("data", (b) => {
     const count = () => (snap.agents ?? []).length;
+    const lastCell = () => {
+      const a = ordered()[sel];
+      return a && hasPipeline(a) ? cellCount(a) - 1 : Math.max(0, cell);
+    };
     for (const k of keysOf(b)) {
       if (KEY.quit.has(k)) { quit(); return; }
       else if (KEY.down.has(k)) sel = Math.min(Math.max(0, count() - 1), sel + 1);
       else if (KEY.up.has(k)) sel = Math.max(0, sel - 1);
-      else if (KEY.right.has(k)) cell = Math.min(NCELLS - 1, cell + 1);
-      else if (KEY.left.has(k)) cell = Math.max(-1, cell - 1);
+      else if (KEY.right.has(k)) cell = Math.min(lastCell(), cell + 1);
+      else if (KEY.left.has(k)) cell = Math.max(-1, Math.min(lastCell(), cell) - 1);
+      else if (KEY.colour.has(k)) cycleColour();
       else if (KEY.first.has(k)) sel = 0;
       else if (KEY.last.has(k)) sel = Math.max(0, count() - 1);
-      else if (KEY.refresh.has(k)) refresh();
+      else if (KEY.refresh.has(k)) refresh(true);
       else if (KEY.open.has(k)) open();
     }
     paint();

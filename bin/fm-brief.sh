@@ -258,7 +258,7 @@ brief_skip_state() {
 # Sets SETUP_REGION, RULE_REGION, DOD_REGION.
 render_ship_regions() {
   local mode=$1 local_skip=$2 ci_skip=$3
-  local pr_order done_head done_loop round_order ci_section setup2 rule1 dod
+  local pr_order open_report done_head done_loop round_order ci_section setup2 rule1 dod
 
   # The definition-of-done sentence and the waiver handshake must not each give
   # their own PR order. The handshake is the only authority when it applies: the
@@ -290,6 +290,16 @@ render_ship_regions() {
   # a stale red is worse than no result, because it looks like a genuine failure
   # and invites debugging code that is already fixed.
   done_head='The task is complete only when your work is PUSHED and the PR carrying it is green. A commit is not done.'
+
+  # THE PR IS REPORTED WHEN IT OPENS, not when it goes green. Measured
+  # 2026-11-30 on kirangathani/no-mistakes#10: the worker's only mention of its
+  # PR was a free-form `working:` note, its CI was then cancelled so no `done:`
+  # ever came, and the task carried no PR record through its squash-merge.
+  # This line is what bin/fm-watch.sh records the PR from (fm_pr_reported_url in
+  # bin/fm-pr-lib.sh owns its shape); it says nothing about readiness, which
+  # stays the `done:` line's alone.
+  # shellcheck disable=SC2016 # the backticks are literal brief text, not expansions.
+  open_report='The moment the PR exists, append `working: PR {url} opened` with its full https link, before any check has run, and carry on: it records which PR is this task'"'"'s whatever CI later does, and it is not a readiness report.'
 
   # The loop's own push order defers to the waiver handshake for the same reason
   # the DOD sentence does: on a waived task a later push needs its fresh line in
@@ -343,6 +353,7 @@ EOF
 This project ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 $done_head
 When it is first implemented and committed, $pr_order
+$open_report
 $done_loop
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 $ci_section
@@ -375,6 +386,7 @@ That skip is enforced, not requested - the \`no-mistakes\` on your PATH is a shi
 Nothing is broken. Do not look for another copy of it, do not install one, do not change your PATH, and do not touch the shared daemon.
 $done_head
 When it is first implemented and committed, $pr_order
+$open_report
 $done_loop
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 $ci_section
@@ -395,7 +407,13 @@ Follow the guidance no-mistakes itself provides for the mechanics: it loads when
 
 **REVIEW findings are yours to fix, in your own worktree.** You wrote the code, so you fix it: edit, commit and push on your branch while the run is parked at review.
 That push supersedes the parked run and a fresh, cold reviewer re-reads the result, which is the independence the pipeline is actually built on - so a mid-run commit for a review finding is the expected path, not a fault, and you do not need \`--instructions\` for a fix you apply yourself.
-Everything else the pipeline still owns: a TEST, DOCUMENT or LINT finding is applied by the pipeline's own fixer through the gate, so do not hand-edit those while a run is active.
+**Who does what at a review gate.** You, the original coding worker, implement every accepted review fix: the findings you fix on your own, the warning and error findings once the captain has decided them, and every later review round.
+No Mistakes does not write review fixes; it independently reviews the exact commit you produce.
+The attach owner refuses \`--respond --action fix\` at a review gate for that reason; \`--respond\` there is only for \`approve\` or \`skip\`.
+**Check who holds the branch before you edit.** Read \`branch_sync.pipeline\` in \`no-mistakes axi status\` first: your commit supersedes the run only while \`current_head\` equals \`submitted_head\` or \`pushed_head\`.
+When it differs from both, the pipeline holds unpublished commits of its own (its rebase step merged the base into its private copy, for example), the CLI refuses the next launch, and the gate line and \`--await\` both say so.
+Then still implement the fix yourself, but keep both copies - your local commits and the pipeline's - with no reset, amend, rebase, abort or force push, and report \`blocked [key=nm-custody]:\` quoting \`branch_sync.state\` and \`next_action\`, so firstmate can route the handoff.
+Everything else the pipeline still owns: a TEST, DOCUMENT or LINT finding is applied by the pipeline's own fixer through the gate (\`--respond --action fix\`), so do not hand-edit those while a run is active.
 Escalating a decision is unchanged whichever kind it is (see the ask-user rules below).
 
 Six firstmate-specific rules layer on top of that guidance:
@@ -403,25 +421,30 @@ Six firstmate-specific rules layer on top of that guidance:
 - **An ask-user finding of severity \`info\` or \`suggestion\` is YOURS to answer.** Answer it yourself, choosing the option that keeps the decisions already recorded for this task and this brief's own \`# Task\` section true, record it under your own name with \`record --outcome <change|no-change>\` (see below), and list it in the PR description under a \`Decisions taken by the worker (info severity)\` heading with the finding id, the option you took, and the one-line reason.
   An info finding that RE-RAISES a decision already in this brief's \`## Gate decisions\` subsection is answered by citing that key, and recorded \`--outcome no-change\`; do not re-open a settled question.
   A finding about a security, credential, or data-loss risk escalates no matter what severity it carries.
-- **Ask-user findings of severity \`warning\` or \`error\` are not yours to answer**: escalate to firstmate (rule 6) and stop.
-  When the decision comes back, feed it to the gate with \`$NM_ATTACH_CMD $ID --respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
-- **A review QUESTION is not yours.** The reviewer can ask a question while it works; firstmate reads it, puts it to the captain, and answers the reviewer directly with its own command. You are not in that loop: nothing is relayed to you, you owe no \`resolved\` line for it, and you never run \`axi answer\` yourself.
+- **Ask-user findings of severity \`warning\` or \`error\` are not yours to answer**: escalate them under rule 6 - to the captain in this window while he drives this worker, otherwise to firstmate - and stop.
+  When the decision comes back, implement it yourself exactly as decided, commit it on your branch, and re-attach with \`$NM_ATTACH_CMD $ID\` so the pipeline reviews that commit - do not decide it yourself, and do not hand it to the pipeline's fixer.
+- **A review QUESTION is not yours.** It is a question the reviewer itself asks while it works, which happens only where the project's default branch enables the review conversation, and it is not a finding: findings arrive only when the review pass ends, with the hold's return. Firstmate reads it, puts it to the captain, and answers the reviewer directly with its own command. You are not in that loop: nothing is relayed to you, you owe no \`resolved\` line for it, and you never run \`axi answer\` yourself.
   The run may therefore resume without you having done anything, which is normal. An answer settles only the question it answers.
+  Such a question also appears among the gate's findings as a \`question-<id>\` row (with a \`review-questions-omitted\` row for any the gate has no room for); those rows are firstmate's to ask and answer, never yours to route as ask-user findings.
   After a hold returns parked on open reviewer questions, do nothing at that gate - firstmate answers them and its answer command re-attaches the run (bin/fm-nm-questions.sh owns that) - and never end the loop expecting a later return unless an attach is live.
+  While the captain drives this worker, firstmate does not ask him: each question arrives in this window as its own \`[firstmate worker-wake]\` line naming the command that lists it. Put it to the captain here as the reviewer's own multiple choice, and once he chooses, run the exact \`fm-nm-questions.sh answer ... --by captain\` command that line gives, which records his answer and tells the reviewer directly; it is the only route, so still never run \`axi answer\` yourself.
 - Avoid \`--yes\`: it silently auto-resolves EVERY ask-user finding, including the warning and error ones the captain owns. The attach owner refuses it outright.
 - **Start, reattach and respond ONLY through the attach owner.** Never call \`no-mistakes axi run\` or \`axi respond\` yourself; a gate refuses those commands before they run.
   \`$NM_ATTACH_CMD $ID\` starts the run, or reattaches to it.
   \`$NM_ATTACH_CMD $ID --respond --action <approve|fix|skip> ...\` answers a gate, taking the same flags \`axi respond\` takes.
   Run it from inside this worktree; it refuses anywhere else. It composes the pinned intent for you from its one owner - the \`# Task\` section of this brief verbatim, never a paraphrase, which matters because the pipeline's final review scores the diff against it.
-  **It returns immediately, on purpose, while the run is still going.** That is not a failure and there is nothing to wait for in that turn: it holds the attach in a detached background process for hours, so instead of the \`error: wait of 8m0s elapsed\` you would get in the foreground several times per run, the hold returns only when the run actually reaches a gate or an outcome, and then appends ONE line to your status file. That line is what wakes firstmate, whether or not you are still watching. Do not treat its immediate return as something to retry, and do not re-attach while that hold is still running just to "check" where the run is - \`no-mistakes axi status\` is the cheap look for that.
+  **It returns immediately, on purpose, while the run is still going.** That is not a failure and there is nothing to wait for in that turn: it holds the attach in a detached background process for hours, so instead of the \`error: wait of 8m0s elapsed\` you would get in the foreground several times per run, the hold returns only when the run actually reaches a gate or an outcome, and then appends ONE line to your status file. That line is what wakes firstmate, whether or not you are still watching - except while the captain drives this worker, when firstmate is not woken for it: instead firstmate types one \`[firstmate worker-wake]\` line into this window when the hold returns, naming \`$NM_ATTACH_CMD $ID --await\`, so end your turn after every start, reattach and respond, and run that await when the line arrives. Its output, not the status file, is how you receive the result. Do not treat its immediate return as something to retry, and do not re-attach while that hold is still running just to "check" where the run is - \`no-mistakes axi status\` is the cheap look for that.
   **ONE ATTACH COVERS EXACTLY ONE RETURN. Re-attaching after each returned hold IS the loop, and running that loop is your job.** The hold ENDS when it appends its line; after that nothing is attached to this run at all. The daemon never pushes and never resumes anything by itself, so a run parked with no live attach sits there indefinitely, NOTHING wakes you, and the pipeline's own stalled-run sweep stays deliberately silent because a parked run is not a frozen step. Measured 2026-09-16: three workers each stopped at exactly this point after starting a run, one of them for four hours.
   So after every returned hold, read the line it appended and go straight on - never stop here and wait to be woken:
-  - \`needs-decision [key=nm-run]: run {id} parked at {step}\` - the run will not move until it is answered. Answer it with \`--respond\` (escalating first when the rules above make it firstmate's), and that \`--respond\` is itself the next attach.
+  - \`needs-decision [key=nm-run]: run {id} parked at {step}\` - the run will not move until it is answered. Answer it (escalating first when the rules above make it the captain's or firstmate's): at a review gate, implement and commit the fix yourself and re-attach with \`$NM_ATTACH_CMD $ID\`, or \`--respond --action approve\` when nothing needs fixing; at a test, document or lint gate, \`--respond\` as usual.
+    Either one is itself the next attach.
   - \`paused [key=nm-run]: run {id} still {status} at {step} after {wait}; reattach\` - the wait elapsed with the run still live and healthy. **That line is addressed to YOU, not to firstmate**, which reads a \`paused:\` pane as an external wait that clears on its own and will deliberately leave you alone. Re-attach plainly, at once, with \`$NM_ATTACH_CMD $ID\`.
+  - \`blocked [key=nm-run]: the pipeline refused this attach\` - nothing was started or reattached, so the run it names is not your attach's outcome.
+    Do what the line says (it carries the CLI's own error and next action), never improvise a reset, abort or force push.
   - \`resolved\` or \`blocked [key=nm-run]\` - terminal. The loop is over; carry on with the steps below.
   You never have to weigh up whether a re-attach is wanted, because the owner decides: it refuses a second attach while a hold is still live and prints that hold's pid and log instead. An unnecessary re-attach costs one refused command; a missing one costs the whole run.
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.
-- **Every \`--action fix\` needs substantive \`--instructions\`.** Pass them through the attach owner like any other flag. The gate agent that applies a fix is not you: it sees the finding text and the diff and nothing else, and it cannot read this brief or the project's AGENTS.md. So \`--instructions\` must carry the design reasoning behind the code the finding touches, the principle the fix must preserve, and what the fix must not break or reintroduce. A bare or one-phrase \`--instructions\` is refused before it runs; that refusal is the rule working, not a tool fault, so answer it rather than routing around it.
+- **Every \`--action fix\` (a test, document or lint gate) needs substantive \`--instructions\`.** Pass them through the attach owner like any other flag. The gate agent that applies a fix is not you: it sees the finding text and the diff and nothing else, and it cannot read this brief or the project's AGENTS.md. So \`--instructions\` must carry the design reasoning behind the code the finding touches, the principle the fix must preserve, and what the fix must not break or reintroduce. A bare or one-phrase \`--instructions\` is refused before it runs; that refusal is the rule working, not a tool fault, so answer it rather than routing around it.
 
 # Gate decisions become part of the goal
 A decision you submit at a gate changes what this branch is supposed to be, but the pipeline's final review scores the diff against \`--intent\`, which was written before that decision existed - upstream no-mistakes issue #591 (open, third-party, v1.40.0) documents a run whose later auto-fix reverted three submitted decisions and still reported \`checks-passed\`. Recording a decision closes that gap mechanically: it writes the decision into this brief's \`# Task\` section, so the attach command above already carries it the very next time you run it.
@@ -453,7 +476,8 @@ The \`ci\` step is held by an ordinary attach like every other step, so the re-a
 2. When that read exits 0 it prints \`green: {url} {sha} {n} checks\`. Run that \`rerun-check\`, then append \`done: PR {url} checks green at {sha}\` quoting the exact sha it printed, and stop. You are finished.
 
 # The pipeline's review is worth telling the PR about
-The moment the pipeline's \`pr\` step has opened the PR, append \`review-attest needed for {full-40-char-sha} on {owner}/{repo}\` to the status file, with the PR's head commit and the owner/repo, and carry straight on driving the run - this is a note to firstmate, not a stop.
+The moment the pipeline's \`pr\` step has opened the PR, append \`working: PR {url} opened\` with its full https link, so the task records which PR is its own before any check runs.
+Then append \`review-attest needed for {full-40-char-sha} on {owner}/{repo}\` to the status file, with the PR's head commit and the owner/repo, and carry straight on driving the run - this is a note to firstmate, not a stop.
 Firstmate replies by publishing a signed line into the PR body recording that this pipeline already reviewed that exact commit, so the project's own AI review job can stand down instead of reviewing the same diff again.
 Write that sentence exactly, with the full 40-character commit and the owner/repo: firstmate issues the attestation straight from this line, and a reworded or abbreviated one cannot be read.
 Ask as early as you can, because a review job that has already started reads the body as it was when it started.
@@ -718,7 +742,9 @@ Write findings into the report file as you go rather than composing it at the en
    \`echo "[t=\$(date +%s)] {state}: {one short line}" >> $STATUS_FILE\`
    The \`[t=...]\` stamp is the epoch second you reported at. It is what lets firstmate measure how long you waited for an answer, so keep it; a line without one is still understood, it just cannot be timed.
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
+   While the captain drives this worker, an open \`blocked:\` report asks firstmate for help.
+   Ordinary progress and questions stay in the window.
+   Report only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
    FYI progress lines; firstmate reads your pane for that.
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - ONLY when you are deliberately idling on a
@@ -728,6 +754,7 @@ Write findings into the report file as you go rather than composing it at the en
 5. If you hit the same obstacle twice, append \`blocked: {why}\` and stop; firstmate will help.
 6. If a decision belongs to a human (product choices, destructive actions),
    append \`needs-decision: {summary of options}\` and stop. Firstmate will reply with the decision.
+   While the captain drives this worker, firstmate does not receive that line: put the decision to him in this window instead, then append \`needs-decision [key=<slug>]: asked the captain in this window - {question}\` as the record that you asked. A status line is a record, never proof that anyone read it.
    If you may have more than one decision or blocker open at once, give each a key when you OPEN it - \`needs-decision [key=<slug>]: {summary}\`, \`blocked [key=<slug>]: {why}\` - so they can be closed independently.
    When firstmate replies or a blocker clears and you resume, append \`resolved [key=<slug>]: {how it was decided or unblocked}\` with the SAME key, so that decision or blocker is durably closed and does not keep resurfacing.
    The key token goes before the colon, exactly as written here: \`resolved [key=api-shape]: ...\`, never \`resolved: [key=api-shape] ...\`.
@@ -788,7 +815,9 @@ $BRIEF_REGION_RULE_END
    \`echo "[t=\$(date +%s)] {state}: {one short line}" >> $STATUS_FILE\`
    The \`[t=...]\` stamp is the epoch second you reported at. It is what lets firstmate measure how long you waited for an answer, so keep it; a line without one is still understood, it just cannot be timed.
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
+   While the captain drives this worker, an open \`blocked:\` report asks firstmate for help.
+   Ordinary progress and questions stay in the window.
+   Report only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the
    needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;
    firstmate reads your pane for that.
@@ -799,6 +828,7 @@ $BRIEF_REGION_RULE_END
 5. If you hit the same obstacle twice, append \`blocked: {why}\` and stop; firstmate will help.
 6. If a decision belongs to a human (product choices, destructive actions, ask-user findings),
    append \`needs-decision: {summary of options}\` and stop. Firstmate will reply with the decision.
+   While the captain drives this worker, firstmate does not receive that line: put the decision to him in this window instead, then append \`needs-decision [key=<slug>]: asked the captain in this window - {question}\` as the record that you asked. A status line is a record, never proof that anyone read it.
    If you may have more than one decision or blocker open at once, give each a key when you OPEN it - \`needs-decision [key=<slug>]: {summary}\`, \`blocked [key=<slug>]: {why}\` - so they can be closed independently.
    When firstmate replies or a blocker clears and you resume, append \`resolved [key=<slug>]: {how it was decided or unblocked}\` with the SAME key, so that decision or blocker is durably closed and does not keep resurfacing.
    The key token goes before the colon, exactly as written here: \`resolved [key=api-shape]: ...\`, never \`resolved: [key=api-shape] ...\`.
