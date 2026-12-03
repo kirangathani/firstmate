@@ -12,7 +12,7 @@
 # Every caller that must answer "does THIS process's session control the fleet?"
 # resolves it here and nowhere else: bin/fm-lock.sh (including its `ownership`
 # subcommand, which is how the OpenCode and Pi adapters ask), bin/fm-watch-arm.sh,
-# bin/fm-watch-checkpoint.sh, bin/fm-turnend-guard.sh,
+# bin/fm-watch-checkpoint.sh, bin/fm-codex-relay.sh, bin/fm-turnend-guard.sh,
 # bin/fm-continuity-pretool-check.sh, bin/fm-sessionstart-nudge.sh, and
 # bin/fm-statusline.sh.
 # Four near-identical private copies of this walk are what let the Claude path

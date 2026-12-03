@@ -20,7 +20,7 @@ This is deliberate Option B ordering: the fleet is protected before the model ha
 
 Claude retains its native tracked background-task completion path.
 Its new PreToolUse continuity gate allows wake drain and arm recovery but refuses only other fleet commands while tasks are in flight and no identity-matched live watcher holds the home lock.
-Codex retains its bounded foreground checkpoint protocol.
+Codex supervises through its wake relay, `bin/fm-codex-relay.sh`, with the bounded foreground checkpoint as its fallback.
 Grok retains its tracked background-task notification protocol.
 No adapter starts a replacement with shell `&`.
 
@@ -75,7 +75,7 @@ Without that case an adapter whose pre-check saw ownership change between the ch
 The verdict is carried through the restoration wrappers as well, not just the classifiers: a stand-down is a terminal outcome distinct from an unready successor, so `restoreAfterActionableClose` stops in both adapters and the original actionable wake is delivered with a `watcher: read-only ... stood down` note rather than a failure.
 The note still names the reason, because the session does need to know supervision moved; it simply is not a `watcher: FAILED`, and nothing retries it.
 The genuine failure paths - an unresolved ownership resolver, an unready successor, a successor that will not retire - are unchanged and still retry and still report, and the trailing `after N retries` sentence is now emitted only on a path that actually retried.
-`bin/fm-watch-checkpoint.sh`, Codex's bounded foreground protocol, applies the same gate with the same three-way decision and the same wording, because it is the second entry point that takes the watcher singleton.
+`bin/fm-watch-checkpoint.sh`, Codex's bounded foreground fallback, applies the same gate with the same three-way decision and the same wording, because it is another entry point that takes the watcher singleton; `bin/fm-codex-relay.sh` refuses from a non-owning session and stands down when ownership moves.
 
 The arm layer appends one tab-separated record per observed cycle to `state/.watch-cycle-exits.log`.
 Each record includes arm and watcher PIDs, start and end timestamps, exit code and signal, classified reason, beacon age, lock identity before and after close, the `cycle_outcome` classification, and successor disposition.

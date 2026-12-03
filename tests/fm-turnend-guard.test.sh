@@ -1321,24 +1321,102 @@ run_hook_as_codex() {
   mkdir -p "${launcher%/*}"
   [ -e "$launcher" ] || ln -s "$(command -v bash)" "$launcher"
   printf '{"stop_hook_active":false}' \
-    | env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_ARM_POOL_FLOOR FM_HOME="$home" "$@" \
+    | env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_ARM_POOL_FLOOR -u CODEX_THREAD_ID \
+      FM_HOME="$home" FM_CODEX_BIN="$home/no-such-codex" "$@" \
       "$launcher" "$dir/bin/fm-turnend-guard.sh" 2>&1
 }
 
+# Run the hook as a Codex SESSION would at turn end: the codex-named launcher
+# first takes this home's session lock as itself, then pipes <payload> to the
+# guard as its own descendant, so the guard and the wake relay it starts resolve
+# ownership exactly as they do under a real Codex primary. `codex queue` is a
+# fake that records each message to <dir>/queued.log. The launcher exits when the
+# guard returns, so any relay it started stands down on its next poll; callers
+# wait for that with wait_codex_relay_gone. Further arguments are extra
+# NAME=value assignments for that invocation.
+run_hook_as_codex_session() {
+  local dir=$1 payload=$2 home launcher
+  shift 2
+  home=$(cd "$dir" && pwd)
+  launcher="$TMP_ROOT/codex-launcher/codex"
+  mkdir -p "${launcher%/*}"
+  [ -e "$launcher" ] || ln -s "$(command -v bash)" "$launcher"
+  if [ ! -x "$dir/fakecodex/codex" ]; then
+    mkdir -p "$dir/fakecodex"
+    cat > "$dir/fakecodex/codex" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = queue ] || exit 2
+[ "${2:-}" = --help ] && exit 0
+printf '%s\n' "$*" >> "${0%/*}/../queued.log"
+SH
+    chmod +x "$dir/fakecodex/codex"
+  fi
+  # shellcheck disable=SC2016 # The script expands inside the codex-named session.
+  env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_ARM_POOL_FLOOR -u CLAUDE_PID -u CODEX_THREAD_ID \
+    FM_HOME="$home" FM_CODEX_BIN="$home/fakecodex/codex" FM_CODEX_RELAY_POLL=1 FM_POLL=1 "$@" \
+    "$launcher" -c '. "$1/bin/fm-session-lock-lib.sh"; fm_session_lock_write "$FM_HOME/state" "$$"; printf "%s" "$2" | "$1/bin/fm-turnend-guard.sh"' \
+    _ "$home" "$payload" 2>&1
+}
+
+wait_codex_relay_gone() {
+  local dir=$1 i
+  for i in $(seq 1 40); do
+    [ -e "$dir/state/.codex-relay.lock" ] || [ -L "$dir/state/.codex-relay.lock" ] || return 0
+    sleep 0.25
+  done
+  fail "the wake relay did not stand down after its session ended"
+}
+
 test_hook_codex_foreground_checkpoint_needs_no_dormant_pool() {
-  # Codex supervises with a foreground checkpoint and never issues a dormant arm,
-  # so an empty pool is its normal shape. Asking it to refill one it cannot have
-  # is a warning that never clears.
+  # Codex never issues a dormant arm, so an empty pool is its normal shape, and
+  # asking it to refill one is a warning that never clears. A healthy Codex turn
+  # end is one whose wake relay is confirmed (bin/fm-codex-relay.sh); the name is
+  # kept from when Codex supervised with a foreground checkpoint.
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-codex-healthy")
   : > "$dir/state/task1.meta"
+  out=$(run_hook_as_codex_session "$dir" '{"stop_hook_active":false,"session_id":"thread-healthy"}'); status=$?
+
+  expect_code 0 "$status" "a healthy codex turn with no dormant arms must not block"
+  [ -z "$out" ] || fail "hook spoke on a healthy codex turn with an empty pool: $out"
+  assert_grep "started for thread=thread-healthy" "$dir/state/.codex-relay.log" "the turn end did not start the wake relay for its session"
+  wait_codex_relay_gone "$dir"
+  pass "fm-turnend-guard: a healthy codex foreground checkpoint passes with no dormant arms"
+}
+
+test_hook_codex_live_watcher_alone_does_not_pass_a_turn_end() {
+  # The 2026-12-02 incident: a checkpoint still running at turn end looked like
+  # supervision, so the turn ended, the checkpoint expired, and the next worker
+  # event reached nobody. A live watcher with no relay to wake the session must
+  # now block.
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-codex-live-watcher-no-relay")
+  : > "$dir/state/task1.meta"
   start_live_watcher "$dir"
-  out=$(run_hook_as_codex "$dir"); status=$?
+  out=$(run_hook_as_codex_session "$dir" '{"stop_hook_active":false,"session_id":"thread-x"}' \
+    FM_CODEX_BIN="$dir/no-such-codex"); status=$?
   stop_live_watcher
 
-  expect_code 0 "$status" "a healthy codex checkpoint with no dormant arms must not block"
-  [ -z "$out" ] || fail "hook spoke on a healthy codex turn with an empty pool: $out"
-  pass "fm-turnend-guard: a healthy codex foreground checkpoint passes with no dormant arms"
+  expect_code 2 "$status" "a codex turn with only a live watcher must block"
+  assert_contains "$out" "no wake relay could be confirmed" "the missing relay was not named"
+  assert_contains "$out" "fm-codex-relay.sh ensure" "the block did not give the relay repair"
+  pass "fm-turnend-guard: a live watcher alone does not let a codex turn end without a wake relay"
+}
+
+test_hook_codex_second_stop_of_a_turn_still_starts_the_relay() {
+  # The incident turn ended on the loop-guard path: the second stop of a turn
+  # already blocked once, which is let through unchecked. The relay must be
+  # started there too, or that path stays blind.
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-codex-second-stop")
+  : > "$dir/state/task1.meta"
+  out=$(run_hook_as_codex_session "$dir" '{"stop_hook_active":true,"session_id":"thread-second"}'); status=$?
+
+  expect_code 0 "$status" "the loop guard must still let the second stop through"
+  [ -z "$out" ] || fail "the second stop spoke: $out"
+  assert_grep "started for thread=thread-second" "$dir/state/.codex-relay.log" "the second stop did not start the wake relay"
+  wait_codex_relay_gone "$dir"
+  pass "fm-turnend-guard: the second stop of a codex turn still starts the wake relay"
 }
 
 test_hook_codex_missing_watcher_still_blocks_with_the_checkpoint_repair() {
@@ -1365,9 +1443,10 @@ test_hook_codex_pool_policy_ignores_a_config_path_naming_dormant() {
   cfg="$TMP_ROOT/hook-codex-dormant-path-cfg/x--dormant"
   mkdir -p "$cfg"
   : > "$cfg/x-mode.env"
-  start_live_watcher "$dir"
-  out=$(run_hook_as_codex "$dir" FM_CONFIG_OVERRIDE="$cfg"); status=$?
-  stop_live_watcher
+  # Healthy under Codex means a confirmed wake relay, not merely a live watcher.
+  out=$(run_hook_as_codex_session "$dir" '{"stop_hook_active":false,"session_id":"thread-cfg"}' \
+    FM_CONFIG_OVERRIDE="$cfg"); status=$?
+  wait_codex_relay_gone "$dir"
 
   expect_code 0 "$status" "a codex config path naming dormant must not revive the pool floor"
   [ -z "$out" ] || fail "hook spoke on a healthy codex turn whose config path names dormant: $out"
@@ -1679,6 +1758,87 @@ test_pi_extension_forces_followup() {
   pass ".pi primary extension: agent_settled forces one follow-up through the shared guard"
 }
 
+# The guard payload is written to the guard's stdin. A guard that exits before
+# reading it closes the pipe, and the write then fails with EPIPE; that error
+# was unhandled in both adapters and crashed the whole host process, which is how
+# the OpenCode external-healthy case failed on main at d5af1452 and reproduced
+# 11 times in 30 under load. Here the real spawn is wrapped so every payload
+# write fails exactly that way, deterministically, and the adapter must still
+# deliver the guard's verdict.
+test_guard_adapters_survive_a_payload_write_epipe() {
+  local repo home out status
+  repo="$TMP_ROOT/guard-epipe-root"
+  home="$TMP_ROOT/guard-epipe-home"
+  mkdir -p "$repo/.pi/extensions" "$repo/.opencode/plugins" "$repo/bin" "$home/state"
+  cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$repo/.pi/extensions/"
+  cp "$ROOT/.opencode/plugins/fm-primary-turnend-guard.js" "$repo/.opencode/plugins/"
+  [ ! -f "$ROOT/.opencode/plugins/package.json" ] || cp "$ROOT/.opencode/plugins/package.json" "$repo/.opencode/plugins/"
+  cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'payload-epipe guard fired\n' >&2
+exit 2
+SH
+  cat > "$repo/bin/fm-arm-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$repo/bin/fm-turnend-guard.sh" "$repo/bin/fm-arm-pretool-check.sh"
+  out=$(REPO="$repo" FM_HOME="$home" node --input-type=module 2>&1 <<'EOF'
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { pathToFileURL } from "node:url";
+
+const require = createRequire(import.meta.url);
+const childProcess = require("node:child_process");
+const realSpawn = childProcess.spawn;
+let injected = 0;
+childProcess.spawn = (...args) => {
+  const child = realSpawn(...args);
+  if (child.stdin && String(args[0]).endsWith("/bin/fm-turnend-guard.sh")) {
+    const end = child.stdin.end.bind(child.stdin);
+    child.stdin.end = (...endArgs) => {
+      injected += 1;
+      const result = end(...endArgs);
+      const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE", errno: -32, syscall: "write" });
+      child.stdin.destroy(epipe);
+      return result;
+    };
+  }
+  return child;
+};
+syncBuiltinESMExports();
+
+const repo = process.env.REPO;
+let openPrompt = "";
+const opencode = await import(pathToFileURL(`${repo}/.opencode/plugins/fm-primary-turnend-guard.js`).href);
+const hooks = await opencode.FmPrimaryTurnendGuard({
+  client: { session: { promptAsync: async (request) => { openPrompt = request.body.parts[0].text; } } },
+  directory: repo,
+  worktree: repo,
+});
+await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-epipe" } } });
+await new Promise((resolve) => setTimeout(resolve, 50));
+if (!openPrompt.includes("TURN WOULD END BLIND")) throw new Error(`OpenCode lost the guard verdict: ${openPrompt}`);
+
+const handlers = new Map();
+let piPrompt = "";
+const pi = {
+  on(event, handler) { handlers.set(event, handler); },
+  async sendUserMessage(message) { piPrompt = message; },
+};
+const piExt = await import(pathToFileURL(`${repo}/.pi/extensions/fm-primary-turnend-guard.ts`).href);
+piExt.default(pi);
+await handlers.get("agent_settled")?.({ type: "agent_settled" }, {});
+await new Promise((resolve) => setTimeout(resolve, 50));
+if (!piPrompt.includes("TURN WOULD END BLIND")) throw new Error(`Pi lost the guard verdict: ${piPrompt}`);
+if (injected < 2) throw new Error(`the payload-write failure was injected ${injected} times, not into both adapters`);
+EOF
+)
+  status=$?
+  [ "$status" -eq 0 ] || printf 'adapter output: %s\n' "$out" >&2
+  expect_code 0 "$status" "a guard adapter must survive a payload write that fails with EPIPE"
+  pass "guard adapters survive a payload write EPIPE and still deliver the verdict"
+}
+
 test_pi_extension_injects_once_per_logical_agent_run() {
   local repo home ext log out status
   repo="$TMP_ROOT/pi-logical-run-root"
@@ -1857,6 +2017,8 @@ test_hook_blocks_when_the_arm_pool_is_below_its_floor
 test_hook_silent_when_the_arm_pool_meets_its_floor
 test_hook_reports_the_pool_alongside_the_other_reasons
 test_hook_codex_foreground_checkpoint_needs_no_dormant_pool
+test_hook_codex_live_watcher_alone_does_not_pass_a_turn_end
+test_hook_codex_second_stop_of_a_turn_still_starts_the_relay
 test_hook_codex_missing_watcher_still_blocks_with_the_checkpoint_repair
 test_hook_unknown_harness_keeps_the_pool_floor
 test_hook_codex_pool_policy_ignores_a_config_path_naming_dormant
@@ -1871,6 +2033,7 @@ test_codex_hook_ignores_nested_git_root_guard
 test_opencode_plugin_forces_followup
 test_opencode_plugin_anchors_guard_to_worktree
 test_pi_extension_forces_followup
+test_guard_adapters_survive_a_payload_write_epipe
 test_pi_extension_injects_once_per_logical_agent_run
 test_pi_extension_retries_after_followup_delivery_failure
 test_grok_hook_invokes_adapter

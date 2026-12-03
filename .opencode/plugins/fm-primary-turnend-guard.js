@@ -21,6 +21,11 @@ function runProcess(command, args, input = "") {
     });
     child.on("error", () => resolve({ code: 0, stdout: "", stderr: "" }));
     child.on("close", (code) => resolve({ code: code ?? 0, stdout, stderr }));
+    // A guard that exits without reading its input closes the pipe first, and the
+    // payload write then fails with EPIPE. Unhandled, that error crashes the whole
+    // host process (reproduced under load, 2026-12-03); the guard's verdict still
+    // arrives through "close", so the write error itself carries nothing.
+    child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
 }

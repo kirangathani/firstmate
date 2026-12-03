@@ -21,7 +21,9 @@
 #   1. in-flight work with no live watcher (the original blind-turn reason),
 #      excluding the seconds in which one watcher has exited and the next
 #      dormant arm is taking the watch over - a handover is supervision working,
-#      not supervision missing (fm_watcher_takeover_pending, bin/fm-wake-lib.sh),
+#      not supervision missing (fm_watcher_takeover_pending, bin/fm-wake-lib.sh);
+#      under Codex, in-flight work with no confirmed wake relay instead, because
+#      a live watcher cannot wake an idle Codex session (bin/fm-codex-relay.sh),
 #   2. the branch NEXT to land in a project whose CI was measured against a base
 #      that has since moved (bin/fm-stale-base.sh, which owns that predicate, the
 #      landing queue, and the remedy; a branch it reports as parked behind
@@ -82,7 +84,8 @@
 # script.
 # That bounds this to at most one forced continuation per turn - never a wedged,
 # un-endable session - while still nagging again on a later turn if the problem
-# persists.
+# persists. Under Codex the wake relay is ensured BEFORE this check, so a stop it
+# lets through still leaves the session wakeable.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -118,7 +121,6 @@ PAYLOAD=$(cat 2>/dev/null || true)
 command -v jq >/dev/null 2>&1 || exit 0
 
 STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null) || exit 0
-[ "$STOP_HOOK_ACTIVE" = "true" ] && exit 0
 
 # --- scope precisely to a PRIMARY checkout ----------------------------------
 # A genuinely-marked secondmate home runs its OWN primary firstmate session, so
@@ -133,6 +135,32 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '.stop_hook_active // false' 2
 # checkout has the two equal. Child worktrees never carry the gitignored marker,
 # so this exempts them while guarding every real secondmate home.
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# --- Codex: make sure the wake relay is running, on EVERY turn end ------------
+# A Codex session that has ended its turn is woken by nothing but a user
+# message, so a watcher that is merely alive at turn end is not supervision
+# there: when it fires or expires, its output reaches nobody. On 2026-12-02 that
+# left a worker's refused validation restart unanswered for 51 minutes.
+# bin/fm-codex-relay.sh owns the remedy - one background watcher per home that
+# queues each wake into the lock holder's session - and this is the
+# deterministic point that keeps it running, with the Stop payload's session_id
+# as the only thread it will accept: never $CODEX_THREAD_ID, which a tmux server
+# started under Codex hands to every pane. It runs BEFORE the loop guard below because the
+# incident's turn ended on exactly that path: the second stop of a turn that had
+# already been blocked once, which is let through without any check. Starting
+# the relay is a side effect, not a block, so it does not weaken the
+# one-block-per-turn bound. It prints nothing on success, keeping a healthy turn
+# end silent, and its exit status is the Codex half of reason 1 below.
+CODEX_RELAY_RC=
+CODEX_RELAY_OUT=
+if [ -x "$SCRIPT_DIR/fm-codex-relay.sh" ] && [ "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null)" = codex ]; then
+  codex_thread=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // empty' 2>/dev/null || true)
+  CODEX_RELAY_RC=0
+  CODEX_RELAY_OUT=$(env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-codex-relay.sh" ensure --quiet --thread "$codex_thread" 2>&1) || CODEX_RELAY_RC=$?
+fi
+
+[ "$STOP_HOOK_ACTIVE" = "true" ] && exit 0
 
 # --- latency telemetry (never affects the block decision below) --------------
 #
@@ -194,7 +222,15 @@ POOL_REQUIRED=1
 [ "$("$SCRIPT_DIR/fm-supervision-instructions.sh" --pool-mode 2>/dev/null)" = none ] && POOL_REQUIRED=0
 
 blind=0
-fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" || blind=1
+if [ -n "$CODEX_RELAY_RC" ] && [ "$CODEX_RELAY_RC" != 4 ]; then
+  # Codex outside away mode: supervision is the relay, not a live watcher, so
+  # only a relay that could not be confirmed is blind (see the relay block
+  # above). Away mode (4) keeps the ordinary watcher check, because the daemon's
+  # watcher is what supervises then.
+  [ "$CODEX_RELAY_RC" = 0 ] || blind=1
+else
+  fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" || blind=1
+fi
 # ...unless supervision is mid-handover rather than off. When the watcher that
 # just fired has exited and the next dormant arm has not yet taken the singleton
 # over, the lock names a dead pid for a few seconds and the check above reads
@@ -325,7 +361,12 @@ rule='━━━━━━━━━━━━━━━━━━━━━━━━�
     REASON=$("$SCRIPT_DIR/fm-supervision-instructions.sh" --afk "$afk" --x-mode "$x_mode" --repair-line 2>/dev/null \
       || printf '%s\n' 'tasks in flight, no live watcher - repair missing watcher supervision according to the session-start operating block before ending the turn')
     printf '●  TURN WOULD END BLIND - SUPERVISION IS OFF\n'
-    printf '●  %s task(s) in flight, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_IN_FLIGHT" "$FM_SUP_BEACON_DESC"
+    if [ -n "$CODEX_RELAY_RC" ] && [ "$CODEX_RELAY_RC" != 4 ]; then
+      printf '●  %s task(s) in flight, but no wake relay could be confirmed for this Codex session, so nothing would wake it.\n' "$FM_SUP_IN_FLIGHT"
+      [ -z "$CODEX_RELAY_OUT" ] || printf '●  %s\n' "$CODEX_RELAY_OUT"
+    else
+      printf '●  %s task(s) in flight, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_IN_FLIGHT" "$FM_SUP_BEACON_DESC"
+    fi
     printf '●  %s\n' "$REASON"
   fi
   if [ -n "$STALE_BASE" ]; then

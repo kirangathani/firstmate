@@ -15,6 +15,7 @@ On 2026-07-04, that exact gap left a parked no-mistakes gate unwatched for about
 
 `bin/fm-turnend-guard.sh` closes the gap by checking the primary's own turn-end path.
 When tasks are in flight and there is no live identity-matched watcher with a fresh beacon, a harness hook must either block the turn end or force a bounded follow-up turn that tells the primary to repair the missing or failed watcher cycle using the recovery instruction in its emitted session-start protocol.
+Under Codex a live watcher is not enough, because nothing wakes an idle Codex session when it fires; see "Codex: A Live Watcher Is Not Supervision" below.
 
 ## Shared Predicate
 
@@ -44,7 +45,7 @@ It requires both halves, because each rules out a different real failure.
 A beacon younger than one poll cycle means the watcher that just released the lock was beating normally right up to the moment it went; a beacon older than that means supervision stopped some time ago, which is the blackout reason 1 exists to catch, and no pool depth excuses it.
 At least one pool member means somebody is actually waiting to take over; an empty pool during a gap means nothing will.
 An unreadable pool depth is not a member count, so it is not a handover either.
-Both the handover exception and reason 5 apply only in a supervision mode that runs a dormant-arm pool, which `bin/fm-supervision-instructions.sh --pool-mode` owns; Codex's foreground checkpoint has no successor arm, so neither applies there, and an unknown harness keeps both.
+Both the handover exception and reason 5 apply only in a supervision mode that runs a dormant-arm pool, which `bin/fm-supervision-instructions.sh --pool-mode` owns; Codex's wake relay has no successor arm, so neither applies there, and an unknown harness keeps both.
 The poll window comes from `FM_WATCH_POLL_SECS_INT`, whose owner is `bin/fm-classify-lib.sh` and which the watcher's own loop cadence is read from, so the guard cannot drift from the loop it is judging.
 
 Reason 5 is untouched by this: a pool at or below its floor still ends the turn with a refill whether or not a handover is under way, which matters because a handover is exactly when the pool has just spent a member.
@@ -184,12 +185,36 @@ It is deliberately not the `state/<task-id>.acted` record: that one is fingerpri
 `tests/fm-nm-stall.test.sh` owns the predicate, pinning the token against two verbatim `axi status` captures of the incident run itself - one taken while it was still frozen, one taken after it advanced - plus the advancing, inside-threshold, unreadable, acknowledged and non-validating silent cases.
 `tests/fm-turnend-guard.test.sh` covers this surface's half: that a healthy watcher plus a frozen step still blocks and names both the task and the step, that a step inside the threshold neither blocks nor prints, and that an acknowledgement goes silent.
 
+## Codex: A Live Watcher Is Not Supervision
+
+A Claude watcher wakes its session when it exits.
+A Codex session that has ended its turn starts a new one only on a message, so a watcher still running at a Codex turn end finishes into nothing.
+`bin/fm-codex-relay.sh` owns the remedy: one background watcher per home that turns each actionable wake into `codex queue --thread <session> --message ...`, which starts a turn in an idle session.
+Its header owns the lifecycle, the message marker, and the single-supervisor rules.
+
+The guard ensures the relay at every Codex turn end, with the Stop payload's `session_id` as the only thread it accepts.
+It does so before the loop guard, because the second stop of an already-blocked turn is let through with no check at all.
+Reason 1 under Codex is then "no confirmed relay" instead of "no live watcher", except in away mode, where the daemon's watcher supervises and the ordinary check applies.
+
+The incident it closes, from the primary's own Codex rollout, `data/latency.tsv`, and `state/miscellaneous-eln-work.status` in the captain's home, all times UTC on 2026-12-02:
+
+- 20:51:15 a Stop hook blocked the turn: `TURN WOULD END BLIND - SUPERVISION IS OFF`, last beat 3644s ago.
+- 20:53:36 the primary ran `bin/fm-watch-checkpoint.sh --seconds 180` with `yield_time_ms:1000`, so it became a background terminal.
+- 20:53:47 the turn completed with no `turn` row in the latency ledger, which the guard writes only after its loop guard; the turn had already been blocked once, at 20:51:15, so the guard let this stop through unchecked.
+- 20:56:30 the checkpoint exited 124, `checkpoint: no actionable wake within 180s`, and no turn started.
+- 20:57:35 the worker appended `blocked [key=nm-run]: the pipeline refused this attach`.
+- 21:46:46 the next turn started, on the captain's message.
+
+The same shape ended the 17:10:00 turn while a checkpoint expired at 17:10:43, and the review that parked at 17:41 was read at 19:47.
+At 19:50:31 a backgrounded checkpoint caught a `stale:` wake after the 19:48:12 turn end, and nobody read it.
+Codex's PreToolUse payload carries only `tool_input.command`, never the yield, so no hook can keep the checkpoint in the foreground.
+
 ## Harness Integrations
 
 All verified primary harnesses have a tracked integration:
 
 - `claude`: `.claude/settings.json` registers a `Stop` hook command anchored through `"$CLAUDE_PROJECT_DIR"/bin/fm-turnend-guard.sh`.
-- `codex`: `.codex/hooks.json` registers a `Stop` hook that reads the hook payload once, anchors the executable to the hook command process working directory, verifies that root is firstmate-shaped and hook-bearing, and pipes the original payload to that checkout's `bin/fm-turnend-guard.sh`.
+- `codex`: `.codex/hooks.json` registers a `Stop` hook that reads the hook payload once, anchors the executable to the hook command process working directory, verifies that root is firstmate-shaped and hook-bearing, and pipes the original payload to that checkout's `bin/fm-turnend-guard.sh`, which ensures the wake relay on every Codex turn end.
 - `opencode`: `.opencode/plugins/fm-primary-turnend-guard.js` listens for `session.idle`, lets the watcher-arm coordinator handle normal idle supervision first, runs the shared guard only when that coordinator does not act, and uses `client.session.promptAsync` to force one follow-up prompt when the guard returns 2.
 - `pi`: `.pi/extensions/fm-primary-turnend-guard.ts` listens for `agent_settled`, marks the extension version loaded for session-start checks, runs the shared guard once per logical agent run, and uses `pi.sendUserMessage(..., { deliverAs: "followUp" })` to force one follow-up prompt when the guard returns 2.
 - `grok`: `.grok/hooks/fm-primary-turnend-guard.json` registers a `Stop` hook that invokes `bin/fm-turnend-guard-grok.sh`.
@@ -226,6 +251,16 @@ Command run for root-signal probe: `codex exec --ephemeral --json --dangerously-
 Observed output: the first command printed `<scratch>/outside`, the second command printed `<scratch>`, the Stop hook process `pwd -P` printed `<scratch>`, payload `cwd` printed `<scratch>`, and `CODEX_PROJECT_DIR`, `CODEX_WORKSPACE_ROOT`, and `CODEX_CWD` were empty.
 The tracked command therefore treats hook process PWD as the hook-loaded firstmate root and does not let payload `cwd` choose an executable.
 It still passes the original payload to `bin/fm-turnend-guard.sh`, so the shared loop guard reads `stop_hook_active`.
+
+Codex `codex-cli 0.172.0` with `gpt-6.2-astra` was validated end to end on 2026-12-02 and 2026-12-03 in a disposable fleet: a plain clone of the branch as its own home, an isolated `CODEX_HOME`, tmux socket `fmlab`, and one fake worker whose status file the test appended to.
+Launch: `codex --profile api --dangerously-bypass-hook-trust --dangerously-bypass-approvals-and-sandbox` in the clone, first prompt `Run bin/fm-session-start.sh`.
+Before the fix, the primary backgrounded a 60-second checkpoint and ended its turn at 23:38:26 with `stop_hook_active=false`; the guard passed on the live watcher, the checkpoint exited at 23:39:17, and a parked-review line at 23:39:40 and a refused-restart line at 23:40:36 produced no rollout event and no wake-queue entry in the following three minutes.
+Probe: `codex queue --thread <lab session> --message ...` at 23:44:52.7 printed `Queued message ... for thread ...`, and the idle session logged `task_started` with `turn_trigger: queue` at 23:44:57.2.
+After the fix, on the same shape: the turn ended at 00:22:57 with a backgrounded 60-second checkpoint, the Stop hook started the relay at 00:22:57, which waited the checkpoint out, the checkpoint exited at 00:23:46 with no turn, a refused-restart line written at 00:24:12 was queued by the relay at 00:24:52, and the session started a `queue` turn at 00:24:59, drained it, and reported both open blockers at 00:25:21 with no human message.
+A parked review (written 00:15:52, turn at 00:16:37) and a refused restart (written 00:18:16, turn at 00:18:50) were handled the same way, and a wake caught at 00:14:47 by a checkpoint orphaned at the 00:14:24 turn end was relayed as pending and drained at 00:14:59.
+The primary only read the worker's state and reported; it never answered the worker's gate.
+Across seven Stop events there was one relay and one watcher at a time, and relays started only where none was running.
+The 30 seconds or so between a status line and its relay is the watcher's existing `FM_SIGNAL_GRACE` default, not the relay.
 
 OpenCode 1.17.6 was validated with project plugins under scratch `.opencode/plugins/`.
 Hook file used: `.opencode/plugins/fm-smoke.js` for throw testing and `.opencode/plugins/fm-primary-turnend-guard.js` for follow-up testing.
@@ -333,5 +368,7 @@ The command half of the identity comes from `/proc/<pid>/cmdline` rather than a 
 `tests/fm-turnend-guard.test.sh` covers the guard's half of it, and `tests/fm-fleet-sync.test.sh` covers the immediate half.
 `tests/fm-unactioned-guard.test.sh` owns the unanswered-report predicate, the forced sweep's full accounting, and every limit of the captain-signed exemption: an unsigned or wrong-signature record, and a real signature lifted from another task, all fail to silence the alarm; the signed reason cannot be edited afterwards; removing the key restores the alarm rather than suppressing it; and the exemption is announced on every render and at session start.
 `tests/fm-turnend-guard.test.sh` covers the guard's half - that a healthy watcher plus an unanswered report still blocks, that a report inside the grace window neither blocks nor prints, that acknowledging or exempting it goes silent, and that the supervision-alive assertion is still reported alongside it - with every offset derived from `FM_ACK_GRACE_DEFAULT` at run time rather than written down.
+`tests/fm-codex-relay.test.sh` owns the relay against the real watcher and a recording fake `codex`: an idle session receives a parked review and a refused restart; concurrent and repeated ensures leave one relay and one watcher; a non-owner, or a worker pane carrying the primary's leaked thread id, cannot start one; a lock that moves stops the relay and its watcher with nothing more sent; a new thread replaces it, also at the production poll interval; a watcher already holding the singleton is waited out and the wake it caught is relayed; a checkpoint defers to a live relay without starting one; and away mode, a missing thread id, and an empty fleet start nothing.
+`tests/fm-turnend-guard.test.sh` covers the guard's half: a Codex turn end starts the relay for its own session, a live watcher alone no longer passes, and the second stop of a turn still starts the relay.
 The default behavior suite does not invoke live language-model harnesses.
 `FM_PI_LIVE_E2E=1 tests/fm-pi-primary-live-e2e.test.sh` opts into the isolated interactive Pi regression recorded above.
