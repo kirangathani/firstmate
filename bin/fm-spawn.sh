@@ -1703,6 +1703,11 @@ META_WINDOW=$T
   fi
 } > "$STATE/$ID.meta"
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
+# bin/fm-send.sh's send ledger exists from dispatch, so an empty one means
+# firstmate sent this task nothing rather than a task older than the ledger,
+# which is what lets bin/fm-nm-conversation.mjs call the captain's turns
+# verified. Created, never truncated: a respawn keeps the sends it recorded.
+[ -e "$STATE/$ID.sends" ] || : > "$STATE/$ID.sends"
 
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")

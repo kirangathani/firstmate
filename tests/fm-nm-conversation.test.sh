@@ -9,9 +9,11 @@
 # material, credentials - and that a human-origin record is not by itself read
 # as the captain: firstmate's own messages are attributed to the dispatcher.
 #
-# Every transcript here is synthetic and shaped like Claude Code's records
+# The first transcript here is synthetic and shaped like Claude Code's records
 # (origin.kind, toolUseResult, queued_command attachments, <pasted_content>).
 # The credential is split so no credential-shaped literal sits in the tree.
+# tests/fixtures/nm-conversation/ holds a real session's records instead, with
+# the send ledger bin/fm-send.sh wrote for it; PROVENANCE.md there says how.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -86,7 +88,7 @@ test_keeps_only_captain_and_dispatcher_words() {
     "the captain's dictated paste was dropped with the pasted material"
   assert_contains "$out" "kept as the captain's own dictated prose (classified by shape)" "a kept paste must say so in its basis"
   assert_contains "$out" $'captain\tAttachments are a follow-up PR, not now.' "a queued (mid-turn) captain message was lost"
-  assert_contains "$out" $'dispatcher\t[firstmate worker-wake] run parked' "a firstmate-marked line was not attributed to the dispatcher"
+  assert_not_contains "$out" 'worker-wake' "an automated firstmate notification reached the model as an instruction"
   assert_contains "$out" 'unverified: no firstmate send ledger' "a captain attribution with no ledger must say it is unverified"
   assert_contains "$out" $'captain\tPlanning done, marked done and signed\nNote: and on sign-off\tthe captain\'s answer to the coding agent\'s AskUserQuestion prompt' \
     "the captain's answer to the coding agent's question was lost"
@@ -111,6 +113,55 @@ test_the_send_ledger_attributes_firstmate_typing_to_the_dispatcher() {
   assert_contains "$out" 'no firstmate send matched' "with a ledger, an unmatched turn's basis must say so"
   assert_not_contains "$out" 'unverified' "with a ledger present nothing is unverified"
   pass "conversation: the send ledger attributes firstmate's typing to the dispatcher"
+}
+
+# <slug> [ledger] -> echoes a case dir holding the real captured session, its
+# brief, and with "ledger" the send ledger bin/fm-send.sh wrote during it.
+make_real_case() {
+  local dir="$TMP_ROOT/$1" src="$ROOT/tests/fixtures/nm-conversation"
+  mkdir -p "$dir/home/state" "$dir/home/data/t1" "$dir/projects/-work-pool-7-repo"
+  cp "$src/claude-2.1.335-brief.md" "$dir/home/data/t1/brief.md"
+  cp "$src/claude-2.1.335-session.jsonl" "$dir/projects/-work-pool-7-repo/s1.jsonl"
+  [ "${2:-}" != ledger ] || cp "$src/claude-2.1.335-session.sends" "$dir/home/state/t1.sends"
+  fm_write_meta "$dir/home/state/t1.meta" "worktree=/work/pool/7/repo" "harness=claude" "spawned_at=1796293000"
+  printf '%s\n' "$dir"
+}
+
+test_a_real_session_attributes_the_captain_and_firstmate_separately() {
+  local dir out all
+  dir=$(make_real_case real ledger)
+  build "$dir"
+  expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
+  all=$(cat "$dir/conversation.jsonl")
+  out=$(turn_texts "$dir/conversation.jsonl")
+  assert_contains "$out" $'dispatcher\tFirstmate here with a scope change the captain approved' "firstmate's fm-send line was not the dispatcher's"
+  assert_contains "$out" $'dispatcher\tFirstmate relaying a captain decision that supersedes the original instructions' \
+    "firstmate's long line, which Claude Code recorded as a paste, was not matched to the send ledger"
+  assert_contains "$out" $'captain\tAlso keep the TypeError, but call the file arith.py instead of calc.py.' "the captain's typed correction was lost or misattributed"
+  assert_contains "$out" $'captain\tOkay so I have thought about this again and I want to change direction completely' \
+    "the captain's instruction superseding the original brief was lost or misattributed"
+  assert_contains "$out" $'captain\tRight, one more correction from me before you go any further. I know firstmate told you' \
+    "the captain's correction of firstmate's instruction was lost or misattributed"
+  assert_contains "$out" $'captain\tFloats too\tthe captain\'s answer' "the captain's option-picker answer was lost"
+  assert_contains "$BUILD_OUT" '5 captain and 4 dispatcher turn(s)' "the real session's turn split changed"
+  assert_contains "$BUILD_OUT" '0 unverified attribution(s)' "a ledgered session left a captain turn unverified"
+  for leak in '<pasted_content' 'Please make it multiply' 'Synthetic Sender' 'worker-wake' 'File created successfully' 'synthetic test worker' 'I renamed the function'; do
+    assert_not_contains "$all" "$leak" "the real session's conversation carries '$leak', which must never reach the model"
+  done
+  pass "conversation: a real session attributes the captain and firstmate separately, notifications and pastes dropped"
+}
+
+test_a_real_session_without_a_ledger_says_its_long_firstmate_line_is_unverified() {
+  local dir out
+  dir=$(make_real_case legacy)
+  build "$dir"
+  expect_code 0 "$BUILD_RC" "build failed: $BUILD_OUT"
+  out=$(turn_texts "$dir/conversation.jsonl")
+  assert_contains "$out" 'Firstmate relaying a captain decision' "the long firstmate line vanished with no ledger"
+  printf '%s\n' "$out" | grep 'Firstmate relaying a captain decision' | grep -q 'unverified: no firstmate send ledger' \
+    || fail "with no ledger the long firstmate line was attributed without saying it is unverified"
+  assert_grep '"dispatcher_ledger":"absent"' "$dir/conversation.jsonl" "the provenance must say the ledger is absent"
+  pass "conversation: with no send ledger a real session marks every captain attribution unverified"
 }
 
 test_only_this_tasks_sessions_are_read() {
@@ -143,5 +194,7 @@ test_nothing_to_build_exits_3() {
 
 test_keeps_only_captain_and_dispatcher_words
 test_the_send_ledger_attributes_firstmate_typing_to_the_dispatcher
+test_a_real_session_attributes_the_captain_and_firstmate_separately
+test_a_real_session_without_a_ledger_says_its_long_firstmate_line_is_unverified
 test_only_this_tasks_sessions_are_read
 test_nothing_to_build_exits_3

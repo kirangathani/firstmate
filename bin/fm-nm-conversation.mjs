@@ -23,15 +23,26 @@
 // a tool result, meta record, or sidechain, and it is not machine-shaped text.
 // That proves terminal input, not who typed it, so each eligible turn is then
 // attributed:
-//   dispatcher  its text carries a firstmate marker ([firstmate ...] or the
-//               from-firstmate label), or its digest is in state/<id>.sends,
-//               the ledger bin/fm-send.sh appends for every message it submits
+//   dispatcher  its text carries the from-firstmate label, or its digest is
+//               in state/<id>.sends, the ledger bin/fm-send.sh appends for
+//               every message it submits. The digest is also tried with Claude
+//               Code's paste wrapper taken off, because a long single line
+//               typed into the pane is recorded as a <pasted_content> block:
+//               measured 2026-12-03, every one of 12 real single-line pastes
+//               was 808 characters or longer, and an 858-character fm-send
+//               line sent to a disposable session came back wrapped.
+//   omitted     an automated firstmate notification typed into the pane
+//               ([firstmate worker-wake], [firstmate wake relay]), which
+//               reports pipeline state and is never an instruction
 //   omitted     it is the launch prompt (the brief, which already IS the
 //               dispatch intent)
 //   captain     everything else. Its `basis` says what that rests on, and says
 //               "unverified" when no send ledger exists for the task, because a
 //               firstmate message sent before the ledger existed would then be
-//               indistinguishable from the captain's own typing.
+//               indistinguishable from the captain's own typing. bin/fm-spawn.sh
+//               creates the ledger at dispatch, so only a task dispatched before
+//               it did is unverified; for such a task a long firstmate line can
+//               still read as the captain's dictation, and its basis says so.
 // One tool result is the captain's input too: his answer to the coding agent's
 // own AskUserQuestion prompt, which Claude Code records as that tool's result.
 // The answer he picked (and any note he typed) becomes a captain turn; the
@@ -137,10 +148,14 @@ function isDictation(block) {
   return /\b(I|I'm|I've|I'd|we|let's|my|our|you)\b/i.test(block);
 }
 
+const PASTED_BLOCK = /<pasted_content id="?([^"> ]+)"?[^>]*>([\s\S]*?)<\/pasted_content id="?\1"?[^>]*>/g;
+// The turn as typed: every closed paste wrapper replaced by what was pasted.
+const unwrapPasted = (text) => text.replace(PASTED_BLOCK, (_m, _id, inner) => inner);
+
 let dictated = false;
 function stripPasted(text) {
   dictated = false;
-  text = text.replace(/<pasted_content id="?([^"> ]+)"?[^>]*>([\s\S]*?)<\/pasted_content id="?\1"?[^>]*>/g, (m, _id, inner) => {
+  text = text.replace(PASTED_BLOCK, (m, _id, inner) => {
     if (isDictation(inner)) {
       counts.pasted_kept_as_dictation++;
       dictated = true;
@@ -169,7 +184,10 @@ const digest = (s) => createHash("sha256").update(normalize(s)).digest("hex");
 // Machine-shaped terminal input: slash commands and their output, shell
 // escapes, interrupt notices, notifications that arrived as typed text.
 const MACHINE_PREFIXES = ["<command-", "<local-command", "<bash-", "<task-notification", "<user-prompt-submit-hook", "[Request interrupted", "Caveat: "];
-const FIRSTMATE_PREFIXES = ["[firstmate", "[fm-from-firstmate]"];
+const FIRSTMATE_PREFIXES = ["[fm-from-firstmate]"];
+// Automated notifications firstmate's own scripts type into the pane
+// (bin/fm-worker-wake.sh, bin/fm-codex-relay.sh): pipeline state, never scope.
+const NOTIFICATION_PREFIXES = ["[firstmate worker-wake]", "[firstmate wake relay]"];
 
 function readMeta(file) {
   const meta = {};
@@ -189,7 +207,7 @@ function textOf(content) {
   return parts.length ? parts.join("\n") : null;
 }
 
-const dropped = { assistant: 0, tool: 0, meta: 0, non_human: 0, machine: 0, sidechain: 0, pasted_only: 0, launch_brief: 0 };
+const dropped = { assistant: 0, tool: 0, meta: 0, non_human: 0, machine: 0, notification: 0, sidechain: 0, pasted_only: 0, launch_brief: 0 };
 
 // One candidate per human-origin record: {at, text, session}, plus
 // {at, text, context, answer: true} per AskUserQuestion answer.
@@ -332,7 +350,8 @@ let answers = 0;
 let first = true;
 for (const c of all) {
   const raw = c.text;
-  const lead = raw.trimStart();
+  const typed = unwrapPasted(raw);
+  const lead = typed.trimStart();
   if (c.answer) {
     const text = redact(stripPasted(raw)).trim();
     const context = redact(c.context).trim();
@@ -352,20 +371,27 @@ for (const c of all) {
     dropped.machine++;
     continue;
   }
+  if (NOTIFICATION_PREFIXES.some((p) => lead.startsWith(p))) {
+    dropped.notification++;
+    continue;
+  }
   let role = "captain";
   let basis;
+  let body = raw;
   if (FIRSTMATE_PREFIXES.some((p) => lead.startsWith(p))) {
     role = "dispatcher";
     basis = "firstmate message marker";
-  } else if (ledger.has(digest(raw))) {
+    body = typed;
+  } else if (ledger.has(digest(raw)) || ledger.has(digest(typed))) {
     role = "dispatcher";
     basis = "firstmate send ledger";
+    body = typed;
   } else if (ledgerPresent) {
     basis = "typed in the crewmate window (origin=human); no firstmate send matched";
   } else {
     basis = "typed in the crewmate window (origin=human); unverified: no firstmate send ledger for this task";
   }
-  const text = redact(stripReminders(stripPasted(raw))).trim();
+  const text = redact(stripReminders(stripPasted(body))).trim();
   if (dictated) basis += "; includes pasted text kept as the captain's own dictated prose (classified by shape)";
   if (!text || /^(\[pasted material omitted: \d+ characters\]\s*)+$/.test(text)) {
     dropped.pasted_only++;

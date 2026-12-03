@@ -228,18 +228,20 @@ test_an_older_no_mistakes_runs_without_the_conversation() {
   pass "attach: an older no-mistakes runs on the intent alone"
 }
 
-test_await_hands_decision_record_findings_to_a_fix_round() {
+test_await_hands_decision_record_findings_to_the_worker() {
   local dir out records
   dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
   run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
   out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on an intent gate"
   records=$(printf '%s\n' "$out" | grep 'conversation outran' || true)
-  assert_contains "$records" '--respond --action fix --findings decision-record-1 ' "the repository record gap was not handed to a fix round"
-  assert_not_contains "$records" 'decision-record-2' "the brief's gap, which no repository fix reaches, was handed to the fixer"
+  assert_contains "$records" 'outran: decision-record-1.' "the repository record gap was not routed"
+  assert_not_contains "$records" 'decision-record-2' "the brief's gap, which no repository commit reaches, was routed to the worker"
   assert_contains "$records" 'do not ask him' "the worker was not told the captain already decided"
-  assert_contains "$records" '--instructions' "a fix round needs --instructions, which the fix-instructions floor enforces"
+  assert_contains "$records" "commit that on fm/$FIXTURE_TASK, and re-attach with" "the worker was not told to commit the record update itself and re-attach"
+  assert_not_contains "$out" '--action fix' "a decision-record gap was handed to a fix response, which no-mistakes no longer has"
+  assert_not_contains "$out" '--instructions' "a decision-record gap was routed to a removed fix-round flag"
   assert_not_contains "$out" 'to the captain in this window now' "an already-made decision was routed back to the captain"
-  pass "await: decision-record findings go to a fix round, never back to the captain"
+  pass "await: decision-record findings go to the worker's own commit, never a fixer or the captain"
 }
 
 test_the_recorded_pid_is_the_hold_even_with_job_control_on() {
@@ -1308,7 +1310,7 @@ test_returns_immediately_while_the_hold_still_blocks
 test_the_hold_uses_a_long_wait_and_the_pinned_intent
 test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag
 test_an_older_no_mistakes_runs_without_the_conversation
-test_await_hands_decision_record_findings_to_a_fix_round
+test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable
 test_a_parked_gate_opens_a_keyed_decision

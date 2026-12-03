@@ -503,8 +503,10 @@ route_findings() {  # <status-file>
     case "$id" in
       question-*|review-questions-omitted) questions="$questions $id"; continue ;;
       # The intent step's decision-record gaps: a decision the captain already
-      # made that a repository record does not reflect yet. The info-level
-      # ones name firstmate's own brief, which no repository fix reaches.
+      # made that a repository record does not reflect yet. The worker updates
+      # the record itself, like any review fix: no-mistakes has no fixer, and
+      # `axi respond` takes only approve, retry and skip. The info-level ones
+      # name firstmate's own brief, which no repository commit reaches.
       decision-record-*) [ "$sev" = info ] || records="$records $id"; continue ;;
     esac
     [ "$act" = ask-user ] || continue
@@ -514,7 +516,7 @@ route_findings() {  # <status-file>
     esac
   done < <(gate_findings "$1")
   if [ -n "$records" ]; then
-    echo "Decision records the captain's conversation outran:$records. He already decided each one, so do not ask him; respond through $SCRIPT_DIR/fm-nm-attach.sh $ID --respond --action fix --findings $(printf '%s' "${records# }" | tr ' ' ',') --instructions \"<per finding: the record, the decision in the captain's words, and that it replaces any earlier answer the record holds>\" so the pipeline updates those records before review."
+    echo "Decision records the captain's conversation outran:$records. He already decided each one, so do not ask him, and do not hand them to the pipeline, which has no fixer: in each record those findings name, state the decision in his words, replacing any earlier answer the record holds, commit that on $BRANCH, and re-attach with $SCRIPT_DIR/fm-nm-attach.sh $ID so a fresh run checks that commit."
   fi
   if [ -n "$human" ]; then
     if captain_control; then

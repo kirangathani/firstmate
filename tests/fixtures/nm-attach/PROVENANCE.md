@@ -69,14 +69,16 @@ The description column and the `review-1`/`review-2`/`review-3` rows are placeho
 The routing under test reads only the id, severity and action columns.
 
 `axi-status-parked-intent-records.toon` is `axi-status-parked-questions.toon` with the gate moved to the intent step and its findings table replaced by the intent step's decision-record findings, for `bin/fm-nm-attach.sh --await`'s routing of them.
-It is composed because those findings come from the no-mistakes branch `fm/nm-conversation-intent-sync`, which no installed binary carries yet.
+It is composed because no real intent-step gate has been captured yet; the installed no-mistakes v1.85.2-17-g77b9e26 carries the step.
 
 | Composed part | Source |
 | --- | --- |
 | the findings table header and row shape | [F] `axi-status-parked-questions.toon` above |
-| the row ids `decision-record-<n>` | [F] `kirangathani/no-mistakes@071824e:internal/pipeline/steps/intent_reconcile.go` line 254 (`fmt.Sprintf("decision-record-%d", i+1)`) |
-| a repository record's row: severity `warning`, action `auto-fix`, the record as `file` | [F] the same file, line 260 |
-| the dispatcher-brief row: severity `info`, action `no-op`, no file | [F] the same file, line 258 |
+| the row ids `decision-record-<n>` | [F] `kirangathani/no-mistakes@77b9e26:internal/pipeline/steps/intent_reconcile.go` line 257 (`fmt.Sprintf("decision-record-%d", i+1)`) |
+| a repository record's row: severity `warning`, action `auto-fix`, the record as `file` | [F] the same file, line 263 |
+| the dispatcher-brief row: severity `info`, action `no-op`, no file | [F] the same file, line 261 |
+
+[F] The `auto-fix` action does not mean the pipeline fixes the record: `no-mistakes axi respond --help` on v1.85.2-17-g77b9e26 lists only `approve | retry | skip`, and `axi run --help` says "No Mistakes has no fixer", so `bin/fm-nm-attach.sh` routes the row to the worker's own commit.
 
 ## A launch refused while the pipeline holds unpublished commits
 
