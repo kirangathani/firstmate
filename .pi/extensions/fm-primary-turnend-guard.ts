@@ -54,6 +54,10 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
     });
     child.on("error", () => resolveResult({ code: 0, stderr: "" }));
     child.on("close", (code) => resolveResult({ code: code ?? 0, stderr }));
+    // A guard that exits without reading its input closes the pipe first, and the
+    // payload write then fails with EPIPE, which crashes the host when unhandled;
+    // the verdict still arrives through "close".
+    child.stdin.on("error", () => {});
     child.stdin.end('{"stop_hook_active":false}');
   });
 }

@@ -1758,6 +1758,87 @@ test_pi_extension_forces_followup() {
   pass ".pi primary extension: agent_settled forces one follow-up through the shared guard"
 }
 
+# The guard payload is written to the guard's stdin. A guard that exits before
+# reading it closes the pipe, and the write then fails with EPIPE; that error
+# was unhandled in both adapters and crashed the whole host process, which is how
+# the OpenCode external-healthy case failed on main at d5af1452 and reproduced
+# 11 times in 30 under load. Here the real spawn is wrapped so every payload
+# write fails exactly that way, deterministically, and the adapter must still
+# deliver the guard's verdict.
+test_guard_adapters_survive_a_payload_write_epipe() {
+  local repo home out status
+  repo="$TMP_ROOT/guard-epipe-root"
+  home="$TMP_ROOT/guard-epipe-home"
+  mkdir -p "$repo/.pi/extensions" "$repo/.opencode/plugins" "$repo/bin" "$home/state"
+  cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$repo/.pi/extensions/"
+  cp "$ROOT/.opencode/plugins/fm-primary-turnend-guard.js" "$repo/.opencode/plugins/"
+  [ ! -f "$ROOT/.opencode/plugins/package.json" ] || cp "$ROOT/.opencode/plugins/package.json" "$repo/.opencode/plugins/"
+  cat > "$repo/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'payload-epipe guard fired\n' >&2
+exit 2
+SH
+  cat > "$repo/bin/fm-arm-pretool-check.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+  chmod +x "$repo/bin/fm-turnend-guard.sh" "$repo/bin/fm-arm-pretool-check.sh"
+  out=$(REPO="$repo" FM_HOME="$home" node --input-type=module 2>&1 <<'EOF'
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { pathToFileURL } from "node:url";
+
+const require = createRequire(import.meta.url);
+const childProcess = require("node:child_process");
+const realSpawn = childProcess.spawn;
+let injected = 0;
+childProcess.spawn = (...args) => {
+  const child = realSpawn(...args);
+  if (child.stdin && String(args[0]).endsWith("/bin/fm-turnend-guard.sh")) {
+    const end = child.stdin.end.bind(child.stdin);
+    child.stdin.end = (...endArgs) => {
+      injected += 1;
+      const result = end(...endArgs);
+      const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE", errno: -32, syscall: "write" });
+      child.stdin.destroy(epipe);
+      return result;
+    };
+  }
+  return child;
+};
+syncBuiltinESMExports();
+
+const repo = process.env.REPO;
+let openPrompt = "";
+const opencode = await import(pathToFileURL(`${repo}/.opencode/plugins/fm-primary-turnend-guard.js`).href);
+const hooks = await opencode.FmPrimaryTurnendGuard({
+  client: { session: { promptAsync: async (request) => { openPrompt = request.body.parts[0].text; } } },
+  directory: repo,
+  worktree: repo,
+});
+await hooks.event({ event: { type: "session.idle", properties: { sessionID: "session-epipe" } } });
+await new Promise((resolve) => setTimeout(resolve, 50));
+if (!openPrompt.includes("TURN WOULD END BLIND")) throw new Error(`OpenCode lost the guard verdict: ${openPrompt}`);
+
+const handlers = new Map();
+let piPrompt = "";
+const pi = {
+  on(event, handler) { handlers.set(event, handler); },
+  async sendUserMessage(message) { piPrompt = message; },
+};
+const piExt = await import(pathToFileURL(`${repo}/.pi/extensions/fm-primary-turnend-guard.ts`).href);
+piExt.default(pi);
+await handlers.get("agent_settled")?.({ type: "agent_settled" }, {});
+await new Promise((resolve) => setTimeout(resolve, 50));
+if (!piPrompt.includes("TURN WOULD END BLIND")) throw new Error(`Pi lost the guard verdict: ${piPrompt}`);
+if (injected < 2) throw new Error(`the payload-write failure was injected ${injected} times, not into both adapters`);
+EOF
+)
+  status=$?
+  [ "$status" -eq 0 ] || printf 'adapter output: %s\n' "$out" >&2
+  expect_code 0 "$status" "a guard adapter must survive a payload write that fails with EPIPE"
+  pass "guard adapters survive a payload write EPIPE and still deliver the verdict"
+}
+
 test_pi_extension_injects_once_per_logical_agent_run() {
   local repo home ext log out status
   repo="$TMP_ROOT/pi-logical-run-root"
@@ -1952,6 +2033,7 @@ test_codex_hook_ignores_nested_git_root_guard
 test_opencode_plugin_forces_followup
 test_opencode_plugin_anchors_guard_to_worktree
 test_pi_extension_forces_followup
+test_guard_adapters_survive_a_payload_write_epipe
 test_pi_extension_injects_once_per_logical_agent_run
 test_pi_extension_retries_after_followup_delivery_failure
 test_grok_hook_invokes_adapter
