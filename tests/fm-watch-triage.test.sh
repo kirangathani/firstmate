@@ -2015,6 +2015,127 @@ test_supervision_resumes_when_the_pause_is_lifted() {
   pass "supervision resumes as soon as the pause record is gone"
 }
 
+# --- an idle pane whose footer animates still goes stale (real tmux) ----------
+# Regression for 2026-12-03: an ELN worker sat idle at its composer from
+# 10:46:36 to 10:49:00 UTC with work it still owed, and no stale wake ever came.
+# The captain's status line advances a rune glyph about once a second
+# (refreshInterval), so every idle Claude pane's capture differed between polls
+# and the stale layer, which needs three identical captures, almost never fired:
+# sampled every 10s over 18 idle minutes, 0 of 104 captures 20s apart matched,
+# and all nine distinct captures were identical once the rune was masked.
+# tests/fixtures/pane-footer/ holds the exact bytes of that footer, captured from
+# a live idle Claude pane and a live busy one on 2026-12-03 with
+# `tmux capture-pane -p -S -40`; the pane program below redraws it five times a
+# second through the real rune frames, the way the status line does.
+# It runs on a private tmux server (TMUX_TMPDIR, with TMUX unset by tests/lib.sh),
+# never the operator's.
+animated_footer_pane() {  # <dir> -> prints the pane program path
+  local prog="$1/pane.sh"
+  cat > "$prog" <<'SH'
+#!/usr/bin/env bash
+# Byte semantics, so the rune swap below is the same on any locale.
+export LC_ALL=C
+fix=$1 busy=$2
+mapfile -t foot < "$fix/claude-idle.txt"
+[ "$busy" = 0 ] || foot[6]=$(cat "$fix/claude-busy-mode-line.txt")
+runes=(ᚬ ᚭ ᚮ ᚯ ᚰ ᚩ ᚫ ᚥ ᚲ)
+i=0
+while :; do
+  frame=$'\033[H'
+  for n in 1 2 3 4 5 6 7 8 9 10; do frame+="worker output line $n"$'\033[K\n'; done
+  for l in "${foot[@]}"; do
+    # Two spaces and a three-byte rune open the status line.
+    case "$l" in *BotOverflow*) l="  ${runes[i % 9]}${l:5}" ;; esac
+    frame+="$l"$'\033[K\n'
+  done
+  printf '%s' "$frame"
+  i=$((i + 1))
+  sleep 0.2
+done
+SH
+  chmod +x "$prog"
+  printf '%s\n' "$prog"
+}
+
+# Starts the private server with one animated pane; 1 when tmux is unusable here.
+animated_footer_server() {  # <dir> <busy:0|1>
+  local dir=$1 busy=$2 prog a b i=0
+  command -v tmux >/dev/null 2>&1 || return 1
+  # tests/lib.sh unsets TMUX; refuse rather than start a pane on whatever
+  # server an inherited TMUX names.
+  [ -z "${TMUX:-}" ] || return 1
+  export TMUX_TMPDIR="$dir/tmux"
+  mkdir -p "$TMUX_TMPDIR"
+  prog=$(animated_footer_pane "$dir")
+  tmux -f /dev/null new-session -d -s fmtest -n fm-anim -x 220 -y 40 \
+    "$prog '$ROOT/tests/fixtures/pane-footer' $busy" 2>/dev/null || return 1
+  tmux set-option -g automatic-rename off 2>/dev/null
+  # The fixture is only evidence if the pane really animates: two captures a
+  # few frames apart must differ, and only in the footer.
+  while [ "$i" -lt 30 ]; do
+    a=$(tmux capture-pane -p -t fmtest:fm-anim -S -40 2>/dev/null)
+    sleep 0.3
+    b=$(tmux capture-pane -p -t fmtest:fm-anim -S -40 2>/dev/null)
+    case "$a" in *BotOverflow*) [ "$a" = "$b" ] || return 0 ;; esac
+    i=$((i + 1))
+  done
+  fail "the animated test pane never changed between captures"
+}
+
+# Only ever the case's own private server: an explicit socket under <dir>.
+animated_footer_stop() {  # <dir>
+  tmux -S "$1/tmux/tmux-$(id -u)/default" kill-server 2>/dev/null || true
+}
+
+test_idle_pane_with_animated_footer_surfaced() {
+  local dir state fakebin out drain_out window sig pid
+  dir=$(make_case animated-footer-idle); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; drain_out="$dir/drain.out"; window="fmtest:fm-anim"
+  (
+    # shellcheck disable=SC2064 # $dir is fixed for this case; expand it now.
+    trap "animated_footer_stop '$dir'" EXIT
+    animated_footer_server "$dir" 0 || { echo "skip: no private tmux server for the animated-footer case"; exit 0; }
+    printf 'window=%s\nkind=ship\n' "$window" > "$state/anim.meta"
+    printf 'working: implementing\n' > "$state/anim.status"
+    sig=$(seen_sig "$state/anim.status"); printf '%s' "$sig" > "$state/.seen-anim_status"
+    # Not provably working: the worker stopped with work it still owes.
+    # Pinned here: earlier cases leave their own verdict exported.
+    FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available' \
+      FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=999 \
+      FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+    pid=$!
+    wait_for_exit "$pid" 150 || fail "an idle pane whose status line animates never went stale"
+    grep -Fx "stale: $window" "$out" >/dev/null || fail "watcher did not print the stale wake for the animated idle pane"
+    FM_STATE_OVERRIDE="$state" "$DRAIN" > "$drain_out" 2>/dev/null || fail "drain after the animated idle stale failed"
+    grep "$(printf '\tstale\t')" "$drain_out" | grep -F "$window" >/dev/null || fail "the animated idle stale was not queued"
+    pass "an idle pane whose status line animates is still surfaced as stale"
+  ) || exit 1
+}
+
+test_busy_pane_with_animated_footer_absorbed() {
+  local dir state fakebin out window sig pid
+  dir=$(make_case animated-footer-busy); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; window="fmtest:fm-anim"
+  (
+    # shellcheck disable=SC2064 # $dir is fixed for this case; expand it now.
+    trap "animated_footer_stop '$dir'" EXIT
+    animated_footer_server "$dir" 1 || { echo "skip: no private tmux server for the animated-footer case"; exit 0; }
+    printf 'window=%s\nkind=ship\n' "$window" > "$state/anim.meta"
+    printf 'working: implementing\n' > "$state/anim.status"
+    sig=$(seen_sig "$state/anim.status"); printf '%s' "$sig" > "$state/.seen-anim_status"
+    # Pinned here: earlier cases leave their own verdict exported.
+    FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available' \
+      FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=999 \
+      FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+    pid=$!
+    # Six complete cycles is twice what an idle pane needs to go stale.
+    wait_cycle "$pid" "$state" 150 6 || fail "watcher surfaced a busy pane whose status line animates: $(cat "$out")"
+    reap "$pid"
+    grep -F "stale:" "$out" >/dev/null && fail "a busy animated pane was reported stale"
+    pass "a busy pane whose status line animates is never reported stale, because the busy footer is still read"
+  ) || exit 1
+}
+
 test_signal_reason_is_actionable_classifier
 test_stale_is_terminal_classifier
 test_scan_captain_relevant_statuses_classifier
@@ -2068,3 +2189,5 @@ test_heartbeat_backstop_surfaces_unsurfaced_status
 test_beacon_stays_fresh_while_absorbing
 test_afk_present_reverts_watcher_to_one_shot
 test_afk_paused_changed_pane_hands_off_plain_stale
+test_idle_pane_with_animated_footer_surfaced
+test_busy_pane_with_animated_footer_absorbed
