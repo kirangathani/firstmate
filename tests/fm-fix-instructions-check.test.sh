@@ -147,6 +147,14 @@ matrix_case C08 allow '' 'fm-authority.sh --help'
 matrix_case C09 allow '' 'echo authorise-crewmate-push'
 matrix_case C10 allow '' 'git push origin fm/t1'
 
+# Rule 4: who drives a worker is the captain's to say.
+matrix_case C11 deny captain-only-control 'captain-driven'
+matrix_case C12 deny captain-only-control '/tmp/fm-t1/crew-bin/firstmate-driven'
+matrix_case C13 deny captain-only-control 'fm-monitor.sh --in-window-exempt t1'
+matrix_case C14 allow '' 'cat docs/captain-driven.md'
+matrix_case C15 allow '' 'tests/fm-captain-driven.test.sh'
+matrix_case C16 allow '' 'fm-monitor.sh --quiet'
+
 MATRIX_TMP="$TMP_ROOT/matrix"
 mkdir -p "$MATRIX_TMP"
 

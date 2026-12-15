@@ -288,6 +288,8 @@ SH
     assert_present "/tmp/fm-$id/crew-bin/crewmate-teardown" "a $kind spawn did not install the teardown shim"
     assert_present "/tmp/fm-$id/crew-bin/crewmate-rename" "a $kind spawn did not install the rename shim"
     assert_present "/tmp/fm-$id/crew-bin/authorise-crewmate-push" "a $kind spawn did not install the push-authority shim"
+    assert_present "/tmp/fm-$id/crew-bin/captain-driven" "a $kind spawn did not install the captain-control shim"
+    assert_present "/tmp/fm-$id/crew-bin/firstmate-driven" "a $kind spawn did not install the hand-back shim"
     assert_contains "$(tr '\037' ' ' < "$log")" "export PATH='/tmp/fm-$id/crew-bin'" "the teardown shim is not put on the pane's PATH"
     assert_contains "$(tr '\037' ' ' < "$log")" "export FM_CREW_ID='$id' FM_CREW_STATE=" "the pane is not told its crew identity for the ownership label"
     out=$(cd "$wt" && "/tmp/fm-$id/crew-bin/crewmate-teardown" 2>&1)

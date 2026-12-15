@@ -382,6 +382,7 @@ Tear down a ship task only after landing is confirmed.
 The captain can also run that same guarded teardown from a worker's own window with `! crewmate-teardown`, which returns his terminal to the pipeline view (`bin/fm-crewmate-teardown.sh`); its verdict arrives like any teardown's.
 `! crewmate-rename <name>` changes only the name the captain sees (`bin/fm-crewmate-rename.sh`); task ids, windows and every target stay as they were.
 `! authorise-crewmate-push` grants that one worker a signed leave to push its own current PR branch, never the default branch, which stays a separate explicit `push-default` grant (docs/configuration.md "Mid-task delivery authority").
+`! captain-driven [<why>]` signs that worker's standing captain-driven record and `! firstmate-driven` clears it (docs/captain-driven.md).
 A teardown refusal is a stop-and-investigate result, never an obstacle to bypass, and it names what to do instead.
 Never force teardown without explicit discard authority.
 After successful teardown, record completion, retain only the configured recent Done history, re-evaluate queued work, and dispatch newly cleared items immediately under the intake dispatch rule.

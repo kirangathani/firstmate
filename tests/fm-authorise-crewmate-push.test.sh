@@ -9,7 +9,9 @@
 # command is typed into that window's shell, which is what a `!` command is: a
 # plain shell child of the harness with the pane's PATH and environment. The
 # worker-visible half is the check command copied out of the generated brief's
-# own rule 1, run in the same window. The worker's own tool call of the shim is
+# own rule 1, run in the same window. `! captain-driven` and `! firstmate-driven`
+# (bin/fm-monitor.sh --in-window-exempt/--in-window-unexempt) are driven through
+# the same live fixture at the end. The worker's own tool call of the shim is
 # put to the PreToolUse hook that same spawn installed.
 #
 # TMUX ISOLATION. An inherited $TMUX selects that server's socket and OUTRANKS
@@ -250,11 +252,75 @@ test_the_grant_is_bound_to_its_branch() {
   pass "authorise-crewmate-push: the grant authorizes its one recorded branch only"
 }
 
+# --- `! captain-driven` and `! firstmate-driven` ------------------------------
+
+RECORD="$H/state/$ID.monitor-exempt"
+FLEET_ENV="env FM_HOME='$H' FM_STATE_OVERRIDE='$H/state' FM_DATA_OVERRIDE='$H/data' FM_CONFIG_OVERRIDE='$H/config' FM_ROOT_OVERRIDE='$ROOT'"
+# What the pipeline view and the sweep say about this task, run inside the
+# fixture server so both resolve its window there.
+view_driving() {
+  type_in bystander "$FLEET_ENV '$ROOT/bin/fm-flow-snapshot.sh' --json --no-ci --task $ID | jq -r '.agents[] | \"driving=\\(.captain_driving)\"'"
+}
+sweep() { type_in bystander "$FLEET_ENV '$ROOT/bin/fm-monitor.sh'"; }
+
+test_captain_driven_refusals_record_nothing() {
+  local out hook payload rc verb
+  hook=$(jq -r '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[0].command][0] // ""' "$WT/.claude/settings.local.json")
+  for verb in captain-driven firstmate-driven; do
+    payload=$(jq -nc --arg c "$verb" '{tool_name:"Bash",tool_input:{command:$c}}')
+    printf '%s' "$payload" | bash -c "$hook" >/dev/null 2>&1; rc=$?
+    expect_code 2 "$rc" "the worker's own tool call of $verb was not refused"
+  done
+  out=$(type_in "fm-$OTHER" captain-driven)
+  assert_contains "$out" "captain-driven: this pane is in crew:fm-$OTHER, not $ID's window" "a different window was not refused"
+  assert_contains "$out" "rc=2" "a different window did not exit 2"
+  out=$(type_in "fm-$ID" "(cd '$TMP_ROOT' && captain-driven)")
+  assert_contains "$out" "not inside a git worktree" "a directory outside the worktree was not refused"
+  mv "$H/config/ci-waiver-secret" "$H/config/away"
+  out=$(type_in "fm-$ID" captain-driven)
+  mv "$H/config/away" "$H/config/ci-waiver-secret"
+  assert_contains "$out" "no signing key at $H/config/ci-waiver-secret" "a home with no key was not refused"
+  assert_contains "$out" "rc=2" "a home with no key did not exit 2"
+  [ "$(printf '%s\n' "$out" | wc -l)" -eq 2 ] || fail "the no-key refusal is not one line: $out"
+  assert_absent "$RECORD" "a refused captain-driven wrote a record"
+  pass "captain-driven: another window, a foreign directory, a missing key and the worker itself are refused and record nothing"
+}
+
+test_captain_driven_shows_everywhere_and_hands_back() {
+  local out
+  assert_contains "$(view_driving)" "driving=false" "precondition: the view already drew the task captain-driven"
+  out=$(type_in "fm-$ID" captain-driven)
+  assert_contains "$out" "rc=0" "the captain's bare command failed"
+  assert_grep "the captain typed ! captain-driven in the worker's window on $(date +%Y-%m-%d)" "$RECORD" "the default reason does not name the captain, the command and the date"
+  assert_contains "$(view_driving)" "driving=true" "the pipeline view does not show the task captain-driven"
+  out=$(sweep)
+  assert_contains "$out" "$ID  CAPTAIN-DRIVEN" "the sweep does not show the task captain-driven"
+  # A hand-back from another window leaves it his.
+  out=$(type_in "fm-$OTHER" firstmate-driven)
+  assert_contains "$out" "rc=2" "a hand-back from another window was not refused"
+  assert_present "$RECORD" "a refused hand-back dropped the record"
+  # Free text, unquoted, replaces the reason and still verifies.
+  out=$(type_in "fm-$ID" "captain-driven pairing on the schema")
+  assert_contains "$out" "rc=0" "a free-text reason was refused"
+  assert_contains "$(sweep)" "pairing on the schema" "the free-text reason did not replace the default"
+  out=$(type_in "fm-$ID" "firstmate-driven extra")
+  assert_contains "$out" "takes no arguments" "firstmate-driven accepted an argument"
+  out=$(type_in "fm-$ID" firstmate-driven)
+  assert_contains "$out" "supervision resumed: $ID" "the hand-back failed"
+  assert_absent "$RECORD" "the hand-back left the record"
+  assert_contains "$(view_driving)" "driving=false" "the pipeline view still shows the task captain-driven"
+  out=$(sweep)
+  assert_contains "$out" "captain-driven 0" "the sweep still counts the task captain-driven"
+  pass "captain-driven: the bare command shows the task as the captain's in the view and the sweep, and firstmate-driven hands it back"
+}
+
 test_worker_cannot_run_it_through_its_tool
 test_refuses_missing_or_mismatched_identity
 test_refuses_a_detached_head
 test_grant_in_window_and_worker_sees_exactly_that_push
 test_the_grant_is_bound_to_its_branch
+test_captain_driven_refusals_record_nothing
+test_captain_driven_shows_everywhere_and_hands_back
 
 test_the_outer_server_survives_the_fixture() {
   local pid

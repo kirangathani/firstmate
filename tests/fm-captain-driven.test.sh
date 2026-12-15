@@ -161,6 +161,23 @@ test_the_signed_record_wins_and_outlives_the_sitting() {
   pass "the captain's signed record is captain-driven on its own, outranks a sitting, and is listed with his reason"
 }
 
+test_handing_back_from_inside_the_window_says_it_is_still_yours() {
+  local dir out
+  dir=$(make_case hand-back)
+  fm_write_meta "$dir/state/task.meta" "window=sess:fm-task" "kind=ship"
+  printf 'record\n' > "$dir/state/task.monitor-exempt"
+  attach "$dir" "sess:fm-task" "$NOW"
+  out=$(FM_ROOT_OVERRIDE="$dir" FM_HOME="$dir" FM_FAKE_TMUX_CLIENTS="$dir/clients" FM_CAPTAIN_DRIVEN_NOW=$NOW \
+    "$ROOT/bin/fm-monitor.sh" --unexempt task 2>&1) || fail "dropping the record failed: $out"
+  assert_contains "$out" "You are still in its window" "the hand-back claimed supervision had resumed while the captain sits in the window"
+  printf 'record\n' > "$dir/state/task.monitor-exempt"
+  : > "$dir/clients"
+  out=$(FM_ROOT_OVERRIDE="$dir" FM_HOME="$dir" FM_FAKE_TMUX_CLIENTS="$dir/clients" FM_CAPTAIN_DRIVEN_NOW=$NOW \
+    "$ROOT/bin/fm-monitor.sh" --unexempt task 2>&1) || fail "dropping the record failed: $out"
+  assert_not_contains "$out" "You are still in its window" "the hand-back named a sitting nobody is in"
+  pass "handing a worker back from inside its window says it stays the captain's until he leaves"
+}
+
 test_an_attached_task_is_captain_driven_without_any_record() {
   local dir
   dir=$(make_case no-record)
@@ -234,6 +251,7 @@ test_a_client_matches_by_index_and_by_window_id
 test_the_grace_ends_the_sitting
 test_a_task_with_no_tmux_window_is_never_attached_driven
 test_the_signed_record_wins_and_outlives_the_sitting
+test_handing_back_from_inside_the_window_says_it_is_still_yours
 test_an_attached_task_is_captain_driven_without_any_record
 test_an_unreadable_client_list_leaves_every_task_supervised
 test_session_start_and_the_sweep_name_a_task_the_captain_is_sitting_in

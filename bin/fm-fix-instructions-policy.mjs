@@ -21,6 +21,10 @@
 //      allowed, since that is how a worker verifies a grant. Like rules 1 and 2
 //      this is a lexical seatbelt for a cooperative worker, not a security
 //      boundary (bin/fm-authority.sh's header owns the trust model).
+//   4. Is it the worker deciding who supervises it - the `captain-driven` or
+//      `firstmate-driven` shim, or the fm-monitor.sh verbs behind them? Code
+//      `captain-only-control`, refused for rule 3's reason and with its limits:
+//      a worker must not suspend its own supervision.
 //
 // Why rule 1 exists. Read bin/fm-nm-attach.sh's header for the measurement: a
 // foreground attach returns `error: wait of 8m0s elapsed` three or four times
@@ -99,7 +103,15 @@ const AUTHORITY_SHIM = "authorise-crewmate-push";
 const AUTHORITY_SCRIPT = "fm-authority.sh";
 const AUTHORITY_MUTATORS = new Set(["grant", "revoke", "in-window-push-pr"]);
 
+const CONTROL_REASON =
+  "who drives this worker is the captain's to say, never the worker's: `captain-driven` and `firstmate-driven` are typed by the captain after `!` in this window. If he asked you to mark it, tell him to type `! captain-driven` (or `! firstmate-driven` to hand you back).";
+
+const CONTROL_SHIMS = new Set(["captain-driven", "firstmate-driven"]);
+const CONTROL_SCRIPT = "fm-monitor.sh";
+const CONTROL_VERBS = new Set(["--in-window-exempt", "--in-window-unexempt"]);
+
 const REASONS = {
+  "captain-only-control": CONTROL_REASON,
   "captain-only-authority": AUTHORITY_REASON,
   "nm-raw-attach": RAW_ATTACH_REASON,
   "fix-instructions-missing":
@@ -188,13 +200,15 @@ function classifyRawAttachNode(position) {
   return deny("nm-raw-attach");
 }
 
-// Rule 3. The shim is refused in any form; the script only for a mutating
-// first word, so `check` and `--help` stay usable.
+// Rules 3 and 4. A shim is refused in any form; its script only for a mutating
+// first word, so `check`, `--help` and a plain sweep stay usable.
 function classifyAuthorityNode(position) {
   const name = basename(position.command.value);
   if (name === AUTHORITY_SHIM) return deny("captain-only-authority");
-  if (name !== AUTHORITY_SCRIPT) return undefined;
+  if (CONTROL_SHIMS.has(name)) return deny("captain-only-control");
   const first = position.words[position.index + 1];
+  if (name === CONTROL_SCRIPT && first && CONTROL_VERBS.has(first.value)) return deny("captain-only-control");
+  if (name !== AUTHORITY_SCRIPT) return undefined;
   if (first && AUTHORITY_MUTATORS.has(first.value)) return deny("captain-only-authority");
   return undefined;
 }

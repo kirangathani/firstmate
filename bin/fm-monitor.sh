@@ -93,6 +93,13 @@
 #   fm-monitor.sh --exempt <id> --reason <why>   sign a standing exemption
 #   fm-monitor.sh --unexempt <id>          drop an exemption
 #   fm-monitor.sh --list-exempt            show standing exemptions
+#   fm-monitor.sh --in-window-exempt <id> [<why>...]   what `! captain-driven` runs
+#   fm-monitor.sh --in-window-unexempt <id>            what `! firstmate-driven` runs
+#       The captain's own route to the two verbs above, typed in the worker's
+#       window through the per-task shims bin/fm-spawn.sh installs. Each proves
+#       the caller is that task (bin/fm-crewmate-lib.sh's
+#       fm_crewmate_verify_caller), then IS --exempt or --unexempt. With no
+#       words, the reason names the captain, the command and the date.
 #   fm-monitor.sh --upstream-wait <id> --reason <what is awaited>
 #                                          run bin/fm-upstream-wait.sh's gate and,
 #                                          only if it passes, sign the wait
@@ -129,6 +136,8 @@ usage: fm-monitor.sh [--quiet]
        fm-monitor.sh --exempt <task-id> --reason "<why>"
        fm-monitor.sh --unexempt <task-id>
        fm-monitor.sh --list-exempt
+       fm-monitor.sh --in-window-exempt <task-id> [<why>...]
+       fm-monitor.sh --in-window-unexempt <task-id>
        fm-monitor.sh --upstream-wait <task-id> --reason "<what is awaited>"
        fm-monitor.sh --upstream-resume <task-id>
        fm-monitor.sh --list-upstream-wait
@@ -136,13 +145,14 @@ EOF
 }
 
 MODE=sweep
+IN_WINDOW=
 ONLY_ATTENTION=0
 TARGET=
 REASON=
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,102p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,109p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --quiet) ONLY_ATTENTION=1; shift ;;
     --list-exempt) MODE=list-exempt; shift ;;
     --exempt)
@@ -154,6 +164,24 @@ while [ "$#" -gt 0 ]; do
     --unexempt)
       [ "$#" -ge 2 ] || { usage; exit 2; }
       MODE=unexempt
+      TARGET=$2
+      shift 2
+      ;;
+    --in-window-exempt)
+      [ "$#" -ge 2 ] || { usage; exit 2; }
+      MODE=exempt
+      IN_WINDOW=captain-driven
+      TARGET=$2
+      shift 2
+      # Everything left is the reason, so it needs no quotes when typed.
+      REASON=$*
+      [ -n "$REASON" ] || REASON="the captain typed ! captain-driven in the worker's window on $(date +%Y-%m-%d)"
+      break
+      ;;
+    --in-window-unexempt)
+      [ "$#" -eq 2 ] || { usage; exit 2; }
+      MODE=unexempt
+      IN_WINDOW=firstmate-driven
       TARGET=$2
       shift 2
       ;;
@@ -205,6 +233,22 @@ require_single_line_reason() {  # <reason>
   esac
 }
 
+# The captain's hand-back while he is still viewing the window: the attached
+# half of fm_captain_driven holds until he leaves it, so say so.
+note_still_attached() {  # <id>
+  fm_captain_attached "$STATE" "$1" || return 0
+  printf 'You are still in its window, so it counts as yours until you leave it or stop typing for %s.\n' \
+    "$(fm_ack_duration "$(fm_captain_driven_grace)")"
+}
+
+if [ -n "$IN_WINDOW" ]; then
+  require_known_task "$TARGET"
+  # shellcheck source=bin/fm-crewmate-lib.sh
+  # shellcheck disable=SC1091
+  . "$SCRIPT_DIR/fm-crewmate-lib.sh"
+  fm_crewmate_verify_caller "$STATE" "$TARGET" "$IN_WINDOW" || exit 2
+fi
+
 # --- exemption verbs ---------------------------------------------------------
 
 case "$MODE" in
@@ -216,9 +260,9 @@ case "$MODE" in
     fi
     require_single_line_reason "$REASON"
     if ! fm_ci_waiver_secret_readable "$SECRET_FILE"; then
-      echo "error: no signing key at $SECRET_FILE, so this exemption cannot be signed." >&2
-      echo "       An unsigned marker would let firstmate or a worker exempt itself from being checked," >&2
-      echo "       so fm-monitor writes nothing instead. Run 'bin/fm-ci-waiver.sh init' first." >&2
+      # An unsigned marker would let firstmate or a worker exempt itself from
+      # being checked, so nothing is written instead.
+      echo "error: no signing key at $SECRET_FILE, so this exemption cannot be signed and nothing was recorded; run 'bin/fm-ci-waiver.sh init' first" >&2
       exit 2
     fi
     SIG=$(fm_ci_waiver_monitor_exempt_token "$TARGET" "$REASON" < "$SECRET_FILE") || SIG=
@@ -245,6 +289,7 @@ case "$MODE" in
     require_known_task "$TARGET"
     if [ ! -f "$(fm_ack_exempt_file "$STATE" "$TARGET")" ]; then
       printf 'no exemption recorded for %s\n' "$TARGET"
+      note_still_attached "$TARGET"
       exit 0
     fi
     rm -f "$(fm_ack_exempt_file "$STATE" "$TARGET")" || {
@@ -252,6 +297,7 @@ case "$MODE" in
       exit 2
     }
     printf 'supervision resumed: %s\n' "$TARGET"
+    note_still_attached "$TARGET"
     exit 0
     ;;
   upstream-wait)
