@@ -26,6 +26,7 @@ A task is captain-driven when either source says so, and the signed record wins 
 
 1. **Signed.** `state/<id>.monitor-exempt` verifies against this home's master key.
    `bin/fm-monitor.sh` owns minting it and the record format; `bin/fm-ack-lib.sh` owns verifying it.
+   The captain mints it himself by typing `! captain-driven` in the worker's window, with an optional reason after it.
 2. **Attached.** A tmux client is viewing the window recorded in `state/<id>.meta` and its last keystroke was inside `FM_CAPTAIN_DRIVEN_GRACE`.
    `bin/fm-captain-driven-lib.sh` owns that reading.
 
@@ -52,6 +53,14 @@ Direct captain intervention in a worker's window is already authoritative under 
 
 It still appears, labelled, in `bin/fm-monitor.sh`'s sweep, in the fleet view's `captain_driving` field, and in the session-start digest's `MONITOR_EXEMPT:` lines.
 A worker firstmate is not watching has to be a blind spot the captain can see, not one he has to remember.
+
+## The in-window commands
+
+`! captain-driven [<why>]` and `! firstmate-driven` are per-task shims `bin/fm-spawn.sh` puts on every ship and scout pane's PATH.
+They run `bin/fm-monitor.sh`'s own `--exempt` and `--unexempt` after `bin/fm-crewmate-lib.sh` proves the pane and worktree are that task's, so they support tmux workers only.
+A bare `! firstmate-driven` drops only the signed record: while the captain is still in the window the attached route holds, and the command says so.
+The worker's own tool call of either is refused as `captain-only-control` (docs/fix-instructions-gate.md).
+A worker launched before the shims existed has neither on its PATH, so firstmate's `--exempt <id> --reason <why>` is the route for it.
 
 ## What keeps running
 
@@ -138,7 +147,7 @@ A task on another backend is simply never attached-driven, and the signed record
 
 ## Resumption
 
-The signed record ends with `bin/fm-monitor.sh --unexempt <id>`.
+The signed record ends with `! firstmate-driven` in the worker's window or `bin/fm-monitor.sh --unexempt <id>`.
 
 The attached reading ends on its own.
 Switching window or detaching ends it immediately, because the client is then viewing something else; `FM_CAPTAIN_DRIVEN_GRACE` (default 600 seconds, the documented constant in `bin/fm-captain-driven-lib.sh`) only covers a window left selected while the captain is away from the keyboard.

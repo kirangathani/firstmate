@@ -61,6 +61,8 @@ bin/fm-monitor.sh --unexempt <task-id>
 bin/fm-monitor.sh --list-exempt
 ```
 
+He can also do it himself by typing `! captain-driven` or `! firstmate-driven` in the worker's window (`docs/captain-driven.md`).
+
 Firstmate may run these on the captain's explicit instruction and must not grant one on its own initiative.
 The reason is required and is signed along with the task id, so it cannot be edited afterwards.
 

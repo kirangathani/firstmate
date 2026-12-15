@@ -1322,14 +1322,16 @@ EOF
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
-# In-window teardown, rename and push authority (bin/fm-crewmate-teardown.sh,
-# bin/fm-crewmate-rename.sh, bin/fm-authority.sh). Every ship or scout pane gets
-# `crewmate-teardown`, `crewmate-rename` and `authorise-crewmate-push` on its
-# PATH, shims for exactly this task, so the captain can type
-# `! crewmate-teardown` (the ordinary guarded teardown, then back to the
-# pipeline view), `! crewmate-rename <name>` (a new display name) or
-# `! authorise-crewmate-push` (a signed grant to push its PR branch) in the
-# worker's prompt. Each script re-proves the pane and worktree are this task's
+# In-window teardown, rename, push authority and captain control
+# (bin/fm-crewmate-teardown.sh, bin/fm-crewmate-rename.sh, bin/fm-authority.sh,
+# bin/fm-monitor.sh). Every ship or scout pane gets `crewmate-teardown`,
+# `crewmate-rename`, `authorise-crewmate-push`, `captain-driven` and
+# `firstmate-driven` on its PATH, shims for exactly this task, so the captain
+# can type `! crewmate-teardown` (the ordinary guarded teardown, then back to
+# the pipeline view), `! crewmate-rename <name>` (a new display name),
+# `! authorise-crewmate-push` (a signed grant to push its PR branch),
+# `! captain-driven [<why>]` (the signed record that he is driving it) or
+# `! firstmate-driven` (dropping that record) in the worker's prompt. Each script re-proves the pane and worktree are this task's
 # before acting. Same ownership and
 # permission rules as the shims above, removed with $TASK_TMP at teardown.
 CREW_BIN=
@@ -1361,6 +1363,21 @@ EOF
 exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-authority.sh") in-window-push-pr $(shell_quote "$ID")
 EOF
   chmod 755 "$CREW_BIN/authorise-crewmate-push"
+  cat > "$CREW_BIN/captain-driven" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window captain control for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! captain-driven [<why>]\` in this window; see bin/fm-monitor.sh.
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-monitor.sh") --in-window-exempt $(shell_quote "$ID") "\$@"
+EOF
+  chmod 755 "$CREW_BIN/captain-driven"
+  cat > "$CREW_BIN/firstmate-driven" <<EOF
+#!/usr/bin/env bash
+# Firstmate in-window hand-back for task $ID, installed by bin/fm-spawn.sh.
+# The captain types \`! firstmate-driven\` in this window; see bin/fm-monitor.sh.
+[ \$# -eq 0 ] || { echo "firstmate-driven takes no arguments" >&2; exit 2; }
+exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-monitor.sh") --in-window-unexempt $(shell_quote "$ID")
+EOF
+  chmod 755 "$CREW_BIN/firstmate-driven"
 fi
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
