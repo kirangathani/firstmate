@@ -216,8 +216,25 @@ Its `record` action writes each decision into the `# Task` section of `data/<tas
 Re-recording the same key rewrites its line and its record block rather than duplicating either, so a revised decision leaves exactly one current statement of itself in both places.
 `record` refuses when the brief is missing or has no `# Task` section, and writes nothing at all in that case, because a decision recorded into the record but not into the intent is exactly the drift this removes.
 
-The subsection carries no HTML marker, unlike the machine-written regions in `bin/fm-brief.sh`.
-The heading is the anchor instead, because `bin/fm-nm-intent.sh` emits this text verbatim into `--intent`, where a marker would be noise the pipeline's own review has to read past.
+The subsection carries no marker in the brief, unlike the machine-written regions in `bin/fm-brief.sh`: the heading is the anchor there, and `bin/fm-nm-intent.sh` adds the markers below when it composes the intent.
+
+### The amendments markers
+
+Amending the intent had a cost nobody saw until it was measured.
+The pipeline resumes after a fix commit, reviewing only the fix, when nothing else about the run changed, and it compared the whole intent string to decide that.
+Every recorded decision changes the string, so every gate round started over on the whole branch.
+Measured 2026-12-15 from the pipeline's own run records: 17 runs had been refused a resume for `intent changed`, and in 16 of them the only difference was the `## Gate decisions` subsection.
+On one 3,491-line PR the repeated reviews were about 6.2 of its 6.7 hours of review.
+
+So `bin/fm-nm-intent.sh` emits that subsection between `<!-- intent-amendments:start -->` and `<!-- intent-amendments:end -->`, and its header owns exactly where they go.
+The captain chose on 2026-12-15 what the pipeline does with them:
+
+- When only the text between the markers changed, the run still resumes, and its review also checks the whole branch against the amendments that changed.
+- When anything outside them changed, the goal itself was rewritten, and the run reviews everything.
+- When there is not exactly one well-formed pair, the whole string is the goal, so the run reviews everything.
+
+The pipeline's half lives in the no-mistakes fork.
+A build without it reads the markers as ordinary intent text and reviews everything, as before, so the two halves can land in either order.
 
 The generated ship brief then requires the worker to:
 

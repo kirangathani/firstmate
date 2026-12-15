@@ -23,6 +23,21 @@
 # decide which of the captain's requirements stop being checked. Output is
 # whitespace-normalized to a single line so it is safe to hand to a CLI flag.
 #
+# THE AMENDMENTS MARKERS. The `## Gate decisions` subsection is emitted between
+#   <!-- intent-amendments:start -->  and  <!-- intent-amendments:end -->
+# so the pipeline can tell "the goal was amended by a decision" from "the goal
+# was rewritten". Every recorded decision changes this string, and a pipeline
+# that compares the whole string starts the next run over on the whole branch
+# instead of resuming after the fix. The markers are added here rather than
+# written into the brief, so a brief amended before they existed gets them too.
+# They are HTML comments because the pipeline quotes this text in the PR
+# description, where a comment does not render. The block runs from its heading
+# to the next `## ` heading or the end of the section, and a section with no
+# decisions is emitted with no markers. A reader must find exactly one pair and
+# otherwise treat the whole string as the goal, since brief text can itself
+# quote a marker. docs/fix-instructions-gate.md "The amendments markers" owns
+# what the pipeline does with them.
+#
 # Usage:
 #   fm-nm-intent.sh <task-id>
 #
@@ -69,11 +84,16 @@ BRIEF="$DATA/$ID/brief.md"
 
 # The brief scaffold (bin/fm-brief.sh) writes `# Task` as its own heading line and
 # every later section as another `# ` heading, so the section is everything
-# between them.
-SECTION=$(awk '
+# between them. The heading is bin/fm-nm-decision.sh's GATE_HEADING.
+SECTION=$(awk -v heading='## Gate decisions' \
+    -v mark_start='<!-- intent-amendments:start -->' \
+    -v mark_end='<!-- intent-amendments:end -->' '
   /^# Task$/ { inside = 1; next }
   inside && /^# / { exit }
+  inside && block && /^## / { print mark_end; block = 0 }
+  inside && $0 == heading { print mark_start; block = 1 }
   inside { print }
+  END { if (block) print mark_end }
 ' "$BRIEF")
 
 # Collapse all whitespace runs to single spaces and trim. A brief Task section is
