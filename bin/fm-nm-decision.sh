@@ -122,9 +122,8 @@ RECORD="$DATA/$ID/decisions.md"
 BRIEF="$DATA/$ID/brief.md"
 
 # The subsection `record` maintains inside the brief's `# Task` section. The
-# heading is the anchor: it carries no HTML marker because bin/fm-nm-intent.sh
-# emits this text verbatim into --intent, where a marker would be noise the
-# pipeline's review has to read past.
+# heading is the anchor, in the brief and for bin/fm-nm-intent.sh, which matches
+# it exactly to put the amendments markers around this subsection in --intent.
 GATE_HEADING='## Gate decisions'
 GATE_LEAD='These were decided at this task'"'"'s validation gates and are part of the goal; the branch must reflect them.'
 

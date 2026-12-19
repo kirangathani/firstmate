@@ -234,6 +234,62 @@ test_decision_record_refuses_without_a_task_section() {
   pass "decision: record refuses when the decision cannot reach the intent"
 }
 
+# --- the amendments markers --------------------------------------------------
+
+MARK_START='<!-- intent-amendments:start -->'
+MARK_END='<!-- intent-amendments:end -->'
+
+# What the pipeline compares between two runs: the intent with the marked block
+# removed and whitespace collapsed.
+goal_only() {
+  printf '%s' "$1" | sed "s/$MARK_START.*$MARK_END//" | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//'
+}
+
+test_recorded_decisions_change_only_the_marked_block() {
+  local home brief before first second
+  home=$(decision_home marks-stable)
+  brief="$home/data/t1/brief.md"
+  before=$(FM_HOME="$home" "$INTENT" t1)
+  assert_not_contains "$before" 'intent-amendments' "an intent with no decisions must carry no markers"
+
+  dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker on every row.' >/dev/null
+  first=$(FM_HOME="$home" "$INTENT" t1)
+  assert_contains "$first" "$MARK_START ## Gate decisions" "the block must open at the subsection heading"
+  assert_contains "$first" "Marker on every row. $MARK_END" "the block must close after the last decision"
+  [ "$(goal_only "$first")" = "$before" ] \
+    || fail "the first decision changed the goal outside the block: $first"
+
+  dec "$home" record t1 --finding F2 --key prefix-kept --requires 'fm- prefix kept.' >/dev/null
+  dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker on the header row.' >/dev/null
+  second=$(FM_HOME="$home" "$INTENT" t1)
+  [ "$second" != "$first" ] || fail "a new and a revised decision must still reach the intent"
+  [ "$(goal_only "$second")" = "$before" ] \
+    || fail "later decisions changed the goal outside the block: $second"
+  [ "$(printf '%s' "$second" | grep -o 'intent-amendments:' | wc -l)" -eq 2 ] \
+    || fail "the intent must carry exactly one pair of markers: $second"
+  assert_no_grep 'intent-amendments' "$brief" "the markers belong to the intent, never to the brief"
+
+  sed -i.bak 's/^Ship the thing the captain asked for\.$/Ship something else entirely./' "$brief"
+  [ "$(goal_only "$(FM_HOME="$home" "$INTENT" t1)")" != "$before" ] \
+    || fail "a rewritten goal must show outside the block"
+  pass "intent: recording a decision changes only the marked amendments block"
+}
+
+test_amendments_block_ends_at_the_next_subsection() {
+  local home out
+  home=$(make_home_with_brief marks-bounded t1 'Ship the parser.
+
+## Gate decisions
+- F1 [k]: The requirement.
+
+## Constraints
+- Keep the existing error codes.')
+  out=$(FM_HOME="$home" "$INTENT" t1)
+  assert_contains "$out" "The requirement. $MARK_END ## Constraints - Keep the existing error codes." \
+    "a subsection after the decisions is part of the goal, so it must stay outside the block"
+  pass "intent: the amendments block ends at the next subsection"
+}
+
 # --- rerun-check is the done gate -------------------------------------------
 
 test_rerun_check_passes_with_no_decisions() {
@@ -661,6 +717,8 @@ test_decision_record_amends_the_task_section
 test_decision_record_rewrites_the_same_key
 test_decision_record_refuses_without_a_task_section
 test_decision_record_when_task_is_the_last_section
+test_recorded_decisions_change_only_the_marked_block
+test_amendments_block_ends_at_the_next_subsection
 test_rerun_check_passes_with_no_decisions
 test_rerun_check_refuses_until_a_fresh_run
 test_rerun_check_refuses_an_unreadable_run
