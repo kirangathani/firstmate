@@ -276,7 +276,6 @@ real_hold() {
   ( cd "$C/repo" && echo seed > seed.txt && git add seed.txt && git commit -qm seed && git checkout -qb "fm/$TASK" )
   cat > "$C/bin/no-mistakes" <<EOF
 #!/usr/bin/env bash
-case " \$* " in *" run --help "*) echo '      --decisions string   JSON Lines file of the task decisions'; exit 0 ;; esac
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then cat "$FIXTURES/axi-status-parked.toon"; exit 0; fi
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = run ]; then sleep "${RH_RUN_SLEEP:-0}"; fi
 exit 0

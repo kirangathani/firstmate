@@ -67,11 +67,6 @@ mkdir -p "$NM_BIN_DIR"
 ATTACH_LOG="$NM_LOG.attach"
 cat > "$NM_BIN_DIR/no-mistakes" <<'SH'
 #!/usr/bin/env bash
-# The attach owner refuses a no-mistakes without the decisions input, so the
-# fake advertises it, as the installed fork's `axi run --help` does.
-case " $* " in
-  *" run --help "*) printf '      --decisions string   JSON Lines file of the task decisions\n'; exit 0 ;;
-esac
 if [ "${2:-}" != answer ]; then
   printf 'cwd=%s argv=%s\n' "$PWD" "$*" >> "$FM_TEST_NM_LOG.attach"
   [ "${2:-}" = run ] && sleep "${FM_TEST_NM_RUN_SLEEP:-0}"

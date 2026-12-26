@@ -98,9 +98,6 @@ exit $attach_rc
 EOF
   echo 0 > "$dir/status.rc"
   chmod +x "$dir/bin/no-mistakes"
-  # The installed fork advertises the decisions input; a case that needs an
-  # older no-mistakes overwrites this.
-  printf '      --decisions string      JSON Lines file of the task decisions\n' > "$dir/help.stdout"
   printf '%s\n' "$dir"
 }
 
@@ -220,7 +217,7 @@ test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag() {
 test_an_older_no_mistakes_runs_without_the_conversation() {
   local dir invocations
   dir=$(make_conversation_case conversation-off)
-  printf '      --decisions string      JSON Lines file of the task decisions\n' > "$dir/help.stdout"
+  : > "$dir/help.stdout"
   CLAUDE_CONFIG_DIR="$dir/claude" run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
   await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
   invocations=$(cat "$dir/invocations")
@@ -260,7 +257,8 @@ test_a_task_with_no_decisions_sends_an_empty_record() {
 test_refuses_a_no_mistakes_without_the_decisions_input() {
   local dir out rc=0
   dir=$(make_case decisions-unsupported "$FIXTURE_TASK" "" 0)
-  : > "$dir/help.stdout"
+  # An older no-mistakes: its help answers, and lists no --decisions.
+  printf '      --conversation string   JSON Lines file of captain/dispatcher turns\n' > "$dir/help.stdout"
   out=$(run_attach "$dir" "$FIXTURE_TASK" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "a no-mistakes without --decisions was used anyway"
   assert_contains "$out" "no 'axi run --decisions' flag" "the refusal must name the missing flag"
@@ -622,8 +620,6 @@ test_a_vanished_tool_still_reports() {
   dir=$(make_case tool-vanishes "$FIXTURE_TASK" "" 0 0)
   cat > "$dir/bin/no-mistakes" <<SH
 #!/usr/bin/env bash
-# The capability probe happens before the hold starts, so answer it and stay.
-case " \$* " in *" --help "*) cat "$dir/help.stdout"; exit 0 ;; esac
 printf '%s\n' "\$*" >> "$dir/invocations"
 find "$dir/bin" -name no-mistakes -delete
 exit 0
@@ -1367,8 +1363,8 @@ test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag
 test_an_older_no_mistakes_runs_without_the_conversation
 test_every_run_carries_the_decisions_record
 test_a_task_with_no_decisions_sends_an_empty_record
-test_refuses_a_no_mistakes_without_the_decisions_input
 test_refuses_a_damaged_decisions_record
+test_refuses_a_no_mistakes_without_the_decisions_input
 test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable
