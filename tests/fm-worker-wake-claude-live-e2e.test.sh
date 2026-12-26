@@ -61,6 +61,7 @@ chmod +x "$LAB/shim/tmux" "$LAB/shim/sqlite3"
 # `axi status` reports the gate in $LAB/status.toon.
 cat > "$LAB/nmbin/no-mistakes" <<SH
 #!/usr/bin/env bash
+case " \$* " in *" run --help "*) echo '      --decisions string   JSON Lines file of the task decisions'; exit 0 ;; esac
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = status ]; then cat "$LAB/status.toon"; exit 0; fi
 if [ "\${1:-}" = axi ] && [ "\${2:-}" = run ]; then sleep "\$(cat "$LAB/run-sleep")"; fi
 exit 0
