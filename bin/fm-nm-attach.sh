@@ -173,11 +173,18 @@
 # THE INTENT SIZE CAP. The pinned intent travels as a base64 git push option,
 # whose limit is 65520 bytes of encoded text - 49140 raw bytes, since base64
 # expands 3 bytes to 4. Over that, this refuses with the exact measured size
-# rather than letting the run fail somewhere downstream. Compaction is NOT done
-# here: the thing to shorten is the brief's own `## Gate decisions` subsection
-# (bin/fm-nm-decision.sh writes it, bin/fm-nm-intent.sh emits it), which is the
-# only part of the intent that grows without bound, and task
-# fm-nm-intent-size-cap-i6 owns doing that.
+# rather than letting the run fail somewhere downstream. The intent is the task
+# text alone, so it no longer grows with every decision.
+#
+# THE DECISIONS TRAVEL AS THEIR OWN INPUT, `axi run --decisions <file>`, built
+# before the hold detaches from data/<task-id>/decisions.md through
+# `bin/fm-nm-decision.sh export`, the one reader of that record's grammar. They
+# are a file, snapshotted by the CLI like the conversation, not a push option,
+# so they have no push-option ceiling. A run is never started without them:
+# this refuses, starting nothing, when the record cannot be exported or the
+# installed no-mistakes has no `--decisions` flag, because a run scored without
+# the captain's decisions is the failure the decision record exists to stop. A
+# task with no decisions sends an empty file, which means "none yet".
 #
 # THE INTENT TRAVELS ON ARGV, and that is bounded on purpose. The follower is
 # this same script re-executed, and the intent is handed to it as one argument,
@@ -327,7 +334,7 @@ if [ "$1" = --follow-internal ]; then
     say "attaching: no-mistakes axi respond $* --wait $WAIT"
     drive=(respond "$@")
   else
-    drive=(run --intent "$1")
+    drive=(run --intent "$1" --decisions "$CAPTURE/decisions.jsonl")
     [ ! -s "$CAPTURE/conversation.note" ] || say "$(cat "$CAPTURE/conversation.note")"
     # The conversation the caller built (bin/fm-nm-conversation.mjs) is handed
     # over only to a no-mistakes that knows the flag: an older one would refuse
@@ -341,7 +348,7 @@ if [ "$1" = --follow-internal ]; then
         say "conversation not passed: this no-mistakes has no --conversation flag"
       fi
     fi
-    say "attaching: no-mistakes axi run --intent <pinned>${conversation:+ --conversation $conversation} --wait $WAIT"
+    say "attaching: no-mistakes axi run --intent <pinned> --decisions $CAPTURE/decisions.jsonl${conversation:+ --conversation $conversation} --wait $WAIT"
   fi
   # While attached, the same worker-owned path reads this task's own run for a
   # reviewer's live question and types it into a captain-driven worker's window
@@ -664,7 +671,7 @@ if [ "$RESPOND" = run ]; then
   B64_GROUPS=$(( (RAW_BYTES + 2) / 3 ))
   B64_BYTES=$(( B64_GROUPS * 4 ))
   if [ "$B64_BYTES" -gt "$INTENT_B64_LIMIT" ]; then
-    die "the pinned intent for $ID is $B64_BYTES bytes base64 ($RAW_BYTES raw), over the $INTENT_B64_LIMIT-byte push-option limit; compact the '## Gate decisions' subsection of $FM_HOME/data/$ID/brief.md, which is the only part of the intent that grows without bound"
+    die "the pinned intent for $ID is $B64_BYTES bytes base64 ($RAW_BYTES raw), over the $INTENT_B64_LIMIT-byte push-option limit; shorten the '# Task' section of $FM_HOME/data/$ID/brief.md with $SCRIPT_DIR/fm-nm-intent.sh $ID --set-from <file>"
   fi
 fi
 
@@ -747,6 +754,11 @@ LOG="$CAPTURE/nm-attach-$(date +%s).log"
 # itself, so the attach log stays empty until the hold has started: a log with
 # bytes in it is the readiness signal the tests wait on before signalling it.
 if [ "$RESPOND" = run ]; then
+  # The decisions, before anything detaches, so a refusal reaches the caller.
+  no-mistakes axi run --help 2>/dev/null | grep -q -- '--decisions' \
+    || die "the installed no-mistakes has no 'axi run --decisions' flag, so this run would be scored without the task's recorded decisions; the run is not started (install the no-mistakes build that takes --decisions)"
+  ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-decision.sh" export "$ID" > "$CAPTURE/decisions.jsonl" ) \
+    || die "could not export the recorded decisions for $ID (see above); the run is not started"
   if command -v node >/dev/null 2>&1; then
     CONVERSATION_NOTE=$(node "$SCRIPT_DIR/fm-nm-conversation.mjs" --task "$ID" --state "$STATE" \
       --data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" --out "$CAPTURE/conversation.jsonl" 2>&1) \

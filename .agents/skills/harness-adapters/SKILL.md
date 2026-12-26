@@ -56,6 +56,11 @@ Every verified primary harness has an empirically validated hook path for the "n
 The exact hook files, commands, validation transcripts, scoping rules, and fail-open tradeoffs are owned by `docs/turnend-guard.md`.
 When changing any primary turn-end hook, validate the real harness behavior in a scratch project or throwaway home before trusting it, then update that doc and the relevant concise fact below.
 
+## Crewmate decisions hooks
+
+`bin/fm-spawn.sh` wires `bin/fm-decisions-inject.sh` into a crewmate's own hooks so the task's decisions record reaches its context: `claude` on every `SessionStart` source plus `UserPromptSubmit`, `codex` on `SessionStart` only and unverified for crewmate worktrees, and `opencode`, `pi` and `grok` not at all.
+`docs/fix-instructions-gate.md` Part E owns the details; verify a harness's event before wiring it.
+
 ## Primary pre-arm (PreToolUse) seatbelt
 
 Every verified primary harness also has a wired PreToolUse-equivalent hook that denies a watcher-arm anti-pattern (shell `&`, truncating pipe, bundling, broad `pkill -f fm-watch`) before it runs.
