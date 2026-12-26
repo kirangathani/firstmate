@@ -587,6 +587,42 @@ spawn_codex_secondmate_launch() {
 # pins both halves of that scope so it cannot be silently dropped or widened.
 # It proves only what fm-spawn emits: codex is not installed here, so that the
 # flag makes the hook fire is an inference, not a measurement.
+test_spawn_wires_the_decisions_hooks() {
+  local rec case_dir home wt grok_home id settings session_cmd prompt_cmd out hooks
+  rec=$(spawn_crewmate claude decisions-claude)
+  IFS='|' read -r case_dir home wt grok_home id <<EOF
+$rec
+EOF
+  : "$case_dir" "$grok_home"
+  settings="$wt/.claude/settings.local.json"
+  session_cmd=$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$settings")
+  prompt_cmd=$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$settings")
+  assert_contains "$session_cmd" 'fm-decisions-inject.sh' "claude SessionStart must run the decisions hook"
+  assert_contains "$prompt_cmd" 'fm-decisions-inject.sh' "claude UserPromptSubmit must run the decisions hook"
+  jq -e '.hooks.SessionStart[0] | has("matcher") | not' "$settings" >/dev/null \
+    || fail "the SessionStart hook must match every source, compact and resume included"
+  # End to end, through the exact command the worker's harness will run, with
+  # no FM_HOME inherited: the hook must find this home's record by itself.
+  FM_HOME="$home" "$ROOT/bin/fm-nm-decision.sh" record "$id" --key spawn-k --requires 'Spawned decision text.' >/dev/null
+  out=$(env -u FM_HOME bash -c "$session_cmd" </dev/null)
+  assert_contains "$out" 'Spawned decision text.' "the session hook did not show the recorded decision"
+  out=$(env -u FM_HOME bash -c "$prompt_cmd" </dev/null)
+  [ -z "$out" ] || fail "the prompt hook repeated a decision the session hook already showed: $out"
+  FM_HOME="$home" "$ROOT/bin/fm-nm-decision.sh" record "$id" --key spawn-k2 --requires 'A later decision.' >/dev/null
+  out=$(env -u FM_HOME bash -c "$prompt_cmd" </dev/null)
+  assert_contains "$out" 'A later decision.' "the prompt hook did not show a decision added after the session started"
+
+  rec=$(spawn_crewmate codex decisions-codex)
+  IFS='|' read -r case_dir home wt grok_home id <<EOF
+$rec
+EOF
+  : "$case_dir" "$home" "$grok_home" "$id"
+  hooks="$wt/.codex/hooks.json"
+  assert_contains "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$hooks")" 'fm-decisions-inject.sh' \
+    "codex SessionStart must run the decisions hook"
+  pass "spawn: claude and codex crewmates show the decisions record from their own hooks"
+}
+
 test_codex_launch_hook_trust_scope() {
   local rec case_dir home wt grok_home id crew_launch sm_launch
   rec=$(spawn_crewmate codex codex-hooktrust)
@@ -752,6 +788,7 @@ test_prefilter_is_a_strict_superset
 test_policy_cli_direct
 test_claude_spawn_wiring
 test_codex_spawn_wiring
+test_spawn_wires_the_decisions_hooks
 test_codex_launch_hook_trust_scope
 test_grok_spawn_wiring
 test_opencode_spawn_wiring

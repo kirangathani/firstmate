@@ -81,8 +81,8 @@ chmod +x "$NM_BIN_DIR/no-mistakes"
 fm_write_meta "$STATE/t1.meta" "window=w:fm-t1" "worktree=$WT" "project=$TMP_ROOT/proj" \
   "harness=claude" "kind=crew" "mode=no-mistakes" "yolo=off"
 
-# The brief the decision recorder amends; its `# Task` section is the pinned
-# intent, so the recorder refuses without one.
+# The brief, whose `# Task` section is the pinned intent; the recorder must
+# leave it untouched.
 mkdir -p "$DATA/t1"
 cat > "$DATA/t1/brief.md" <<'MD'
 # Task
@@ -454,8 +454,10 @@ JSON
     "the record does not carry the settles-only-this-question instruction"
   assert_grep "- outcome: no-change" "$DATA/t1/decisions.md" \
     "an answer that leaves the branch alone was recorded as owing a fresh run"
-  assert_grep "review question q1 answered by the captain" "$DATA/t1/brief.md" \
-    "the answer did not reach the pinned intent the next cold reviewer is scored against"
+  assert_grep "- source: reviewer-question" "$DATA/t1/decisions.md" \
+    "the answer was not recorded as coming from a reviewer question"
+  assert_no_grep "review question q1 answered by the captain" "$DATA/t1/brief.md" \
+    "the answer was written into the task text, which would make the next run start over"
   pass "an answer is recorded and then delivered straight to the reviewer, with no worker in the loop"
 }
 

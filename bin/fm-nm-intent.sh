@@ -11,10 +11,13 @@
 #
 # The source of truth is the `# Task` section of the task's own brief at
 # data/<task-id>/brief.md - the exact text firstmate wrote when it dispatched the
-# work, plus the `## Gate decisions` subsection that bin/fm-nm-decision.sh writes
-# into that same section as decisions are made, so the goal this prints stays the
-# DECIDED goal. Nothing else is consulted; there is no second place to keep in
-# sync.
+# work, or rewrote with --set-from below. Decisions are NOT part of it: they live
+# in data/<task-id>/decisions.md and reach the pipeline as their own input
+# (bin/fm-nm-decision.sh owns why), so this string stays the same across
+# decision rounds and a run whose only change is a new decision can resume. A
+# brief written before that split may still carry a `## Gate decisions`
+# subsection inside `# Task`; it is left out, up to the next `## ` heading, since
+# every line in it is also in the decisions record.
 #
 # The WHOLE Task section is emitted, acceptance criteria and constraints
 # included, not just its first paragraph. That is deliberate: no-mistakes' final
@@ -23,23 +26,18 @@
 # decide which of the captain's requirements stop being checked. Output is
 # whitespace-normalized to a single line so it is safe to hand to a CLI flag.
 #
-# THE AMENDMENTS MARKERS. The `## Gate decisions` subsection is emitted between
-#   <!-- intent-amendments:start -->  and  <!-- intent-amendments:end -->
-# so the pipeline can tell "the goal was amended by a decision" from "the goal
-# was rewritten". Every recorded decision changes this string, and a pipeline
-# that compares the whole string starts the next run over on the whole branch
-# instead of resuming after the fix. The markers are added here rather than
-# written into the brief, so a brief amended before they existed gets them too.
-# They are HTML comments because the pipeline quotes this text in the PR
-# description, where a comment does not render. The block runs from its heading
-# to the next `## ` heading or the end of the section, and a section with no
-# decisions is emitted with no markers. A reader must find exactly one pair and
-# otherwise treat the whole string as the goal, since brief text can itself
-# quote a marker. docs/fix-instructions-gate.md "The amendments markers" owns
-# what the pipeline does with them.
-#
 # Usage:
 #   fm-nm-intent.sh <task-id>
+#   fm-nm-intent.sh <task-id> --set-from <file>
+#
+# --set-from REWRITES the task, for a real change of what the task is (an audit
+# turned into a fix, say), as opposed to a decision within it, which is recorded
+# with bin/fm-nm-decision.sh. It archives the current `# Task` body to
+# data/<task-id>/task-history/<UTC timestamp>.md, replaces it with the file's
+# contents, and prints the new intent. A changed intent rightly makes the next
+# pipeline run review the whole branch again. It refuses, changing nothing, when
+# the brief or its `# Task` section is missing, or the file is empty or still
+# holds the {TASK} placeholder.
 #
 # NOBODY CALLS THIS BY HAND ANYMORE. bin/fm-nm-attach.sh - the one owner of
 # attaching to a run - composes the intent through this script and passes it to
@@ -71,10 +69,20 @@ usage() {
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  "") echo "error: usage: fm-nm-intent.sh <task-id>" >&2; exit 1 ;;
+  ""|-*) echo "error: usage: fm-nm-intent.sh <task-id> [--set-from <file>]" >&2; exit 1 ;;
 esac
 
 ID=$1
+shift
+SET_FROM=
+case "${1:-}" in
+  "") ;;
+  --set-from)
+    [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "error: --set-from requires a file" >&2; exit 1; }
+    SET_FROM=$2
+    ;;
+  *) echo "error: unknown argument: $1" >&2; exit 1 ;;
+esac
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -82,18 +90,46 @@ BRIEF="$DATA/$ID/brief.md"
 
 [ -f "$BRIEF" ] || { echo "error: no brief at $BRIEF; cannot derive the run intent" >&2; exit 1; }
 
+if [ -n "$SET_FROM" ]; then
+  [ -f "$SET_FROM" ] && [ -s "$SET_FROM" ] || { echo "error: $SET_FROM is missing or empty; the task was not changed" >&2; exit 1; }
+  ! grep -qF '{TASK}' "$SET_FROM" || { echo "error: $SET_FROM still holds the {TASK} placeholder; the task was not changed" >&2; exit 1; }
+  grep -qx '# Task' "$BRIEF" || { echo "error: $BRIEF has no '# Task' section to rewrite" >&2; exit 1; }
+  HISTORY="$DATA/$ID/task-history"
+  mkdir -p "$HISTORY"
+  ARCHIVE="$HISTORY/$(date -u '+%Y%m%dT%H%M%SZ').md"
+  awk '/^# Task$/ { inside = 1; next } inside && /^# / { exit } inside { print }' "$BRIEF" > "$ARCHIVE"
+  BRIEF_TMP="$BRIEF.tmp.$$"
+  # The path goes through the environment: awk -v would interpret backslashes in it.
+  NEWBODY="$SET_FROM" awk '
+    !done && /^# Task$/ {
+      print
+      while ((getline line < ENVIRON["NEWBODY"]) > 0) print line
+      print ""
+      skipping = 1; done = 1; next
+    }
+    skipping && /^# / { skipping = 0 }
+    skipping { next }
+    { print }
+  ' "$BRIEF" > "$BRIEF_TMP"
+  mv "$BRIEF_TMP" "$BRIEF"
+  echo "task rewritten; the previous text is in $ARCHIVE" >&2
+  # Recorded decisions override the task text, so any the new task supersedes
+  # must be withdrawn rather than left to contradict it.
+  STANDING=$(grep -c '^- key: ' "$DATA/$ID/decisions.md" 2>/dev/null || true)
+  if [ "${STANDING:-0}" -gt 0 ]; then
+    echo "note: $STANDING recorded decision(s) still stand for $ID and override this new task text wherever they conflict; withdraw any it supersedes with $SCRIPT_DIR/fm-nm-decision.sh withdraw $ID --key <key> --requires <why>" >&2
+  fi
+fi
+
 # The brief scaffold (bin/fm-brief.sh) writes `# Task` as its own heading line and
 # every later section as another `# ` heading, so the section is everything
-# between them. The heading is bin/fm-nm-decision.sh's GATE_HEADING.
-SECTION=$(awk -v heading='## Gate decisions' \
-    -v mark_start='<!-- intent-amendments:start -->' \
-    -v mark_end='<!-- intent-amendments:end -->' '
+# between them, less any legacy `## Gate decisions` subsection.
+SECTION=$(awk '
   /^# Task$/ { inside = 1; next }
   inside && /^# / { exit }
-  inside && block && /^## / { print mark_end; block = 0 }
-  inside && $0 == heading { print mark_start; block = 1 }
-  inside { print }
-  END { if (block) print mark_end }
+  inside && legacy && /^## / { legacy = 0 }
+  inside && $0 == "## Gate decisions" { legacy = 1; next }
+  inside && !legacy { print }
 ' "$BRIEF")
 
 # Collapse all whitespace runs to single spaces and trim. A brief Task section is

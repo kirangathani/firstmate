@@ -64,8 +64,8 @@
 # FIRSTMATE ANSWERS THE REVIEWER DIRECTLY, AND THE WORKER IS NOT IN THE LOOP.
 # Captain's ruling of 2026-09-15: "the answer need to GO DIRECTLY TO THE REVIEWER
 # otherwise we are passing it through a middleman which is a waste of time". So
-# `answer` records the decision through bin/fm-nm-decision.sh - which is what
-# carries it into the pinned intent the next cold reviewer is scored against -
+# `answer` records the decision through bin/fm-nm-decision.sh - whose record
+# every later run receives as its decisions input -
 # and then runs the fork's own `no-mistakes axi answer` itself. No steer is
 # composed, the worker is never told, and no `resolved` line is owed by anyone.
 #
@@ -621,7 +621,7 @@ EOF
   # untouched unless it says otherwise, so no-change is the default and no fresh
   # run is owed for it.
   "$DECISION_BIN" record "$id" \
-    --finding "$qid" --key "$qid" --step review --outcome "$outcome" \
+    --finding "$qid" --key "$qid" --step review --outcome "$outcome" --source reviewer-question \
     --requires "review question $qid answered by the $who: '$ans' - this settles only that question" \
     || { echo "error: the answer could not be recorded, so it was not delivered either" >&2; exit 1; }
   printf 'recorded: %s (key %s, outcome %s)\n' "$("$DECISION_BIN" path "$id")" "$qid" "$outcome"

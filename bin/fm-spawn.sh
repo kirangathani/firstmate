@@ -1293,6 +1293,10 @@ mkdir -p "$STATE"
 STATE_REAL=$(cd "$STATE" && pwd -P)
 TURNEND="$STATE_REAL/$ID.turn-ended"
 FIXCHECK="$FM_ROOT/bin/fm-fix-instructions-check.sh"
+# The decisions record reaches the worker's context through its own hooks
+# (bin/fm-decisions-inject.sh owns why and what each mode prints). The home is
+# embedded because a crewmate pane carries no FM_HOME of its own.
+DECISIONS_INJECT="FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-decisions-inject.sh") $(shell_quote "$ID")"
 
 # Scout promotion seatbelt (docs/scout-guard.md). A scout's harness hooks also
 # carry bin/fm-scout-guard.sh with this task's meta and home baked in, so while
@@ -1422,7 +1426,7 @@ if [ "$KIND" != secondmate ]; then
       SCOUT_CLAUDE_HOOK=
       [ "$KIND" != scout ] || SCOUT_CLAUDE_HOOK=",{\"matcher\":\"Bash|Edit|Write|MultiEdit|NotebookEdit\",\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$SCOUT_CMD --claude")\"}]}"
       cat > "$WT/.claude/settings.local.json" <<EOF
-{"attribution":{"commit":"","pr":"","sessionUrl":false},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch '$TURNEND'"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$(json_escape "$FIXCHECK") --claude"}]}$SCOUT_CLAUDE_HOOK]}}
+{"attribution":{"commit":"","pr":"","sessionUrl":false},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch '$TURNEND'"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"$(json_escape "$DECISIONS_INJECT session")"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"$(json_escape "$DECISIONS_INJECT prompt")"}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$(json_escape "$FIXCHECK") --claude"}]}$SCOUT_CLAUDE_HOOK]}}
 EOF
       exclude_path '.claude/settings.local.json'
       ;;
@@ -1550,11 +1554,15 @@ EOF
       # more strongly: on codex-cli 0.172.0 (2026-12-02) a probe hook logging
       # every PreToolUse never fired from an untrusted folder even with
       # --dangerously-bypass-hook-trust (docs/scout-guard.md "Coverage").
+      # The decisions SessionStart entry is the same shape as the primary's
+      # verified one (harness-adapters: codex 0.144.4, source=startup, stdout
+      # reaches the model) and carries the same caveat; codex compaction and
+      # per-prompt injection are not wired because neither is verified.
       SCOUT_CODEX_HOOK=
       [ "$KIND" != scout ] || SCOUT_CODEX_HOOK=",{\"matcher\":\"Bash|apply_patch\",\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$SCOUT_CMD")\",\"timeout\":10}]}"
       mkdir -p "$WT/.codex"
       cat > "$WT/.codex/hooks.json" <<EOF
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash -lc 'payload=\$(cat 2>/dev/null || true); [ -n \"\$payload\" ] || exit 0; printf \"%s\" \"\$payload\" | $(json_escape "$(shell_quote "$FIXCHECK")")'","timeout":10}]}$SCOUT_CODEX_HOOK]}}
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"$(json_escape "$DECISIONS_INJECT session")","timeout":10}]}],"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash -lc 'payload=\$(cat 2>/dev/null || true); [ -n \"\$payload\" ] || exit 0; printf \"%s\" \"\$payload\" | $(json_escape "$(shell_quote "$FIXCHECK")")'","timeout":10}]}$SCOUT_CODEX_HOOK]}}
 EOF
       exclude_path '.codex/hooks.json'
       ;;
