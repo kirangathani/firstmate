@@ -181,14 +181,13 @@
 # `bin/fm-nm-decision.sh export`, the one reader of that record's grammar. They
 # are a file, snapshotted by the CLI like the conversation, not a push option,
 # so they have no push-option ceiling. A run is never started without them:
-# this refuses, starting nothing, when the record cannot be exported or when
-# `axi run --help` answers without listing `--decisions` (an older no-mistakes).
-# The flag is always passed, unlike --conversation, which is dropped for a
-# no-mistakes that lacks it; so when the help cannot be read at all, the CLI
-# itself still rejects an unknown flag and starts nothing, although the hold
-# then reports it less clearly. A run scored without the captain's decisions is
-# the failure the decision record exists to stop. A task with no decisions sends
-# an empty file, which means "none yet".
+# this refuses, starting nothing, when the record cannot be exported, and the
+# flag is always passed, unlike --conversation, which is dropped for a
+# no-mistakes that lacks it. So a no-mistakes without `--decisions` rejects the
+# unknown flag itself and starts nothing. It is not probed for in advance:
+# every extra no-mistakes call is visible to the callers that count them. A run
+# scored without the captain's decisions is the failure the decision record
+# exists to stop. A task with no decisions sends an empty file, meaning none yet.
 #
 # THE INTENT TRAVELS ON ARGV, and that is bounded on purpose. The follower is
 # this same script re-executed, and the intent is handed to it as one argument,
@@ -675,7 +674,7 @@ if [ "$RESPOND" = run ]; then
   B64_GROUPS=$(( (RAW_BYTES + 2) / 3 ))
   B64_BYTES=$(( B64_GROUPS * 4 ))
   if [ "$B64_BYTES" -gt "$INTENT_B64_LIMIT" ]; then
-    die "the pinned intent for $ID is $B64_BYTES bytes base64 ($RAW_BYTES raw), over the $INTENT_B64_LIMIT-byte push-option limit; shorten the '# Task' section of $FM_HOME/data/$ID/brief.md with $SCRIPT_DIR/fm-nm-intent.sh $ID --set-from <file>"
+    die "the pinned intent for $ID is $B64_BYTES bytes base64 ($RAW_BYTES raw), over the $INTENT_B64_LIMIT-byte push-option limit; shorten the '# Task' section of $FM_HOME/data/$ID/brief.md with $SCRIPT_DIR/fm-nm-intent.sh $ID --set-from <file> (decisions, and any legacy '## Gate decisions' subsection, are not part of it)"
   fi
 fi
 
@@ -759,10 +758,6 @@ LOG="$CAPTURE/nm-attach-$(date +%s).log"
 # bytes in it is the readiness signal the tests wait on before signalling it.
 if [ "$RESPOND" = run ]; then
   # The decisions, before anything detaches, so a refusal reaches the caller.
-  RUN_HELP=$(no-mistakes axi run --help 2>/dev/null || true)
-  if [ -n "$RUN_HELP" ] && ! printf '%s\n' "$RUN_HELP" | grep -q -- '--decisions'; then
-    die "the installed no-mistakes has no 'axi run --decisions' flag, so this run would be scored without the task's recorded decisions; the run is not started (install the no-mistakes build that takes --decisions)"
-  fi
   ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-decision.sh" export "$ID" > "$CAPTURE/decisions.jsonl" ) \
     || die "could not export the recorded decisions for $ID (see above); the run is not started"
   if command -v node >/dev/null 2>&1; then

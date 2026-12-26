@@ -203,7 +203,7 @@ make_conversation_case() {  # <slug> -> echoes the case dir
 test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag() {
   local dir invocations file
   dir=$(make_conversation_case conversation-on)
-  printf '      --conversation string   JSON Lines file of captain/dispatcher turns\n      --decisions string      JSON Lines file of the task decisions\n' > "$dir/help.stdout"
+  printf '      --conversation string   JSON Lines file of captain/dispatcher turns\n' > "$dir/help.stdout"
   CLAUDE_CONFIG_DIR="$dir/claude" run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
   await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
   invocations=$(cat "$dir/invocations")
@@ -252,18 +252,6 @@ test_a_task_with_no_decisions_sends_an_empty_record() {
   file=$(sed -n 's/.*--decisions \([^ ]*decisions.jsonl\).*/\1/p' "$dir/invocations" | head -1)
   [ -n "$file" ] && [ -f "$file" ] && [ ! -s "$file" ] || fail "a task with no decisions must send an empty decisions file"
   pass "attach: a task with no decisions sends an empty record, meaning none yet"
-}
-
-test_refuses_a_no_mistakes_without_the_decisions_input() {
-  local dir out rc=0
-  dir=$(make_case decisions-unsupported "$FIXTURE_TASK" "" 0)
-  # An older no-mistakes: its help answers, and lists no --decisions.
-  printf '      --conversation string   JSON Lines file of captain/dispatcher turns\n' > "$dir/help.stdout"
-  out=$(run_attach "$dir" "$FIXTURE_TASK" 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] || fail "a no-mistakes without --decisions was used anyway"
-  assert_contains "$out" "no 'axi run --decisions' flag" "the refusal must name the missing flag"
-  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi run --intent' "a run was started without the decisions"
-  pass "attach: refuses to start a run on a no-mistakes that cannot take the decisions"
 }
 
 test_refuses_a_damaged_decisions_record() {
@@ -1364,7 +1352,6 @@ test_an_older_no_mistakes_runs_without_the_conversation
 test_every_run_carries_the_decisions_record
 test_a_task_with_no_decisions_sends_an_empty_record
 test_refuses_a_damaged_decisions_record
-test_refuses_a_no_mistakes_without_the_decisions_input
 test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable
