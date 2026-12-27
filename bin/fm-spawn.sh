@@ -213,6 +213,8 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-ci-waiver-lib.sh"
 # shellcheck source=bin/fm-testing-skip-lib.sh
 . "$SCRIPT_DIR/fm-testing-skip-lib.sh"
+# shellcheck source=bin/fm-task-env-lib.sh
+. "$SCRIPT_DIR/fm-task-env-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -1192,89 +1194,6 @@ if [ "$KIND" != secondmate ]; then
   exclude_path '.fm-task'
 fi
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
-# create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
-# later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
-# targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
-#
-# Ownership, checked before anything is written into the root: /tmp/fm-<id> is a
-# predictable path under a world-writable sticky directory, so another local user
-# can pre-create it. The spawn refuses when it is already there as a symlink, or
-# already there owned by somebody else, rather than writing through a path it does
-# not control. -e and -O both FOLLOW a symlink, so the -L test is the one that
-# actually rejects a planted link, and it is asked first for that reason. The guard
-# covers EVERY spawn, not only a --local-skip one: writing this task's Go temp
-# through a link somebody else chose is wrong on its own terms, and for the shim
-# installed below - which goes at the FRONT of a worker's PATH - it would be code
-# execution as this user. It refuses outright and never falls back to another path:
-# fm-teardown.sh removes exactly $TASK_TMP and the PATH export names exactly that
-# directory, so a silent fallback would strand both.
-TASK_TMP="/tmp/fm-$ID"
-if [ -L "$TASK_TMP" ] || { [ -e "$TASK_TMP" ] && [ ! -O "$TASK_TMP" ]; }; then
-  echo "error: refusing to use $TASK_TMP as this task's temp root: it already exists as a symlink or is not owned by this user, so nothing written under it can be trusted" >&2
-  exit 1
-fi
-mkdir -p "$TASK_TMP/gotmp"
-
-# --local-skip enforcement. A brief that merely ASKS a worker not to run the
-# pipeline is probabilistic - the agent decides, and agents do not reliably
-# decide - so the skip is made mechanical instead: a shim directory goes on the
-# front of the worker's PATH holding a `no-mistakes` executable that refuses to
-# be the real one.
-#
-# Scope: the shim lives under this task's own temp root, and the only thing that
-# puts it on a PATH is the export sent into this task's pane below. It is never
-# written to a shell rc file and never exported by this process, so it cannot
-# reach another task's worker or the captain's own shell, and fm-teardown.sh
-# removes it with the rest of $TASK_TMP.
-#
-# Exit status: the shim exits 0, deliberately. A non-zero exit reads to an agent
-# as a broken toolchain, and the repair it would reach for - reinstalling
-# no-mistakes, hunting for another copy, or restarting the shared daemon that
-# serves every other lane - is far more damaging than the skip itself. Exiting 0
-# with a message that names the flag and points straight at push-and-PR keeps the
-# worker on the intended path instead of into a repair loop.
-#
-# Permissions: this directory is not the inert scratch space the sibling gotmp dir
-# is - it goes at the FRONT of an agent's PATH and shadows a real tool by name, so
-# it is created mode 700 and nobody else can swap the shim after it is written. The
-# temp root it sits under was validated for symlinks and ownership above, before
-# anything was written there.
-#
-# Streams: the shim prints the same message on stdout AND stderr. Exit 0 paired
-# with empty stdout is the worst combination for a machine reader - a worker
-# running `no-mistakes axi run --json` and parsing stdout would see nothing plus a
-# success status, and could read that as a pipeline that ran and passed.
-SKIP_BIN=
-if [ "$LOCAL_SKIP" = on ]; then
-  SKIP_BIN="$TASK_TMP/skip-bin"
-  mkdir -p "$SKIP_BIN"
-  chmod 700 "$SKIP_BIN"
-  cat > "$SKIP_BIN/no-mistakes" <<EOF
-#!/usr/bin/env bash
-# Firstmate local-testing skip shim for task $ID, installed by bin/fm-spawn.sh.
-# Not the real no-mistakes; see that script's --local-skip contract.
-emit_skip_notice() {
-cat <<'MSG'
-no-mistakes is intentionally disabled for this task.
-
-The captain dispatched it with --local-skip, so the local validation pipeline is
-switched off by design. Nothing is broken: this is not a missing install, not a
-PATH problem, and not a daemon fault, and there is nothing here to diagnose,
-repair, reinstall, or work around. Do not look for another copy of no-mistakes,
-do not install one, and do not touch the shared daemon.
-
-Go straight to delivery instead: commit your work, push your branch, open the PR
-with gh-axi, and report done exactly as your instructions say.
-MSG
-}
-emit_skip_notice
-emit_skip_notice >&2
-exit 0
-EOF
-  chmod 755 "$SKIP_BIN/no-mistakes"
-fi
 
 # Per-harness turn-end hook: a file that touches state/<id>.turn-ended when the
 # agent finishes a turn. Worktree-resident hooks are kept out of git's view so
@@ -1301,88 +1220,22 @@ DECISIONS_INJECT="FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/
 # Scout promotion seatbelt (docs/scout-guard.md). A scout's harness hooks also
 # carry bin/fm-scout-guard.sh with this task's meta and home baked in, so while
 # the meta says kind=scout a write outside the scout's lab is refused before it
-# runs; bin/fm-promote.sh flipping the meta is what lifts it. The scout pane
-# also gets `promote-to-crewmate` on its PATH, a shim for exactly this task's
-# promotion, so the captain can authorize it from the window by typing
-# `! promote-to-crewmate` - a `!` command never reaches the agent's tool hooks,
-# while the agent's own call of it is refused by the guard. Same ownership and
-# permission rules as the --local-skip shim above: it lives under this task's
-# validated temp root, mode 700, removed with it at teardown.
-SCOUT_BIN=
+# runs; bin/fm-promote.sh flipping the meta is what lifts it. The scout pane's
+# `promote-to-crewmate` shim is installed with the others below.
 SCOUT_ARGV_JSON=null
 if [ "$KIND" = scout ]; then
-  SCOUT_BIN="$TASK_TMP/scout-bin"
-  mkdir -p "$SCOUT_BIN"
-  chmod 700 "$SCOUT_BIN"
-  cat > "$SCOUT_BIN/promote-to-crewmate" <<EOF
-#!/usr/bin/env bash
-# Firstmate scout promotion for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! promote-to-crewmate\` in this window; see docs/scout-guard.md.
-exec env FM_PROMOTE_IN_WINDOW=1 FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-promote.sh") $(shell_quote "$ID")
-EOF
-  chmod 755 "$SCOUT_BIN/promote-to-crewmate"
   SCOUTCHECK="$FM_ROOT/bin/fm-scout-guard.sh"
   SCOUT_HOME_REAL=$(cd "$FM_HOME" && pwd -P)
   SCOUT_CMD="$(shell_quote "$SCOUTCHECK") --meta $(shell_quote "$STATE_REAL/$ID.meta") --home $(shell_quote "$SCOUT_HOME_REAL")"
   SCOUT_ARGV_JSON="[\"$(json_escape "$SCOUTCHECK")\",\"--meta\",\"$(json_escape "$STATE_REAL/$ID.meta")\",\"--home\",\"$(json_escape "$SCOUT_HOME_REAL")\"]"
 fi
-# In-window teardown, rename, push authority and captain control
-# (bin/fm-crewmate-teardown.sh, bin/fm-crewmate-rename.sh, bin/fm-authority.sh,
-# bin/fm-monitor.sh). Every ship or scout pane gets `crewmate-teardown`,
-# `crewmate-rename`, `authorise-crewmate-push`, `captain-driven` and
-# `firstmate-driven` on its PATH, shims for exactly this task, so the captain
-# can type `! crewmate-teardown` (the ordinary guarded teardown, then back to
-# the pipeline view), `! crewmate-rename <name>` (a new display name),
-# `! authorise-crewmate-push` (a signed grant to push its PR branch),
-# `! captain-driven [<why>]` (the signed record that he is driving it) or
-# `! firstmate-driven` (dropping that record) in the worker's prompt. Each script re-proves the pane and worktree are this task's
-# before acting. Same ownership and
-# permission rules as the shims above, removed with $TASK_TMP at teardown.
-CREW_BIN=
-if [ "$KIND" != secondmate ]; then
-  CREW_BIN="$TASK_TMP/crew-bin"
-  mkdir -p "$CREW_BIN"
-  chmod 700 "$CREW_BIN"
-  cat > "$CREW_BIN/crewmate-teardown" <<EOF
-#!/usr/bin/env bash
-# Firstmate in-window teardown for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! crewmate-teardown\` in this window; see bin/fm-crewmate-teardown.sh.
-[ \$# -eq 0 ] || { echo "crewmate-teardown takes no arguments" >&2; exit 2; }
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_DATA_OVERRIDE=$(shell_quote "$DATA") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-crewmate-teardown.sh") $(shell_quote "$ID")
-EOF
-  chmod 755 "$CREW_BIN/crewmate-teardown"
-  cat > "$CREW_BIN/crewmate-rename" <<EOF
-#!/usr/bin/env bash
-# Firstmate in-window rename for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! crewmate-rename <new-name>\` in this window; see bin/fm-crewmate-rename.sh.
-[ \$# -eq 1 ] || { echo "usage: crewmate-rename <new-name>" >&2; exit 2; }
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") $(shell_quote "$FM_ROOT/bin/fm-crewmate-rename.sh") $(shell_quote "$ID") "\$1"
-EOF
-  chmod 755 "$CREW_BIN/crewmate-rename"
-  cat > "$CREW_BIN/authorise-crewmate-push" <<EOF
-#!/usr/bin/env bash
-# Firstmate in-window push authority for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! authorise-crewmate-push\` in this window; see bin/fm-authority.sh.
-[ \$# -eq 0 ] || { echo "authorise-crewmate-push takes no arguments" >&2; exit 2; }
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-authority.sh") in-window-push-pr $(shell_quote "$ID")
-EOF
-  chmod 755 "$CREW_BIN/authorise-crewmate-push"
-  cat > "$CREW_BIN/captain-driven" <<EOF
-#!/usr/bin/env bash
-# Firstmate in-window captain control for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! captain-driven [<why>]\` in this window; see bin/fm-monitor.sh.
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-monitor.sh") --in-window-exempt $(shell_quote "$ID") "\$@"
-EOF
-  chmod 755 "$CREW_BIN/captain-driven"
-  cat > "$CREW_BIN/firstmate-driven" <<EOF
-#!/usr/bin/env bash
-# Firstmate in-window hand-back for task $ID, installed by bin/fm-spawn.sh.
-# The captain types \`! firstmate-driven\` in this window; see bin/fm-monitor.sh.
-[ \$# -eq 0 ] || { echo "firstmate-driven takes no arguments" >&2; exit 2; }
-exec env FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") $(shell_quote "$FM_ROOT/bin/fm-monitor.sh") --in-window-unexempt $(shell_quote "$ID")
-EOF
-  chmod 755 "$CREW_BIN/firstmate-driven"
-fi
+# The per-task temp root and every in-window command shim the task's kind is
+# eligible for (crewmate-teardown, crewmate-rename, authorise-crewmate-push,
+# captain-driven, firstmate-driven, promote-to-crewmate, and the --local-skip
+# no-mistakes refusal). bin/fm-task-env-lib.sh owns them and the pane export
+# lines below, because bin/fm-task-env.sh restores the same set on every
+# relaunch, resume and reboot recovery.
+fm_task_env_install "$ID" "$KIND" "$LOCAL_SKIP" || exit 1
 # The commit-msg hook, carrying both authorship-time checks: AI attribution in
 # the message (docs/attribution-gate.md) and a merge resolution that deletes
 # content one side introduced (docs/merge-resolution-gate.md). Installed for
@@ -1762,58 +1615,17 @@ if [ "$KIND" = secondmate ]; then
   sq_home=$(shell_quote "$PROJ_ABS")
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_HOME=$sq_home $LAUNCH"
 fi
-# Export GOTMPDIR into the crewmate's pane shell so the agent and every child
-# process (go build, go test, ...) inherit it. Sent before the launch command so
-# the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
-sleep 0.3
-# The tracked .claude/settings.json points the status line at
-# bin/fm-statusline.sh, which composes beneath the operator's own status line.
-# A crewmate or scout worktree is a plain git worktree: it carries that tracked
-# wiring but has no config/ and no state/, so there is no file there to read.
-# Forwarding the DISPATCHING home's setting is what carries a DELIBERATE per-home
-# choice into the worker window; a worker that inherits no export still falls back
-# to the operator's own user-level status line on its own, so absent or empty
-# exports nothing and costs nothing (docs/configuration.md "Status-line
-# composition"). Secondmates are excluded on purpose - they run with their own
-# FM_HOME and inherit the setting as a real config file through
-# FM_INHERITABLE_CONFIG, which must stay authoritative for them.
-STATUSLINE_BASE=
-if [ "$KIND" != secondmate ] && [ -f "$CONFIG/statusline-base" ]; then
-  IFS= read -r STATUSLINE_BASE 2>/dev/null < "$CONFIG/statusline-base" || true
-  STATUSLINE_BASE=${STATUSLINE_BASE#"${STATUSLINE_BASE%%[![:space:]]*}"}
-  STATUSLINE_BASE=${STATUSLINE_BASE%"${STATUSLINE_BASE##*[![:space:]]}"}
-fi
-if [ -n "$STATUSLINE_BASE" ]; then
-  spawn_send_text_line "$T" "export FM_STATUSLINE_BASE=$(shell_quote "$STATUSLINE_BASE")"
+# The task's environment goes into the pane shell before the launch command, so
+# the agent and every process it starts inherit it: GOTMPDIR, the forwarded
+# status-line base, the crew identity, and the shim directories on PATH. The
+# lines come from bin/fm-task-env-lib.sh, which bin/fm-task-env.sh replays on
+# every relaunch; the brief sleep after each lets the export land.
+while IFS= read -r task_env_line <&3; do
+  spawn_send_text_line "$T" "$task_env_line"
   sleep 0.3
-fi
-# Who drives this worker, for its own status line (bin/fm-statusline.sh): the
-# task id and the dispatching home's state dir, under names of their own so the
-# pane never reads as a firstmate home. Secondmates have a home of their own.
-if [ "$KIND" != secondmate ]; then
-  spawn_send_text_line "$T" "export FM_CREW_ID=$(shell_quote "$ID") FM_CREW_STATE=$(shell_quote "$STATE_REAL")"
-  sleep 0.3
-fi
-# The in-window teardown shim goes on first, so the --local-skip shim below stays
-# the frontmost PATH entry and the last PATH export, as it was before this one.
-if [ -n "$CREW_BIN" ]; then
-  spawn_send_text_line "$T" "export PATH=$(shell_quote "$CREW_BIN"):\$PATH"
-  sleep 0.3
-fi
-# Prepend the --local-skip shim to the pane shell's own PATH, so the agent and
-# every process it starts resolve `no-mistakes` to the shim. Sent before the
-# launch command so the environment is already in place when the agent starts.
-if [ -n "$SKIP_BIN" ]; then
-  spawn_send_text_line "$T" "export PATH=$(shell_quote "$SKIP_BIN"):\$PATH"
-  sleep 0.3
-fi
-# A scout pane resolves `promote-to-crewmate` to this task's own shim, so the
-# captain's `! promote-to-crewmate` in the window promotes exactly this task.
-if [ -n "$SCOUT_BIN" ]; then
-  spawn_send_text_line "$T" "export PATH=$(shell_quote "$SCOUT_BIN"):\$PATH"
-  sleep 0.3
-fi
+done 3<<EOF_TASK_ENV
+$(fm_task_env_lines "$ID" "$KIND")
+EOF_TASK_ENV
 spawn_send_literal "$T" "$LAUNCH"
 sleep 0.3
 spawn_send_key "$T" Enter
