@@ -284,6 +284,7 @@ After spawning, confirm the worker is processing the brief, handle any trust dia
 A persistent secondmate is recorded in the secondmate registry and runtime state, never as a backlog work item.
 
 Steer a worker with short single-line messages through fail-closed `fm-send`, issued as its own Monitor rather than a shell command; put long instructions in a file.
+Before relaying a decision or redirection, record it with `bin/fm-nm-decision.sh record --source firstmate-conversation`, since that record, not the brief, is where the worker and every pipeline run read decisions; a real change of what the task is rewrites `# Task` with `bin/fm-nm-intent.sh <id> --set-from <file>` instead (`docs/fix-instructions-gate.md` Part C).
 A secondmate's routed reply returns through status or a document pointer, not by firstmate peeking into its chat.
 Supervise all live work under section 8.
 
@@ -350,7 +351,7 @@ An ask-user finding of severity `info` or `suggestion` is answered by the worker
 While the captain drives a worker, its own hold wakes that worker's own window through `bin/fm-worker-wake.sh` for its returns and its reviewer's questions, the watcher neither peeks at, polls, nor types into it, and firstmate is not woken, and the worker puts those findings and questions to him there, keeping the keyed line only as a record (`docs/captain-driven.md`).
 Send the same worker one exact decision naming the decision key, step, action, affected finding IDs, instructions where needed, and exact response command; a decided review finding is one the worker implements and commits itself before re-attaching, never a fix response (`docs/fix-instructions-gate.md` "Who does each part at a review gate").
 Require the matching `resolved` event, forbid `--yes`, and require the worker to keep driving each returned hold until completion or a genuinely new escalation.
-A recorded decision amends that task's pinned intent, so a gate round that produced any decision changing the branch ends with a fresh run scored against the decided goal rather than a separate end-of-run check that each decision survived, while a decision recorded as changing nothing is listed and owes no run.
+Every run receives the task's decisions record as its own input, so a gate round that produced any decision changing the branch ends with a fresh run scored against the decided goal rather than a separate end-of-run check that each decision survived, while a decision recorded as changing nothing is listed and owes no run.
 There is no round cap and none may be added anywhere; a worker filing a persistent finding as a follow-up backlog item after a couple of rounds is its own convention, a normal outcome, and never reported as a failure.
 Resume fleet supervision immediately after the decision lands.
 

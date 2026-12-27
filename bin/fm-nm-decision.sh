@@ -19,21 +19,32 @@
 # --intent, which was written before any decision existed and therefore always
 # describes the pre-decision state.
 #
-# THE FIX IS TO MOVE THE INTENT, NOT TO AUDIT THE DIFF. A stale --intent is the
-# root cause, and it costs more than the reverted-decision case: a re-run and a
-# final review scored against a goal the captain has since changed can also fail
-# code that correctly matches the DECIDED goal. So `record` amends the task's
-# pinned intent in place - it writes the decision into the `# Task` section of
-# data/<task-id>/brief.md, under a `## Gate decisions` subsection - and
-# bin/fm-nm-intent.sh, which reads that whole section and remains the one owner
-# of "what is the intent", emits it on the very next call with no second reader
-# and nothing to keep in sync. The worker then starts a fresh run on the amended
-# intent, and THAT run's review is the mechanical proof that the branch and the
-# decided goal agree. It also re-reviews whatever the later auto-fix steps
-# (test, document, lint) changed, which nothing else in the pipeline does.
+# THE DECISIONS ARE THEIR OWN INPUT, NOT PART OF THE INTENT (captain's design,
+# 2026-12-26). The original fix wrote each decision into the brief's `# Task`
+# section, so `--intent` described the decided goal. It also changed `--intent`
+# on every decision, and the pipeline starts over on the whole branch whenever
+# the intent changes: 16 of 17 refused resumes measured on 2026-12-15 differed
+# only in those decision lines. So the task text and the decisions now travel
+# separately. `--intent` is the task text alone (bin/fm-nm-intent.sh), and this
+# record is the only place decisions live. bin/fm-nm-attach.sh hands the whole
+# record to every run as `axi run --decisions`, through `export` below, so the
+# reviewer is told each decision and that decisions override the task text, and
+# a run whose only change is a new decision can resume instead of starting over.
+# The crewmate sees the same record through the hooks bin/fm-decisions-inject.sh
+# serves. A fresh run after every `change` decision is still what proves the
+# branch and the decided goal agree (`rerun-check`); it is now a cheap resumed
+# run, not a full re-review.
+#
+# ONE WRITER COMMAND, WHOEVER RECEIVES THE DECISION. Firstmate records the
+# decisions and redirections it relays; a captain-driven crewmate records what
+# the captain tells it in its window; bin/fm-nm-questions.sh records each answer
+# to a reviewer question. `record` takes a lock where flock(1) exists, so two of
+# them recording at once cannot lose either decision.
 #
 # Usage:
-#   fm-nm-decision.sh record <task-id> --finding <id> --key <key> --requires <text> [--step <step>] [--outcome change|no-change] [--fixed "<finding ids>"]
+#   fm-nm-decision.sh record <task-id> --key <key> --requires <text> [--finding <id>] [--source <source>] [--step <step>] [--outcome change|no-change] [--fixed "<finding ids>"]
+#   fm-nm-decision.sh export <task-id>
+#   fm-nm-decision.sh withdraw <task-id> --key <key> --requires <why>
 #   fm-nm-decision.sh rerun-check <task-id>
 #   fm-nm-decision.sh list <task-id>
 #   fm-nm-decision.sh path <task-id>
@@ -41,26 +52,38 @@
 #   fm-nm-decision.sh reverted <task-id> --finding <id> --evidence <text>    (optional diagnostic)
 #   fm-nm-decision.sh check <task-id>                                        (optional diagnostic)
 #
-#   record       records one decision AND amends the brief's `# Task` section
-#                with `- <finding> [<key>]: <requires>`. Run it at the moment the
-#                decision is submitted to the gate, not later from memory.
-#                Re-recording the same key rewrites that line and that decision's
-#                block rather than duplicating either, so a revised decision
-#                leaves one current statement of itself in both places. Refuses
-#                when the brief is missing or has no `# Task` section, because a
-#                decision that cannot reach the intent is the failure this exists
-#                to prevent. Also stores the no-mistakes run id current at the
-#                moment of recording, which is what rerun-check compares.
+#   record       records one decision, as one block of data/<task-id>/decisions.md.
+#                Run it at the moment the decision is made or relayed, not later
+#                from memory. Re-recording the same key (or the same finding)
+#                replaces that decision's block rather than duplicating it, so a
+#                revised decision leaves one current statement of itself.
+#                `--requires` is what the decision requires, in concrete checkable
+#                terms; use the captain's own words wherever he gave them.
+#                `--finding` defaults to the key, for a decision no finding raised.
+#                `--source` says where it came from: gate (the default, a decision
+#                on a review finding), reviewer-question, firstmate-conversation,
+#                or captain-in-window. Also stores the no-mistakes run id current
+#                at the moment of recording, which is what rerun-check compares.
 #                `--outcome no-change` declares that the answer leaves the branch
 #                exactly as it is - "no change", "already decided at <key>", a
 #                documentation wording accepted as written - so no fresh run is
-#                owed for it. A no-change decision is annotated `(no-change)` in
-#                both the record and the brief line, so a reviewer can see why no
-#                re-run followed. `--outcome change` is the default and keeps the
+#                owed for it. `--outcome change` is the default and keeps the
 #                original behavior. `--fixed "<ids>"` names the finding ids this
 #                round submitted a fix for; `--outcome no-change` is REFUSED when
 #                the recorded finding is among them, because a round that changed
 #                code for a finding cannot also claim the branch is untouched.
+#   withdraw     removes one decision from the record, for a decision a later one
+#                or a rewritten task has made obsolete, and appends the removed
+#                block with the reason (`--requires`) and time to
+#                data/<task-id>/decisions-withdrawn.md, so nothing is lost. The
+#                next run sees the key as withdrawn. Refuses an unknown key.
+#   export       prints the record as JSON Lines, one object per decision:
+#                {"key","text","source","outcome","finding","recorded_at"}, the
+#                shape `no-mistakes axi run --decisions` takes. No record, or one
+#                with no decisions, prints nothing and exits 0. A block missing
+#                its key or requires line, or a key that repeats, exits 1 naming
+#                it and prints nothing, because a run handed half the decisions
+#                is worse than a run refused.
 #   rerun-check  the done gate. Exit 0 only when every recorded CHANGE decision
 #                was recorded during a run OLDER than the most recent one, which
 #                is what proves a fresh run scored the branch against the amended
@@ -119,13 +142,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 RECORD="$DATA/$ID/decisions.md"
-BRIEF="$DATA/$ID/brief.md"
 
-# The subsection `record` maintains inside the brief's `# Task` section. The
-# heading is the anchor, in the brief and for bin/fm-nm-intent.sh, which matches
-# it exactly to put the amendments markers around this subsection in --intent.
-GATE_HEADING='## Gate decisions'
-GATE_LEAD='These were decided at this task'"'"'s validation gates and are part of the goal; the branch must reflect them.'
+# Where a decision came from. Order matters only for the usage text.
+SOURCES='gate reviewer-question firstmate-conversation captain-in-window'
 
 FINDING=
 KEY=
@@ -134,6 +153,7 @@ EVIDENCE=
 STEP=
 OUTCOME=change
 FIXED=
+SOURCE=gate
 
 need_value() {
   [ "$2" -gt 1 ] || { echo "error: $1 requires a value" >&2; exit 2; }
@@ -148,6 +168,7 @@ while [ "$#" -gt 0 ]; do
     --step) need_value "$1" "$#"; STEP=$2; shift 2 ;;
     --outcome) need_value "$1" "$#"; OUTCOME=$2; shift 2 ;;
     --fixed) need_value "$1" "$#"; FIXED=$2; shift 2 ;;
+    --source) need_value "$1" "$#"; SOURCE=$2; shift 2 ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -175,15 +196,18 @@ case "$ACTION" in
     ;;
 
   record)
-    [ -n "$FINDING" ] || { echo "error: record requires --finding <id>" >&2; exit 2; }
     [ -n "$KEY" ] || { echo "error: record requires --key <decision-key>" >&2; exit 2; }
     [ -n "$REQUIRES" ] || { echo "error: record requires --requires <what the decision required, in concrete checkable terms>" >&2; exit 2; }
     case "$OUTCOME" in
       change|no-change) ;;
       *) echo "error: --outcome must be change or no-change, got: $OUTCOME" >&2; exit 2 ;;
     esac
-    FINDING=$(one_line "$FINDING")
+    case " $SOURCES " in
+      *" $SOURCE "*) ;;
+      *) echo "error: --source must be one of: $SOURCES; got: $SOURCE" >&2; exit 2 ;;
+    esac
     KEY=$(one_line "$KEY")
+    FINDING=$(one_line "${FINDING:-$KEY}")
     REQUIRES=$(one_line "$REQUIRES")
 
     # A round that submitted a fix for this finding changed the branch, so it
@@ -197,75 +221,22 @@ case "$ACTION" in
       done
     fi
 
-    # The brief line carries the outcome only when it is no-change: that is the
-    # case a reviewer has to be able to explain (why no re-run followed), and the
-    # line is emitted verbatim into --intent, where a "(change)" on every other
-    # line would be noise the pipeline's own review reads past.
-    if [ "$OUTCOME" = no-change ]; then
-      BRIEF_LINE="- $FINDING [$KEY] (no-change): $REQUIRES"
-    else
-      BRIEF_LINE="- $FINDING [$KEY]: $REQUIRES"
-    fi
-
-    # Refuse before writing anything. A decision recorded into a record but not
-    # into the intent is exactly the drift this script exists to remove, so half
-    # an amendment must never be the outcome.
-    [ -f "$BRIEF" ] || { echo "error: no brief at $BRIEF; a decision amends the task's pinned intent, and there is no intent to amend" >&2; exit 2; }
-    grep -qx '# Task' "$BRIEF" || { echo "error: $BRIEF has no '# Task' section, so a decision has nowhere to land; bin/fm-nm-intent.sh reads the intent from that section" >&2; exit 2; }
-
-    BRIEF_TMP="$BRIEF.tmp.$$"
-    awk -v heading="$GATE_HEADING" -v lead="$GATE_LEAD" -v key="$KEY" \
-        -v newline="$BRIEF_LINE" '
-      function out(s) { print s; blank = (s == "") }
-      # Blank lines inside the Task section are held back and re-emitted only
-      # when a further line follows, so a trailing blank never lands between the
-      # existing decision lines and the one being appended.
-      function emit(s) { while (pending > 0) { out(""); pending-- } out(s) }
-      # True only for a line this subsection owns:
-      # "- <finding-id> [<key>]: ..." or "- <finding-id> [<key>] (no-change): ...",
-      # with nothing but the finding id before the bracket, so a `[<key>]` that
-      # appears inside some other decision'"'"'s requires text is never rewritten.
-      # Matching both shapes is what lets a decision be re-recorded with a
-      # different outcome and still leave exactly one line behind.
-      function is_key_line(s,   p, rest) {
-        if (substr(s, 1, 2) != "- ") return 0
-        p = index(s, " [" key "]")
-        if (p == 0) return 0
-        if (index(substr(s, 3, p - 3), " ") != 0) return 0
-        rest = substr(s, p + length(key) + 3)
-        return (substr(rest, 1, 2) == ": " || substr(rest, 1, 2) == " (")
-      }
-      function flush() {
-        if (emitted) return
-        emitted = 1
-        pending = 0
-        if (!seen) { out(""); out(heading); out(lead) }
-        if (!replaced) out(newline)
-      }
-      !intask && $0 == "# Task" { intask = 1; out($0); next }
-      intask && $0 == "" { pending++; next }
-      intask && /^# / { flush(); out(""); intask = 0; out($0); next }
-      intask && $0 == heading { seen = 1; emit($0); next }
-      intask && seen && is_key_line($0) {
-        if (!replaced) { emit(newline); replaced = 1 }
-        next
-      }
-      intask { emit($0); next }
-      { out($0) }
-      END { if (intask) flush() }
-    ' "$BRIEF" > "$BRIEF_TMP"
-    mv "$BRIEF_TMP" "$BRIEF"
-
     mkdir -p "$DATA/$ID"
+    # One recorder at a time: firstmate and a crewmate can both record for the
+    # same task, and the rewrite below is read-modify-write.
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>"$RECORD.lock"
+      flock 9
+    fi
     if [ ! -e "$RECORD" ]; then
       cat > "$RECORD" <<EOF
-# Gate decisions - $ID
+# Decisions - $ID
 
-Written by bin/fm-nm-decision.sh. One block per decision submitted at a
-no-mistakes gate, with what it required and the run it was recorded during.
-Each decision is also written into the \`# Task\` section of this task's brief,
-which is where the pipeline's own \`--intent\` comes from; see that script's
-header and upstream no-mistakes issue #591 for why.
+Written by bin/fm-nm-decision.sh, the only writer. One block per decision, with
+what it requires, where it came from, and the run it was recorded during. This
+record, not the brief, is where decisions live: the crewmate and every
+no-mistakes run read it. See that script's header and upstream no-mistakes
+issue #591 for why.
 EOF
     fi
     RUN_ID=$(current_run_id)
@@ -293,6 +264,7 @@ EOF
       printf -- '- finding: %s\n' "$FINDING"
       printf -- '- key: %s\n' "$KEY"
       printf -- '- outcome: %s\n' "$OUTCOME"
+      printf -- '- source: %s\n' "$SOURCE"
       printf -- '- step: %s\n' "$(one_line "${STEP:-unrecorded}")"
       printf -- '- recorded: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
       printf -- '- run: %s\n' "${RUN_ID:-unknown}"
@@ -300,7 +272,79 @@ EOF
       printf -- '- state: pending\n'
       printf -- '- evidence: (none yet)\n'
     } >> "$RECORD"
-    printf 'recorded: %s (%s, %s) in %s and in the pinned intent at %s\n' "$FINDING" "$KEY" "$OUTCOME" "$RECORD" "$BRIEF"
+    printf 'recorded: %s (%s, %s, %s) in %s\n' "$FINDING" "$KEY" "$SOURCE" "$OUTCOME" "$RECORD"
+    ;;
+
+  withdraw)
+    [ -n "$KEY" ] || { echo "error: withdraw requires --key <decision-key>" >&2; exit 2; }
+    [ -n "$REQUIRES" ] || { echo "error: withdraw requires --requires <why the decision no longer holds>" >&2; exit 2; }
+    if [ ! -f "$RECORD" ] || ! grep -qxF -- "- key: $KEY" "$RECORD"; then
+      echo "error: no decision with key $KEY is recorded in $RECORD" >&2
+      exit 2
+    fi
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>"$RECORD.lock"
+      flock 9
+    fi
+    WITHDRAWN="$DATA/$ID/decisions-withdrawn.md"
+    [ -e "$WITHDRAWN" ] || printf '# Withdrawn decisions - %s\n\nWritten by bin/fm-nm-decision.sh withdraw. Each block is a decision removed from decisions.md, with why.\n' "$ID" > "$WITHDRAWN"
+    RECORD_TMP="$RECORD.tmp.$$"
+    awk -v keyline="- key: $KEY" -v out="$WITHDRAWN.block.$$" '
+      function flush(   i) {
+        if (n == 0) return
+        if (drop) { for (i = 1; i <= n; i++) print blk[i] > out }
+        else { for (i = 1; i <= n; i++) print blk[i] }
+        n = 0; drop = 0
+      }
+      /^## / { flush(); blk[++n] = $0; inblock = 1; next }
+      inblock { blk[++n] = $0; if ($0 == keyline) drop = 1; next }
+      { print }
+      END { flush() }
+    ' "$RECORD" > "$RECORD_TMP"
+    {
+      printf '\n'
+      sed -e '/^$/d' "$WITHDRAWN.block.$$"
+      printf -- '- withdrawn: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+      printf -- '- withdrawn-because: %s\n' "$(one_line "$REQUIRES")"
+    } >> "$WITHDRAWN"
+    unlink "$WITHDRAWN.block.$$"
+    mv "$RECORD_TMP" "$RECORD"
+    printf 'withdrawn: %s from %s (kept in %s)\n' "$KEY" "$RECORD" "$WITHDRAWN"
+    ;;
+
+  export)
+    [ -f "$RECORD" ] || exit 0
+    command -v jq >/dev/null 2>&1 || { echo "error: export needs jq, which is not installed" >&2; exit 1; }
+    # One tab-separated row per block. Every field was written through
+    # one_line, so no value holds a tab or a newline. A block written before
+    # --outcome or --source existed reads as change and gate, the meaning it had.
+    ROWS=$(awk '
+      function emit() {
+        if (!inblock) return
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", key, requires, source, outcome, finding, recorded, heading
+      }
+      /^## / { emit(); inblock = 1; heading = substr($0, 4); key = ""; requires = ""; source = "gate"; outcome = "change"; finding = ""; recorded = ""; next }
+      !inblock { next }
+      /^- key: / { key = substr($0, 8) }
+      /^- requires: / { requires = substr($0, 13) }
+      /^- source: / { source = substr($0, 11) }
+      /^- outcome: / { outcome = substr($0, 12) }
+      /^- finding: / { finding = substr($0, 12) }
+      /^- recorded: / { recorded = substr($0, 13) }
+      END { emit() }
+    ' "$RECORD")
+    BAD=$(printf '%s\n' "$ROWS" | awk -F '\t' 'NF && ($1 == "" || $2 == "") { print $7 }')
+    if [ -n "$BAD" ]; then
+      echo "error: $RECORD has a decision block with no key or no requires line: $(printf '%s' "$BAD" | tr '\n' ' ')" >&2
+      exit 1
+    fi
+    DUP=$(printf '%s\n' "$ROWS" | awk -F '\t' 'NF { if (seen[$1]++) print $1 }')
+    if [ -n "$DUP" ]; then
+      echo "error: $RECORD records these keys more than once: $(printf '%s' "$DUP" | tr '\n' ' ')" >&2
+      exit 1
+    fi
+    [ -n "$ROWS" ] || exit 0
+    printf '%s\n' "$ROWS" | jq -cR 'split("\t") | {key: .[0], text: .[1], source: .[2], outcome: .[3], finding: .[4], recorded_at: .[5]}'
     ;;
 
   rerun-check)

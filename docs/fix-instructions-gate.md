@@ -1,7 +1,7 @@
 # Carrying worker context into no-mistakes gate agents
 
 This document is the authoritative human-readable contract for the mechanisms that carry a crewmate's own context through a no-mistakes run, and for the gate that makes the sanctioned attach command the only one available.
-`bin/fm-fix-instructions-policy.mjs` owns every refusal decision, `bin/fm-fix-instructions-check.sh` is only its harness transport, `bin/fm-nm-attach.sh` owns attaching to a run, `bin/fm-nm-intent.sh` owns the run intent string, and `bin/fm-nm-decision.sh` owns the durable gate-decision record and the amendment that carries each decision into that intent.
+`bin/fm-fix-instructions-policy.mjs` owns every refusal decision, `bin/fm-fix-instructions-check.sh` is only its harness transport, `bin/fm-nm-attach.sh` owns attaching to a run, `bin/fm-nm-intent.sh` owns the run intent string, `bin/fm-nm-decision.sh` owns the decisions record every run and every crewmate reads, and `bin/fm-decisions-inject.sh` shows that record to the crewmate.
 `bin/fm-brief.sh` is the one place that instructs a worker to use them.
 
 ## The problem
@@ -176,8 +176,9 @@ If the flag is ever removed or fails to apply, this section and the enforcement'
 
 `bin/fm-nm-intent.sh` is the ONE owner of the `--intent` string.
 It prints the `# Task` section of `data/<task-id>/brief.md`, whitespace-normalized to a single line.
-That section includes the `## Gate decisions` subsection Part C writes into it, so the intent tracks the decided goal rather than the goal as first dispatched.
-Nothing else is consulted, so there is no second copy to keep in sync.
+Decisions are not part of it: they travel as their own input (Part C), so the intent stays the same across decision rounds.
+A brief written before that split may still carry a `## Gate decisions` subsection inside `# Task`; it is left out, since every line in it is also in the decisions record.
+`--set-from <file>` rewrites the task itself and archives the old text, for a real change of task.
 
 The generated no-mistakes ship brief no longer emits that command.
 It names `bin/fm-nm-attach.sh` (Part D), which composes the intent through this owner itself:
@@ -200,47 +201,40 @@ That is deliberate: the pipeline's final review step scores the diff against the
 It refuses loudly (exit 1, nothing on stdout) when the brief is missing, has no `# Task` section content, or still carries an unreplaced `{TASK}` placeholder.
 A silent empty intent would be worse than a stop.
 
-## Part C: a gate decision amends the pinned intent
+## Part C: decisions are their own input
 
 Upstream issue #591 documents this sequence on `v1.40.0`: an operator answered three ask-user findings through the supported `--action fix` path with guidance in `--instructions` and no `--yes`; the gate recorded them resolved and applied them; a later step's auto-fix in the same run reverted all three and added a contract test pinning one reversal in place; the pipeline's final review step then passed with 0 findings and reported the PR ready.
 
 The reporter's diagnosis, which firstmate takes as the design fact: decisions recorded at a gate are treated as input to the step that raised them, not as constraints on later steps, and the final review evaluates against `--intent`, which was written before any decision existed and therefore always describes the pre-decision state.
 
-The stale `--intent` is the root cause, and it costs more than the reverted-decision case that exposed it.
-A run scored against a goal the captain has since changed can fail code that correctly matches the DECIDED goal, which is the more expensive half: the pipeline then spends fix rounds undoing a decision the captain made.
-So the fix moves the intent rather than auditing the diff after the fact.
+A run scored against a goal the captain has since changed can also fail code that correctly matches the DECIDED goal, which is the more expensive half: the pipeline then spends fix rounds undoing a decision the captain made.
+So every later run has to be told every decision.
 
-`bin/fm-nm-decision.sh` owns the durable record at `data/<task-id>/decisions.md`, alongside the task's brief and report, so it survives worktree teardown the same way they do.
-Its `record` action writes each decision into the `# Task` section of `data/<task-id>/brief.md`, under a `## Gate decisions` subsection, as one `- <finding> [<key>]: <requires>` line.
-`bin/fm-nm-intent.sh` emits that whole section and stays the one owner of the intent string, so the amendment reaches the pipeline on the very next call with no second reader and nothing to keep in sync.
-Re-recording the same key rewrites its line and its record block rather than duplicating either, so a revised decision leaves exactly one current statement of itself in both places.
-`record` refuses when the brief is missing or has no `# Task` section, and writes nothing at all in that case, because a decision recorded into the record but not into the intent is exactly the drift this removes.
+### Why decisions no longer go into the intent
 
-The subsection carries no marker in the brief, unlike the machine-written regions in `bin/fm-brief.sh`: the heading is the anchor there, and `bin/fm-nm-intent.sh` adds the markers below when it composes the intent.
+The first fix wrote each decision into the brief's `# Task` section, so `--intent` described the decided goal.
+It also changed `--intent` on every decision, and the pipeline resumes after a fix commit, reviewing only the fix, only while the intent is unchanged.
+Measured 2026-12-15 from the pipeline's own run records: 17 runs had been refused a resume for `intent changed`, and in 16 of them the only difference was the decision lines.
+On one 3,491-line PR the repeated full reviews were about 6.2 of its 6.7 hours of review.
+An interim design marked the decision lines inside the intent; the captain replaced it on 2026-12-26 with the design below, which carries decisions as structured data instead of parsing them out of text.
 
-### The amendments markers
+### The design
 
-Amending the intent had a cost nobody saw until it was measured.
-The pipeline resumes after a fix commit, reviewing only the fix, when nothing else about the run changed, and it compared the whole intent string to decide that.
-Every recorded decision changes the string, so every gate round started over on the whole branch.
-Measured 2026-12-15 from the pipeline's own run records: 17 runs had been refused a resume for `intent changed`, and in 16 of them the only difference was the `## Gate decisions` subsection.
-On one 3,491-line PR the repeated reviews were about 6.2 of its 6.7 hours of review.
-
-So `bin/fm-nm-intent.sh` emits that subsection between `<!-- intent-amendments:start -->` and `<!-- intent-amendments:end -->`, and its header owns exactly where they go.
-The captain chose on 2026-12-15 what the pipeline does with them:
-
-- When only the text between the markers changed, the run still resumes, and its review also checks the whole branch against the amendments that changed.
-- When anything outside them changed, the goal itself was rewritten, and the run reviews everything.
-- When there is not exactly one well-formed pair, the whole string is the goal, so the run reviews everything.
-
-The pipeline's half lives in the no-mistakes fork.
-A build without it reads the markers as ordinary intent text and reviews everything, as before, so the two halves can land in either order.
+- `data/<task-id>/brief.md` holds the task text in `# Task`, and `--intent` is that text alone (Part B).
+- `data/<task-id>/decisions.md` holds every decision, and `bin/fm-nm-decision.sh` is its only writer and its only reader of the block grammar; its header owns the record format, the sources, and the lock that keeps two writers from losing a decision.
+- Whoever receives a decision records it: firstmate for the decisions and redirections it relays, a captain-driven crewmate for what the captain tells it in its window, and `bin/fm-nm-questions.sh` for each answer to a reviewer question.
+- `bin/fm-nm-attach.sh` hands the whole record to every run as `no-mistakes axi run --decisions <file>`, JSON Lines from `bin/fm-nm-decision.sh export`, and refuses to start a run when the record cannot be exported or the installed no-mistakes has no `--decisions` flag.
+- The no-mistakes fork owns what the pipeline does with that input: the reviewer prompt lists the decisions in their own section and states that they override the task text, and a run whose only change since the last one is a decision resumes, reviewing the fix commits plus the whole branch against the decisions that were added, changed, or withdrawn.
+  The JSON shape each line carries is `bin/fm-nm-decision.sh`'s `export`.
+- The crewmate sees the same record through its own harness hooks, `bin/fm-decisions-inject.sh`, wired by `bin/fm-spawn.sh`: every session start shows every decision, and every prompt shows what changed since it last looked (Part E).
+- A real change of what the task is, as opposed to a decision within it, rewrites `# Task` through `bin/fm-nm-intent.sh <task-id> --set-from <file>`, which archives the old text; a changed intent rightly makes the next run review the whole branch.
+- Decisions override the task text, so a decision that a later one or a rewritten task makes obsolete is removed with `bin/fm-nm-decision.sh withdraw`, which keeps it on file with the reason; `--set-from` names the decisions still standing so none silently contradicts the new task.
 
 The generated ship brief then requires the worker to:
 
 1. `record` each decision at the moment it is submitted, with the finding id, the decision key, and what the decision required in concrete, checkable terms.
 2. Start a fresh run with the same attach command once a run in which any `change` decision was recorded reaches its outcome.
-   That run's review is the mechanical proof that the branch and the decided goal agree, and it is also the only thing that re-reviews whatever the later auto-fix steps (test, document, lint) changed.
+   That run is what proves the branch and the decided goal agree, and it is also the only thing that re-reviews whatever the later auto-fix steps (test, document, lint) changed; with the fork's half it resumes rather than starting over.
 3. Pass `rerun-check` before reporting done.
    It exits 0 only when every recorded `change` decision was recorded during a run older than the most recent one, and exits 1 both when such a decision is still waiting for that re-run and when the current run id cannot be read at all.
 
@@ -319,9 +313,8 @@ The detached half is this same script re-executed and the intent is handed to it
 An argv payload dies at its threshold rather than degrading, which is why firstmate normally keeps growing payloads off argv entirely; it is safe here only because the cap is enforced before the exec and leaves 2.7x of headroom.
 `tests/fm-nm-attach.test.sh` measures the real limit at run time and asserts the cap stays under it, so a later cap raise cannot silently cross it.
 
-The refusal names the measured size and points at the brief's own `## Gate decisions` subsection, which is the only part of the intent that grows without bound.
-**Compaction is deliberately not implemented here**; task `fm-nm-intent-size-cap-i6` owns it.
-This is the refusal only.
+The refusal names the measured size and points at `bin/fm-nm-intent.sh --set-from`, which shortens the task text.
+Decisions no longer travel in the intent, so it no longer grows with every gate round.
 
 ## The outcome class: a decision that changes nothing owes no run
 
@@ -334,8 +327,7 @@ So `record` takes an explicit outcome class.
 `--outcome no-change` declares that the answer keeps the branch exactly as it is, and `rerun-check` then lists that decision without counting it as a decision owed a re-run.
 A block written before the flag existed carries no outcome line and is read as `change`, so an old record keeps its old meaning.
 
-Both the record block and the brief's `## Gate decisions` line carry the annotation, as `- <finding> [<key>] (no-change): <requires>`, so a reviewer reading the PR can see why no re-run followed that round.
-Only the no-change case is annotated: the line is emitted verbatim into `--intent`, where a `(change)` on every other line would be noise the pipeline's own review has to read past.
+The record block carries the outcome, and `export` hands it to every run, so the reviewer can see why no re-run followed that round.
 
 The flag cannot launder a code change.
 `record` takes `--fixed "<finding ids>"`, the findings that round submitted a fix for, and REFUSES `--outcome no-change` for a finding named there, writing nothing at all in that case.
@@ -349,7 +341,7 @@ The guard is against the ordinary mistake, not against a worker that misreports 
 The generated ship brief hands the worker two further rules, both aimed at the same cost:
 
 - An ask-user finding of severity `info` or `suggestion` is the worker's own to answer, choosing the option that keeps the recorded decisions and the brief's `# Task` section true, recorded under its own name with the outcome class above, and listed in the PR description under `Decisions taken by the worker (info severity)`.
-  An info finding that re-raises a decision already in `## Gate decisions` is answered by citing that key and recorded `--outcome no-change`.
+  An info finding that re-raises a decision already in the decisions record is answered by citing that key and recorded `--outcome no-change`.
   Security, credential, and data-loss findings escalate at any severity, and `warning` and `error` findings still reach firstmate.
 - A convention, never a limit: after about two further fix rounds on the same set of findings, a finding that keeps returning is usually better filed as a follow-up backlog item blocked by the current task, named in the PR description under `Deferred to follow-up`, with the run proceeding.
   There is no round cap. The captain's ruling of 2026-09-15 is that none was introduced and none may be added, so nothing here, in the brief, or in the pipeline counts rounds or stops a worker that is genuinely converging.
@@ -369,6 +361,19 @@ The residual case inside the check is a decision recorded while `no-mistakes axi
 They are the earlier design, when the guard was a hand audit of the final diff before reporting a PR ready; that audit is now the fresh run's review, and the generated brief no longer asks for it.
 They are still useful when investigating a suspect run by hand, so they were kept rather than deleted.
 `verify` and `reverted` rewrite only the state and evidence lines of the named decision, never its `requires` text, so what a decision demanded cannot be edited after the fact to match what shipped.
+
+## Part E: the crewmate sees the decisions from its own hooks
+
+The brief is the worker's first prompt and is read once, so without help a worker relaunched or compacted after a decision would never see it, and a running one would see it only if it chose to open the record.
+`bin/fm-spawn.sh` therefore wires `bin/fm-decisions-inject.sh` into each crewmate's own hooks, and that script's header owns what each mode prints:
+
+- Claude Code: `SessionStart` with no matcher, so every source (startup, resume, compact, clear) prints every current decision, and `UserPromptSubmit`, which prints only the decisions added, changed, or withdrawn since the worker last saw the record.
+- Codex: `SessionStart` only, the same shape as the primary's verified hook (harness-adapters: codex 0.144.4, `source=startup` reaches the model).
+  Whether Codex fires it for a compaction, and whether a per-prompt hook reaches the model, is unverified, so neither is relied on; the caveat `docs/scout-guard.md` "Coverage" records about crewmate hooks from an untrusted folder applies here too.
+- opencode, pi and grok: not wired. Each needs its own verified event before it is.
+
+The hook never blocks the worker: an unreadable record prints one line naming the file, so the worker reads it itself.
+The brief's `# Decisions` section says the same thing in words, so a harness without the hook still has the instruction.
 
 ## Validation
 

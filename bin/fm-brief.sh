@@ -198,6 +198,18 @@ NM_ATTACH_CMD="$FM_HOME_ENV $(shell_quote "$FM_ROOT/bin/fm-nm-attach.sh")"
 # The path is .tasks.toml's markdown-backend path resolved against the home.
 TASKS_ADD_CMD="tasks-axi add --file $(shell_quote "$FM_HOME/data/backlog.md")"
 PR_GREEN_CMD="$FM_HOME_ENV $(shell_quote "$FM_ROOT/bin/fm-pr-green.sh")"
+# The live decisions record, shared by every scaffold. bin/fm-nm-decision.sh owns
+# the record and why decisions live there rather than in the brief.
+DECISIONS_SECTION=$(cat <<EOF
+# Decisions
+\`$DATA/$ID/decisions.md\` is the live record of every decision made on this task, and it overrides \`# Task\` above wherever the two conflict.
+It is shown to you at the start of every session and again whenever it changes; whenever firstmate tells you a decision was recorded, read the file itself before you go on.
+Firstmate records the decisions it relays to you.
+While the captain drives this worker, record each decision he gives you in this window yourself, the moment he gives it, in his words wherever possible:
+\`$NM_DECISION_CMD record $ID --key <short-key> --requires "<the decision, in concrete checkable terms>" --source captain-in-window\`
+A change to what the task is, rather than a decision within it, is not yours to record: tell the captain it is a new task text and that firstmate rewrites \`# Task\` for it.
+EOF
+)
 # Mid-task delivery authority (bin/fm-authority.sh owns the contract): rule 1
 # below is conditional on this check, so a captain's later grant reaches a
 # worker as something it can verify rather than as an unverifiable steer.
@@ -424,7 +436,7 @@ Escalating a decision is unchanged whichever kind it is (see the ask-user rules 
 Six firstmate-specific rules layer on top of that guidance:
 
 - **An ask-user finding of severity \`info\` or \`suggestion\` is YOURS to answer.** Answer it yourself, choosing the option that keeps the decisions already recorded for this task and this brief's own \`# Task\` section true, record it under your own name with \`record --outcome <change|no-change>\` (see below), and list it in the PR description under a \`Decisions taken by the worker (info severity)\` heading with the finding id, the option you took, and the one-line reason.
-  An info finding that RE-RAISES a decision already in this brief's \`## Gate decisions\` subsection is answered by citing that key, and recorded \`--outcome no-change\`; do not re-open a settled question.
+  An info finding that RE-RAISES a decision already in the decisions record is answered by citing that key, and recorded \`--outcome no-change\`; do not re-open a settled question.
   A finding about a security, credential, or data-loss risk escalates no matter what severity it carries.
 - **Ask-user findings of severity \`warning\` or \`error\` are not yours to answer**: escalate them under rule 6 - to the captain in this window while he drives this worker, otherwise to firstmate - and stop.
   When the decision comes back, implement it yourself exactly as decided, commit it on your branch, and re-attach with \`$NM_ATTACH_CMD $ID\` so the pipeline reviews that commit - do not decide it yourself, and do not hand it to the pipeline's fixer.
@@ -437,7 +449,7 @@ Six firstmate-specific rules layer on top of that guidance:
 - **Start, reattach and respond ONLY through the attach owner.** Never call \`no-mistakes axi run\` or \`axi respond\` yourself; a gate refuses those commands before they run.
   \`$NM_ATTACH_CMD $ID\` starts the run, or reattaches to it.
   \`$NM_ATTACH_CMD $ID --respond --action <approve|fix|skip> ...\` answers a gate, taking the same flags \`axi respond\` takes.
-  Run it from inside this worktree; it refuses anywhere else. It composes the pinned intent for you from its one owner - the \`# Task\` section of this brief verbatim, never a paraphrase, which matters because the pipeline's final review scores the diff against it.
+  Run it from inside this worktree; it refuses anywhere else. It composes the pinned intent for you from its one owner - the \`# Task\` section of this brief verbatim, never a paraphrase, which matters because the pipeline's final review scores the diff against it - and hands every run the decisions record as its own input, which the reviewer is told overrides the task text.
   **It returns immediately, on purpose, while the run is still going.** That is not a failure and there is nothing to wait for in that turn: it holds the attach in a detached background process for hours, so instead of the \`error: wait of 8m0s elapsed\` you would get in the foreground several times per run, the hold returns only when the run actually reaches a gate or an outcome, and then appends ONE line to your status file. That line is what wakes firstmate, whether or not you are still watching - except while the captain drives this worker, when firstmate is not woken for it: instead firstmate types one \`[firstmate worker-wake]\` line into this window when the hold returns, naming \`$NM_ATTACH_CMD $ID --await\`, so end your turn after every start, reattach and respond, and run that await when the line arrives. Its output, not the status file, is how you receive the result. Do not treat its immediate return as something to retry, and do not re-attach while that hold is still running just to "check" where the run is - \`no-mistakes axi status\` is the cheap look for that.
   **ONE ATTACH COVERS EXACTLY ONE RETURN. Re-attaching after each returned hold IS the loop, and running that loop is your job.** The hold ENDS when it appends its line; after that nothing is attached to this run at all. The daemon never pushes and never resumes anything by itself, so a run parked with no live attach sits there indefinitely, NOTHING wakes you, and the pipeline's own stalled-run sweep stays deliberately silent because a parked run is not a frozen step. Measured 2026-09-16: three workers each stopped at exactly this point after starting a run, one of them for four hours.
   So after every returned hold, read the line it appended and go straight on - never stop here and wait to be woken:
@@ -451,8 +463,8 @@ Six firstmate-specific rules layer on top of that guidance:
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.
 - **Every \`--action fix\` (a test, document or lint gate) needs substantive \`--instructions\`.** Pass them through the attach owner like any other flag. The gate agent that applies a fix is not you: it sees the finding text and the diff and nothing else, and it cannot read this brief or the project's AGENTS.md. So \`--instructions\` must carry the design reasoning behind the code the finding touches, the principle the fix must preserve, and what the fix must not break or reintroduce. A bare or one-phrase \`--instructions\` is refused before it runs; that refusal is the rule working, not a tool fault, so answer it rather than routing around it.
 
-# Gate decisions become part of the goal
-A decision you submit at a gate changes what this branch is supposed to be, but the pipeline's final review scores the diff against \`--intent\`, which was written before that decision existed - upstream no-mistakes issue #591 (open, third-party, v1.40.0) documents a run whose later auto-fix reverted three submitted decisions and still reported \`checks-passed\`. Recording a decision closes that gap mechanically: it writes the decision into this brief's \`# Task\` section, so the attach command above already carries it the very next time you run it.
+# Every gate decision goes into the decisions record
+A decision you submit at a gate changes what this branch is supposed to be. Upstream no-mistakes issue #591 (open, third-party, v1.40.0) documents a run whose later auto-fix reverted three submitted decisions and still reported \`checks-passed\`, because nothing told the later review about them. The decisions record closes that gap mechanically: the attach command hands it to every run, and the reviewer is told it overrides the task text. A run whose only change since the last one is a new decision resumes, reviewing your fix commits plus the whole branch against that decision, rather than starting over.
 
 1. Record every decision the moment you submit it, not later from memory:
    \`$NM_DECISION_CMD record $ID --finding <finding-id> --key <decision-key> --requires "<what the decision requires, in concrete checkable terms>" --step <step>\`
@@ -460,7 +472,7 @@ A decision you submit at a gate changes what this branch is supposed to be, but 
    Add \`--fixed "<finding ids>"\` naming the findings this round submitted a fix for; recording one of those as \`no-change\` is refused, because a round that changed code owes the re-run that re-scores it.
 2. When a run in which you recorded any \`change\` decision reaches its outcome, start a fresh run with the same attach command.
    That run's review is what proves the branch and the decided goal agree, and it is also the only thing that re-reviews whatever the later auto-fix steps (test, document, lint) changed.
-   A round whose decisions were all \`no-change\` needs no fresh run: nothing on the branch moved, so a fresh 25-35 minute run would re-score exactly what the last one already scored.
+   A round whose decisions were all \`no-change\` needs no fresh run: nothing on the branch moved, so a fresh run would re-score exactly what the last one already scored.
 3. \`$NM_DECISION_CMD rerun-check $ID\` must exit 0 before you report done. It refuses while any \`change\` decision was recorded during the run that is still the most recent one, which is exactly the case where nothing has yet scored the branch against the decided goal.
 
 # Two fix rounds on the same findings, then file a follow-up - a convention, not a cap
@@ -771,6 +783,8 @@ Write findings into the report file as you go rather than composing it at the en
    every lane/home, so restarting it kills other lanes' in-flight pipeline runs. On ANY no-mistakes
    daemon error, append \`blocked: {the daemon error}\` and stop; only firstmate manages the daemon.
 
+$DECISIONS_SECTION
+
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
@@ -859,6 +873,8 @@ Record only project knowledge useful to almost every future session.
 For anything the codebase already shows, prefer a pointer to the authoritative file, command, or doc over copying the detail.
 If you touch a project \`AGENTS.md\` that lacks \`## Maintaining this file\`, add that short self-governance section from \`$FM_ROOT/bin/fm-ensure-agents-md.sh\` in the same pass.
 Keep it proportionate: skip \`AGENTS.md\` edits for trivial tasks that produced no durable project knowledge.
+
+$DECISIONS_SECTION
 
 $BRIEF_REGION_MODE_PREFIX $MODE -->
 $BRIEF_REGION_DOD_PREFIX skip=$SKIP_STATE -->

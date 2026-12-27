@@ -228,6 +228,44 @@ test_an_older_no_mistakes_runs_without_the_conversation() {
   pass "attach: an older no-mistakes runs on the intent alone"
 }
 
+test_every_run_carries_the_decisions_record() {
+  local dir invocations file
+  dir=$(make_case decisions-on "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  FM_HOME="$dir/home" "$ROOT/bin/fm-nm-decision.sh" record "$FIXTURE_TASK" --key keep-marker \
+    --requires 'Every unchecked row keeps the marker.' >/dev/null
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  invocations=$(cat "$dir/invocations")
+  assert_contains "$invocations" '--decisions '"$dir/tmp/nm-attach-" "the run was not handed the decisions record"
+  file=$(printf '%s\n' "$invocations" | sed -n 's/.*--decisions \([^ ]*decisions.jsonl\).*/\1/p' | head -1)
+  [ "$(jq -r '.text' "$file")" = 'Every unchecked row keeps the marker.' ] || fail "the decisions file does not hold the recorded decision: $(cat "$file")"
+  [ "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 600 ] || fail "the decisions file must be private (0600)"
+  assert_not_contains "$invocations" 'Every unchecked row keeps the marker.' "a decision leaked into the intent instead of travelling as its own input"
+  pass "attach: every run carries the decisions record as its own input, never inside the intent"
+}
+
+test_a_task_with_no_decisions_sends_an_empty_record() {
+  local dir file
+  dir=$(make_case decisions-empty "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused a task with no decisions"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  file=$(sed -n 's/.*--decisions \([^ ]*decisions.jsonl\).*/\1/p' "$dir/invocations" | head -1)
+  [ -n "$file" ] && [ -f "$file" ] && [ ! -s "$file" ] || fail "a task with no decisions must send an empty decisions file"
+  pass "attach: a task with no decisions sends an empty record, meaning none yet"
+}
+
+test_refuses_a_damaged_decisions_record() {
+  local dir out rc=0
+  dir=$(make_case decisions-damaged "$FIXTURE_TASK" "" 0)
+  FM_HOME="$dir/home" "$ROOT/bin/fm-nm-decision.sh" record "$FIXTURE_TASK" --key ok --requires 'Fine.' >/dev/null
+  printf '\n## orphan\n- finding: orphan\n' >> "$dir/home/data/$FIXTURE_TASK/decisions.md"
+  out=$(run_attach "$dir" "$FIXTURE_TASK" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a damaged decisions record was exported anyway"
+  assert_contains "$out" 'could not export the recorded decisions' "the refusal must say the decisions could not be exported"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'axi run --intent' "a run was started with half the decisions"
+  pass "attach: refuses to start a run when the decisions record is damaged"
+}
+
 test_await_hands_decision_record_findings_to_the_worker() {
   local dir out records
   dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
@@ -651,7 +689,8 @@ test_refuses_an_oversized_intent_with_the_measured_size() {
   [ "$rc" -ne 0 ] || fail "an intent over the push-option limit was accepted"
   assert_contains "$out" "over the $limit-byte push-option limit" "the refusal did not name the limit"
   assert_contains "$out" 'bytes base64' "the refusal did not give the measured size"
-  assert_contains "$out" '## Gate decisions' "the refusal did not name what to compact"
+  assert_contains "$out" 'fm-nm-intent.sh' "the refusal did not name what to compact"
+  assert_contains "$out" '--set-from' "the refusal must name the command that shortens the task text"
   [ ! -e "$dir/invocations" ] || fail "the wrapper started a run with an oversized intent"
   pass "attach: refuses an oversized intent with the measured size and what to compact"
 }
@@ -1310,6 +1349,9 @@ test_returns_immediately_while_the_hold_still_blocks
 test_the_hold_uses_a_long_wait_and_the_pinned_intent
 test_the_conversation_reaches_a_no_mistakes_that_knows_the_flag
 test_an_older_no_mistakes_runs_without_the_conversation
+test_every_run_carries_the_decisions_record
+test_a_task_with_no_decisions_sends_an_empty_record
+test_refuses_a_damaged_decisions_record
 test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable

@@ -158,136 +158,184 @@ dec() {
   PATH="$home/bin:$PATH" FM_HOME="$home" "$DECISION" "$@"
 }
 
-# --- record amends the pinned intent ----------------------------------------
+# --- the decisions record is the only home of decisions --------------------
 
-test_decision_record_amends_the_task_section() {
-  local home brief intent
-  home=$(decision_home dec-amend)
+test_decision_record_leaves_the_task_text_alone() {
+  local home before after
+  home=$(decision_home dec-separate)
+  before=$(cat "$home/data/t1/brief.md")
   dec "$home" record t1 --finding F1 --key marker-kept \
     --requires 'Every unchecked row keeps the explicit unverified marker.' --step review >/dev/null \
     || fail "recording a decision failed"
-  brief="$home/data/t1/brief.md"
-  assert_grep '## Gate decisions' "$brief" "record must open the gate-decisions subsection"
-  assert_grep '- F1 [marker-kept]: Every unchecked row keeps' "$brief" \
-    "record must write the finding, the key, and the requirement as one line"
-  # The subsection has to sit INSIDE the `# Task` section, because that is the
-  # only part of the brief bin/fm-nm-intent.sh emits.
-  intent=$(FM_HOME="$home" "$INTENT" t1) || fail "intent extraction failed after recording"
-  assert_contains "$intent" '- F1 [marker-kept]: Every unchecked row keeps' \
-    "the very next intent call must already carry the decision"
-  assert_contains "$intent" 'Ship the thing the captain asked for.' "the intent must keep the original goal"
-  assert_not_contains "$intent" 'Later sections must never be touched' \
-    "the amendment must not push the subsection past the end of the Task section"
-  pass "decision: record amends the brief's Task section, so the next intent carries the decision"
+  after=$(cat "$home/data/t1/brief.md")
+  [ "$before" = "$after" ] || fail "record changed the brief: $after"
+  assert_grep '- requires: Every unchecked row keeps the explicit unverified marker.' "$home/data/t1/decisions.md" \
+    "record must write the requirement into the decisions record"
+  [ "$(FM_HOME="$home" "$INTENT" t1)" = 'Ship the thing the captain asked for.' ] \
+    || fail "a recorded decision changed the intent, which would make the next run start over"
+  pass "decision: record writes only the decisions record, so the intent stays the task text"
 }
 
 test_decision_record_rewrites_the_same_key() {
-  local home brief
+  local home record
   home=$(decision_home dec-rerecord)
   dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker on every row.' >/dev/null
   dec "$home" record t1 --finding F2 --key prefix-kept --requires 'fm- prefix kept.' >/dev/null
   dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker moves to the header row.' >/dev/null \
     || fail "re-recording the same key must be allowed, not refused"
-  brief="$home/data/t1/brief.md"
-  [ "$(grep -c '^- F1 \[marker-kept\]: ' "$brief")" -eq 1 ] \
-    || fail "re-recording a key must rewrite its line, not add a second one"
-  assert_grep '- F1 [marker-kept]: Marker moves to the header row.' "$brief" \
-    "the rewritten line must carry the revised requirement"
-  assert_grep '- F2 [prefix-kept]: fm- prefix kept.' "$brief" \
-    "re-recording one key must leave every other decision alone"
-  [ "$(grep -c '^## Gate decisions$' "$brief")" -eq 1 ] \
-    || fail "the subsection heading must be written exactly once"
-  [ "$(grep -c '^- key: marker-kept$' "$home/data/t1/decisions.md")" -eq 1 ] \
-    || fail "re-recording a key must leave one block for it in the durable record too"
-  assert_grep '- requires: Marker moves to the header row.' "$home/data/t1/decisions.md" \
-    "the durable record must carry the revised requirement"
-  pass "decision: re-recording a key rewrites its statement in both places"
+  record="$home/data/t1/decisions.md"
+  [ "$(grep -c '^- key: marker-kept$' "$record")" -eq 1 ] \
+    || fail "re-recording a key must leave one block for it"
+  assert_grep '- requires: Marker moves to the header row.' "$record" "the block must carry the revised requirement"
+  assert_no_grep '- requires: Marker on every row.' "$record" "the superseded requirement must be gone"
+  assert_grep '- requires: fm- prefix kept.' "$record" "re-recording one key must leave every other decision alone"
+  pass "decision: re-recording a key replaces its block and leaves the others"
 }
 
-test_decision_record_when_task_is_the_last_section() {
-  local home brief
-  home=$(decision_home dec-tail)
-  printf '# Task\nThe whole brief is one section.\n' > "$home/data/t1/brief.md"
-  dec "$home" record t1 --finding F1 --key k --requires 'The requirement.' >/dev/null \
-    || fail "recording against a brief whose Task section runs to EOF failed"
-  brief="$home/data/t1/brief.md"
-  assert_grep '## Gate decisions' "$brief" "the subsection must be appended at the end of the file too"
-  assert_grep '- F1 [k]: The requirement.' "$brief" "the decision line must be written"
-  assert_contains "$(FM_HOME="$home" "$INTENT" t1)" '- F1 [k]: The requirement.' \
-    "the intent must carry a decision appended at EOF"
-  pass "decision: record appends correctly when the Task section runs to the end of the brief"
+test_decision_record_needs_no_brief() {
+  local home
+  home=$(decision_home dec-nobrief)
+  mv "$home/data/t1/brief.md" "$home/brief.moved"
+  dec "$home" record t1 --key k --requires 'The requirement.' >/dev/null \
+    || fail "a decision must be recordable whether or not the brief exists"
+  assert_grep '- finding: k' "$home/data/t1/decisions.md" "a decision no finding raised must default its finding to its key"
+  pass "decision: record needs only the decisions record, and a finding defaults to the key"
 }
 
-test_decision_record_refuses_without_a_task_section() {
+test_decision_record_validates_its_source() {
   local home out rc
-  home=$(decision_home dec-notask)
-  printf '# Setup\nno task section here\n' > "$home/data/t1/brief.md"
-  out=$(dec "$home" record t1 --finding F1 --key k --requires 'x' 2>&1); rc=$?
-  expect_code 2 "$rc" "a brief with no Task section must refuse, not record half the amendment"
-  assert_contains "$out" "no '# Task' section" "the refusal must name the missing section"
-  assert_absent "$home/data/t1/decisions.md" "a refused record must not write the durable record either"
-
-  rm -f "$home/data/t1/brief.md"
-  out=$(dec "$home" record t1 --finding F1 --key k --requires 'x' 2>&1); rc=$?
-  expect_code 2 "$rc" "a missing brief must refuse"
-  assert_contains "$out" 'no brief at' "the refusal must name the missing brief"
-  pass "decision: record refuses when the decision cannot reach the intent"
+  home=$(decision_home dec-source)
+  dec "$home" record t1 --key k1 --requires 'Asked in the window.' --source captain-in-window >/dev/null \
+    || fail "a valid source was refused"
+  assert_grep '- source: captain-in-window' "$home/data/t1/decisions.md" "the source must be recorded"
+  dec "$home" record t1 --key k2 --requires 'Default source.' >/dev/null
+  [ "$(grep -c '^- source: gate$' "$home/data/t1/decisions.md")" -eq 1 ] || fail "the default source must be gate"
+  out=$(dec "$home" record t1 --key k3 --requires 'x' --source bogus 2>&1); rc=$?
+  expect_code 2 "$rc" "an unknown source must be refused"
+  assert_contains "$out" 'must be one of' "the refusal must list the valid sources"
+  assert_no_grep '- key: k3' "$home/data/t1/decisions.md" "a refused record must write nothing"
+  pass "decision: record stores where each decision came from and refuses an unknown source"
 }
 
-# --- the amendments markers --------------------------------------------------
+# --- export is the shape every pipeline run receives ------------------------
 
-MARK_START='<!-- intent-amendments:start -->'
-MARK_END='<!-- intent-amendments:end -->'
-
-# What the pipeline compares between two runs: the intent with the marked block
-# removed and whitespace collapsed.
-goal_only() {
-  printf '%s' "$1" | sed "s/$MARK_START.*$MARK_END//" | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//'
-}
-
-test_recorded_decisions_change_only_the_marked_block() {
-  local home brief before first second
-  home=$(decision_home marks-stable)
-  brief="$home/data/t1/brief.md"
-  before=$(FM_HOME="$home" "$INTENT" t1)
-  assert_not_contains "$before" 'intent-amendments' "an intent with no decisions must carry no markers"
-
-  dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker on every row.' >/dev/null
-  first=$(FM_HOME="$home" "$INTENT" t1)
-  assert_contains "$first" "$MARK_START ## Gate decisions" "the block must open at the subsection heading"
-  assert_contains "$first" "Marker on every row. $MARK_END" "the block must close after the last decision"
-  [ "$(goal_only "$first")" = "$before" ] \
-    || fail "the first decision changed the goal outside the block: $first"
-
-  dec "$home" record t1 --finding F2 --key prefix-kept --requires 'fm- prefix kept.' >/dev/null
-  dec "$home" record t1 --finding F1 --key marker-kept --requires 'Marker on the header row.' >/dev/null
-  second=$(FM_HOME="$home" "$INTENT" t1)
-  [ "$second" != "$first" ] || fail "a new and a revised decision must still reach the intent"
-  [ "$(goal_only "$second")" = "$before" ] \
-    || fail "later decisions changed the goal outside the block: $second"
-  [ "$(printf '%s' "$second" | grep -o 'intent-amendments:' | wc -l)" -eq 2 ] \
-    || fail "the intent must carry exactly one pair of markers: $second"
-  assert_no_grep 'intent-amendments' "$brief" "the markers belong to the intent, never to the brief"
-
-  sed -i.bak 's/^Ship the thing the captain asked for\.$/Ship something else entirely./' "$brief"
-  [ "$(goal_only "$(FM_HOME="$home" "$INTENT" t1)")" != "$before" ] \
-    || fail "a rewritten goal must show outside the block"
-  pass "intent: recording a decision changes only the marked amendments block"
-}
-
-test_amendments_block_ends_at_the_next_subsection() {
+test_export_prints_one_json_object_per_decision() {
   local home out
-  home=$(make_home_with_brief marks-bounded t1 'Ship the parser.
+  home=$(decision_home dec-export)
+  out=$(dec "$home" export t1) || fail "export of a missing record must succeed"
+  [ -z "$out" ] || fail "a task with no decisions must export nothing, got: $out"
+  dec "$home" record t1 --finding F1 --key retry --requires 'Retry "three" times \ then stop.' --outcome no-change >/dev/null
+  dec "$home" record t1 --key scope --requires 'Also handle the CLI door.' --source firstmate-conversation >/dev/null
+  out=$(dec "$home" export t1) || fail "export failed"
+  [ "$(printf '%s\n' "$out" | grep -c .)" -eq 2 ] || fail "export must print one line per decision: $out"
+  [ "$(printf '%s\n' "$out" | jq -r 'select(.key == "retry") | .text')" = 'Retry "three" times \ then stop.' ] \
+    || fail "export must carry the requirement text verbatim, quotes and backslashes included: $out"
+  [ "$(printf '%s\n' "$out" | jq -r 'select(.key == "retry") | .outcome + " " + .source + " " + .finding')" = 'no-change gate F1' ] \
+    || fail "export must carry outcome, source and finding: $out"
+  [ "$(printf '%s\n' "$out" | jq -r 'select(.key == "scope") | .source + " " + .finding')" = 'firstmate-conversation scope' ] \
+    || fail "export must carry a conversation decision with its finding defaulted: $out"
+  printf '%s\n' "$out" | jq -e 'select(.recorded_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))' >/dev/null \
+    || fail "export must carry the recording time"
+  pass "export: one JSON object per decision, with every field the pipeline takes"
+}
+
+test_export_refuses_a_damaged_record() {
+  local home out rc
+  home=$(decision_home dec-export-bad)
+  dec "$home" record t1 --key ok --requires 'Fine.' >/dev/null
+  printf '\n## orphan\n- finding: orphan\n- outcome: change\n' >> "$home/data/t1/decisions.md"
+  out=$(dec "$home" export t1 2>&1); rc=$?
+  expect_code 1 "$rc" "a block with no key must refuse rather than export half the decisions"
+  assert_contains "$out" 'orphan' "the refusal must name the damaged block"
+
+  home=$(decision_home dec-export-dup)
+  dec "$home" record t1 --finding F1 --key same --requires 'First.' >/dev/null
+  printf '\n## F9\n- finding: F9\n- key: same\n- requires: Second.\n' >> "$home/data/t1/decisions.md"
+  out=$(dec "$home" export t1 2>&1); rc=$?
+  expect_code 1 "$rc" "a repeated key must refuse"
+  assert_contains "$out" 'more than once' "the refusal must say the key repeats"
+  pass "export: a damaged record is refused, never half-exported"
+}
+
+test_withdraw_removes_a_decision_and_keeps_it_on_file() {
+  local home out rc
+  home=$(decision_home dec-withdraw)
+  dec "$home" record t1 --key old --requires 'The old rule.' >/dev/null
+  dec "$home" record t1 --key kept --requires 'The kept rule.' >/dev/null
+  dec "$home" withdraw t1 --key old --requires 'Superseded by the rewritten task.' >/dev/null \
+    || fail "withdrawing a recorded decision failed"
+  out=$(dec "$home" export t1)
+  assert_not_contains "$out" '"old"' "a withdrawn decision must leave the exported record"
+  assert_contains "$out" '"kept"' "withdrawing one decision must leave the others"
+  assert_grep '- requires: The old rule.' "$home/data/t1/decisions-withdrawn.md" "the withdrawn decision must be kept on file"
+  assert_grep '- withdrawn-because: Superseded by the rewritten task.' "$home/data/t1/decisions-withdrawn.md" \
+    "the withdrawal must record why"
+  out=$(dec "$home" withdraw t1 --key missing --requires 'x' 2>&1); rc=$?
+  expect_code 2 "$rc" "withdrawing an unknown key must refuse"
+  assert_contains "$out" 'no decision with key missing' "the refusal must name the unknown key"
+  pass "withdraw: a decision leaves the record with its reason kept on file, and an unknown key refuses"
+}
+
+test_set_from_names_the_decisions_still_standing() {
+  local home out
+  home=$(decision_home dec-set-standing)
+  dec "$home" record t1 --key k --requires 'Keep the marker.' >/dev/null
+  printf 'A different task.\n' > "$home/new-task.md"
+  out=$(FM_HOME="$home" "$INTENT" t1 --set-from "$home/new-task.md" 2>&1 >/dev/null) || fail "--set-from failed"
+  assert_contains "$out" '1 recorded decision(s) still stand' "a rewrite must say which decisions still override the new task"
+  assert_contains "$out" 'withdraw' "a rewrite must name how to withdraw a superseded decision"
+  pass "intent: --set-from warns that recorded decisions still override the new task"
+}
+
+# --- the intent is the task text alone --------------------------------------
+
+test_intent_leaves_out_a_legacy_gate_decisions_subsection() {
+  local home out
+  home=$(make_home_with_brief intent-legacy t1 'Ship the parser.
 
 ## Gate decisions
-- F1 [k]: The requirement.
+These were decided at this task validation gates and are part of the goal.
+- F1 [k]: An old decision.
 
 ## Constraints
 - Keep the existing error codes.')
   out=$(FM_HOME="$home" "$INTENT" t1)
-  assert_contains "$out" "The requirement. $MARK_END ## Constraints - Keep the existing error codes." \
-    "a subsection after the decisions is part of the goal, so it must stay outside the block"
-  pass "intent: the amendments block ends at the next subsection"
+  assert_not_contains "$out" 'An old decision' "decision lines left in an older brief must not reach the intent"
+  assert_not_contains "$out" 'Gate decisions' "the legacy heading must not reach the intent"
+  assert_contains "$out" 'Ship the parser.' "the task text must survive"
+  assert_contains "$out" 'Keep the existing error codes.' "a subsection after the legacy one is task text and must survive"
+  pass "intent: a legacy Gate decisions subsection is left out, and the rest of the task kept"
+}
+
+test_set_from_rewrites_the_task_and_archives_the_old_text() {
+  local home out archive
+  home=$(make_home_with_brief intent-set t1 'Audit the pipeline.')
+  printf 'Fix the resume.\n\n## Acceptance\n- It resumes.\n' > "$home/new-task.md"
+  out=$(FM_HOME="$home" "$INTENT" t1 --set-from "$home/new-task.md" 2>/dev/null) || fail "--set-from failed"
+  [ "$out" = 'Fix the resume. ## Acceptance - It resumes.' ] || fail "--set-from must print the new intent, got: $out"
+  assert_grep 'Fix the resume.' "$home/data/t1/brief.md" "the brief must hold the new task"
+  assert_no_grep 'Audit the pipeline.' "$home/data/t1/brief.md" "the old task must be gone from the brief"
+  assert_grep 'This section must never leak into the intent.' "$home/data/t1/brief.md" "later sections must be kept"
+  archive=$(find "$home/data/t1/task-history" -name '*.md' 2>/dev/null | head -1)
+  [ -n "$archive" ] || fail "the old task text must be archived"
+  assert_grep 'Audit the pipeline.' "$archive" "the archive must hold the old task text"
+  pass "intent: --set-from rewrites the task and archives the old text"
+}
+
+test_set_from_refuses_without_changing_anything() {
+  local home out rc before
+  home=$(make_home_with_brief intent-set-refuse t1 'Audit the pipeline.')
+  before=$(cat "$home/data/t1/brief.md")
+  : > "$home/empty.md"
+  out=$(FM_HOME="$home" "$INTENT" t1 --set-from "$home/empty.md" 2>&1); rc=$?
+  expect_code 1 "$rc" "an empty replacement must refuse"
+  printf '{TASK}\n' > "$home/placeholder.md"
+  out=$(FM_HOME="$home" "$INTENT" t1 --set-from "$home/placeholder.md" 2>&1); rc=$?
+  expect_code 1 "$rc" "a replacement still holding the placeholder must refuse"
+  assert_contains "$out" '{TASK}' "the refusal must name the placeholder"
+  [ "$(cat "$home/data/t1/brief.md")" = "$before" ] || fail "a refused rewrite changed the brief"
+  assert_absent "$home/data/t1/task-history" "a refused rewrite must archive nothing"
+  pass "intent: --set-from refuses an empty or placeholder task and changes nothing"
 }
 
 # --- rerun-check is the done gate -------------------------------------------
@@ -340,16 +388,13 @@ test_rerun_check_refuses_an_unreadable_run() {
 # --- a no-change decision does not buy a fresh run --------------------------
 
 test_no_change_decision_needs_no_re_run() {
-  local home out rc brief
+  local home out rc
   home=$(decision_home dec-nochange)
   dec "$home" record t1 --finding F1 --key soft-deleted-count --outcome no-change \
     --requires 'The soft-deleted-rater count stays as it is; the answer changed nothing.' >/dev/null \
     || fail "recording a no-change decision failed"
-  brief="$home/data/t1/brief.md"
-  assert_grep '- F1 [soft-deleted-count] (no-change): The soft-deleted-rater count stays' "$brief" \
-    "the brief line must carry the outcome, so a reviewer can see why no re-run followed"
   assert_grep '- outcome: no-change' "$home/data/t1/decisions.md" \
-    "the durable record must carry the outcome too"
+    "the durable record must carry the outcome"
   out=$(dec "$home" rerun-check t1 2>&1); rc=$?
   expect_code 0 "$rc" "a decision that changed nothing must not demand a 25-35 minute re-run: $out"
   assert_contains "$out" 'F1' "the pass must still list the no-change decision rather than hide it"
@@ -406,16 +451,17 @@ test_no_change_is_refused_for_a_finding_this_round_fixed() {
 }
 
 test_re_recording_switches_the_outcome_in_place() {
-  local home brief
+  local home record
   home=$(decision_home dec-outcome-switch)
   dec "$home" record t1 --finding F1 --key k --outcome no-change --requires 'Nothing moves.' >/dev/null
   dec "$home" record t1 --finding F1 --key k --outcome change --requires 'The guard moves to the caller.' >/dev/null \
     || fail "re-recording with a different outcome must be allowed"
-  brief="$home/data/t1/brief.md"
-  [ "$(grep -c '^- F1 \[k\]' "$brief")" -eq 1 ] \
-    || fail "switching the outcome must rewrite the one line, not leave both shapes behind"
-  assert_grep '- F1 [k]: The guard moves to the caller.' "$brief" "the rewritten line must drop the no-change annotation"
-  pass "record: a re-recorded decision switches outcome in place, leaving one line"
+  record="$home/data/t1/decisions.md"
+  [ "$(grep -c '^- key: k$' "$record")" -eq 1 ] \
+    || fail "switching the outcome must leave one block, not both"
+  assert_grep '- outcome: change' "$record" "the block must carry the new outcome"
+  assert_no_grep '- outcome: no-change' "$record" "the old outcome must be gone"
+  pass "record: a re-recorded decision switches outcome in place, leaving one block"
 }
 
 # --- the optional diagnostics still work ------------------------------------
@@ -645,11 +691,15 @@ test_scout_and_local_only_briefs_are_untouched() {
   FM_HOME="$home" "$BRIEF" scout-demo demo --scout >/dev/null 2>&1 || fail "scout scaffold failed"
   scout="$home/data/scout-demo/brief.md"
   assert_no_grep 'fm-nm-intent.sh' "$scout" "a scout brief runs no pipeline and needs no run intent"
-  assert_no_grep 'fm-nm-decision.sh' "$scout" "a scout brief has no gates to record decisions for"
+  # A scout carries the live decisions record like every crewmate, but no gate
+  # procedure: no re-run gate and no gate-decision section.
+  assert_no_grep 'rerun-check' "$scout" "a scout brief has no gates to record decisions for"
+  assert_grep '# Decisions' "$scout" "a scout brief must carry the live decisions record"
   FM_HOME="$home" "$BRIEF" local-demo demo >/dev/null 2>&1 || fail "local-only scaffold failed"
   local_only="$home/data/local-demo/brief.md"
   assert_grep 'local-only' "$local_only" "the local-only fixture must actually resolve to local-only mode"
   assert_no_grep 'fm-nm-intent.sh' "$local_only" "a local-only brief runs no pipeline and needs no run intent"
+  assert_grep '# Decisions' "$local_only" "a local-only brief must carry the live decisions record"
   pass "brief: only the no-mistakes ship brief carries the gate-context contract"
 }
 
@@ -713,12 +763,17 @@ test_intent_is_a_single_line
 test_intent_refuses_a_missing_brief
 test_intent_refuses_an_unreplaced_placeholder
 test_intent_refuses_an_empty_task_section
-test_decision_record_amends_the_task_section
+test_decision_record_leaves_the_task_text_alone
 test_decision_record_rewrites_the_same_key
-test_decision_record_refuses_without_a_task_section
-test_decision_record_when_task_is_the_last_section
-test_recorded_decisions_change_only_the_marked_block
-test_amendments_block_ends_at_the_next_subsection
+test_decision_record_needs_no_brief
+test_decision_record_validates_its_source
+test_export_prints_one_json_object_per_decision
+test_export_refuses_a_damaged_record
+test_intent_leaves_out_a_legacy_gate_decisions_subsection
+test_set_from_rewrites_the_task_and_archives_the_old_text
+test_set_from_refuses_without_changing_anything
+test_withdraw_removes_a_decision_and_keeps_it_on_file
+test_set_from_names_the_decisions_still_standing
 test_rerun_check_passes_with_no_decisions
 test_rerun_check_refuses_until_a_fresh_run
 test_rerun_check_refuses_an_unreadable_run
