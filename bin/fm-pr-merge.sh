@@ -78,7 +78,8 @@
 # never been able to verify that assertion at all. The fix is in the base's test
 # (a constant assertion name), and bin/fm-assert-tests-kept.sh's header owns why.
 # This gate is firstmate-side, so it protects every repo including ones with no
-# PR CI.
+# PR CI. A signed CI skip is the one thing that skips it; see "A signed CI skip
+# skips the test-keep gate" below.
 #
 # Check 2's cost control, and why this script is what makes it honest: running
 # every base test file twice is the dominant cost of landing a PR (~20-35
@@ -94,11 +95,11 @@
 # a conjunction does not care which is evaluated first.
 # The flag is therefore WITHHELD in exactly the two cases where the checks-green
 # gate cannot supply the premise, and check 2 then runs in full as it always has:
-#   - the task carries ci_skip=on: the captain waived the PR's CI test jobs, so
-#     the branch's suite never ran on the PR at all. This is precisely when the
-#     kept-tests gate is the only test evidence the merge has, which is what the
-#     waiver banner below already claims, so it must not be the run that
-#     shortcuts it.
+#   - the task carries an UNSIGNED ci_skip=on: the flag says the PR's CI test
+#     jobs may not have run, so there is no green branch suite to lean on, and
+#     without the signature it is not the captain's authority to skip the gate
+#     either. A SIGNED ci_skip skips the whole gate instead (see "A signed CI
+#     skip skips the test-keep gate" below), so it never reaches this choice.
 #   - $FM_HOME/data/no-pr-ci/<project> is present: the project intentionally
 #     runs no PR CI, so a zero-check rollup passes the checks-green gate without
 #     any suite having run.
@@ -284,10 +285,10 @@
 #     whose CI the captain deliberately waived would be this gate contradicting
 #     its own authority.
 #     The CONSEQUENCE is accepted rather than mitigated, and is the point of the
-#     flag rather than a surprise: such a PR lands with no CI test evidence at
-#     all, leaving the kept-tests gate above - which under ci_skip=on runs at full
-#     cost by the premise rule above - as the merge's only test evidence. Both
-#     banners below disclose it, so it can never be silent in a merge log.
+#     flag rather than a surprise: such a PR lands with no test evidence at all,
+#     because a signed ci_skip also skips the test-keep gate above (see "A signed
+#     CI skip skips the test-keep gate" below). The banners below disclose it, so
+#     it can never be silent in a merge log.
 #     THE SIGNATURE IS THE AUTHORITY, NOT THE FLAG LINE. A bare ci_skip=on
 #     satisfies nothing here, exactly as it grants nothing at the attestation
 #     exemption below, and for the same reason: a worker appends its status lines
@@ -354,7 +355,9 @@
 #     excusable, because "not finished yet" and "authorized to be red" are
 #     different states with different remedies.
 #   - A check the classification table cannot read still refuses as unverified.
-#   - The kept-tests gate above still runs, and still refuses, unchanged.
+#   - The kept-tests gate above still runs, and still refuses, unchanged,
+#     except under a signed CI skip (see "A signed CI skip skips the test-keep
+#     gate" above).
 #   - An exempted check is not evidence that anything ran, so it does not count
 #     toward "this PR has checks": a rollup whose only entries were exempted is
 #     handed to the zero-check case above and takes whichever answer that gate
@@ -447,13 +450,44 @@
 #     at the zero-checks gate. Note which half needs the signature: both GRANTS
 #     do, the BANNER deliberately does not, so disclosure appears on the bare
 #     flag and a merge log can never be made quieter by withholding a token.
-#   - The kept-tests gate above runs under EVERY flag combination and no skip
-#     flag can disable it. It is firstmate-side rather than CI-side, and it is
-#     what catches a rebase quietly eating a base assertion - which is precisely
-#     the failure a PR with no test evidence cannot catch any other way. Under
-#     ci_skip=on it runs at FULL cost, with no identical-file skip, for exactly
-#     that reason: it is then the merge's only test evidence, so it has no green
-#     branch suite to lean on and must not behave as though it had one.
+#   - The banner states whether the test-keep gate runs, because a SIGNED
+#     ci_skip skips it (next section) and an unsigned one does not.
+#
+# A signed CI skip skips the test-keep gate. This section is the ONE owner of
+# that rule; every other mention of it is a pointer here.
+#   - The rule: when the task carries ci_skip=on with a ci_skip_auth= this
+#     home's config/ci-waiver-secret reproduces for this task id, verified
+#     through fm_signed_ci_skip in bin/fm-attestation-lib.sh, bin/fm-assert-tests-
+#     kept.sh is not run at all. The captain's words, 2026-12-28: "if we have
+#     skipped ci then github ci shouldnt be running at all", and "If we have the
+#     ci skip waiver then it needs to also skip these pre-merge checks". It
+#     reverses the earlier rule that no skip flag disables this gate: under that
+#     rule a waived one-line label rename spent over 27 minutes re-running every
+#     base test file on the captain's machine (PR 166).
+#   - The consequence, which the captain accepted when he was told it first: a
+#     PR merged this way can break main and nothing in this merge warns. The
+#     merge prints a "MAIN'S TESTS NOT RUN" banner before the remaining gates and
+#     again on the line before the merge, naming the authority, so a skipped
+#     gate never reads as a passed one.
+#   - The signature is the authority, exactly as at the zero-checks gate above.
+#     A bare ci_skip=on, a token this home's key does not reproduce, a missing
+#     secret, or no node to verify with all run the gate as before, at full cost
+#     per the premise rule above. A local_skip, signed or not, never skips it: it
+#     says nothing about whether this PR's CI ran.
+#   - Nothing else moves. The AI-attribution, merge-resolution, up-to-date, and
+#     open-review-question gates run as before, and so does the checks-green gate:
+#     a failing, pending, or unclassifiable check still refuses. Because the
+#     test-keep gate is what refused a task with no resolvable local copy, a
+#     signed skip refuses that condition itself, since the attribution,
+#     merge-resolution, and up-to-date gates cannot run without one.
+#   - The base-re-verification exemption below needs this run's own local
+#     verdict, so with the gate skipped it has none and grants nothing: a RED
+#     `Base assertions re-verified` still refuses. On GitHub that check reports
+#     the waiver instead of a verdict only when the repository's own
+#     FM_CI_WAIVER_SECRET verifies the commit-bound waiver line in the PR body;
+#     .github/workflows/reverify-base.yml owns that. The refusal names the
+#     likely cause, a repository that was never given its key with
+#     `bin/fm-ci-waiver.sh publish <owner/repo>`, which is what left PR 166 red.
 #
 # Machine-readable refusal code: every gate refusal above prints, as its LAST
 # stderr line, `fm-pr-merge-refusal: <code>` with one of these codes:
@@ -573,6 +607,15 @@ fm_testing_skip_read "$META"
 LOCAL_SKIP=$FM_TESTING_SKIP_LOCAL
 CI_SKIP=$FM_TESTING_SKIP_CI
 
+# Whether the CI skip is the captain's authority rather than a bare flag line,
+# verified once here through the shared owner because it decides whether the
+# test-keep gate runs at all (contract in this script's header, "A signed CI
+# skip skips the test-keep gate"). A task with no ci_skip=on pays nothing.
+CI_SKIP_SIGNED=0
+if [ "$CI_SKIP" = on ] && fm_signed_ci_skip "$ID" "$META" "$CONFIG/ci-waiver-secret"; then
+  CI_SKIP_SIGNED=1
+fi
+
 waiver_banner() {  # <where>
   [ "$LOCAL_SKIP" = on ] || [ "$CI_SKIP" = on ] || return 0
   {
@@ -588,12 +631,20 @@ waiver_banner() {  # <where>
       echo "  CI test jobs:    WAIVED - the captain authorized a CI waiver for this task,"
       echo "                   so the expensive lint and test jobs did not run on the PR."
     fi
-    echo "  still enforced:  the base's own test assertions (fm-assert-tests-kept.sh) and"
-    echo "                   every PR check gate below; no skip flag can disable either."
-    if [ "$CI_SKIP" = on ]; then
-      echo "                   With CI waived there is no green branch suite to lean on, so"
-      echo "                   EVERY base test file is re-run here rather than assumed"
-      echo "                   covered - slower, and the only test evidence this merge has."
+    if [ "$CI_SKIP_SIGNED" -eq 1 ]; then
+      echo "  main's tests:    NOT RUN - the CI skip carries this home's signature, so the"
+      echo "                   base's own test assertions (fm-assert-tests-kept.sh) are"
+      echo "                   skipped too, on the captain's authority."
+      echo "  still enforced:  every PR check gate below."
+    else
+      echo "  still enforced:  the base's own test assertions (fm-assert-tests-kept.sh) and"
+      echo "                   every PR check gate below."
+    fi
+    if [ "$CI_SKIP" = on ] && [ "$CI_SKIP_SIGNED" -eq 0 ]; then
+      echo "                   The CI skip carries no signature this home's key reproduces,"
+      echo "                   so it skips nothing here, and with CI possibly waived there is"
+      echo "                   no green branch suite to lean on, so"
+      echo "                   EVERY base test file is re-run here rather than assumed covered."
     fi
     echo "================================================================================"
   } >&2
@@ -612,16 +663,10 @@ ATTESTATION_CHECK_NAME=$FM_ATTESTATION_CHECK_NAME
 # Empty means no authority, which is what makes it the exemption's own test.
 ATTESTATION_AUTHORITY=
 
-# Whether that resolution has run at all, which is NOT the same question as
-# whether it granted anything. The zero-checks gate below re-asks one of its
-# sub-questions, and this is what stops it re-printing an identical diagnosis.
-ATTESTATION_RESOLVED=0
-
 # Resolves ATTESTATION_AUTHORITY, and is called ONLY when that named check is
 # actually failing on this PR, so an ordinary green merge pays none of its cost
 # and prints none of its notes.
 resolve_attestation_exemption() {
-  ATTESTATION_RESOLVED=1
   ATTESTATION_AUTHORITY=$(
     fm_attestation_authority "$ID" "$META" "$CONFIG" "$FM_HOME" "$SCRIPT_DIR"
   ) || ATTESTATION_AUTHORITY=
@@ -705,25 +750,11 @@ EOF_ENTRIES
 
 # --- a signed CI skip over an empty rollup (contract in this script's header) --
 # signed_ci_skip: 0 iff this task carries a captain-authorized CI skip that this
-# home's own key signs for this task id, resolved through the same owner the
-# attestation exemption above resolves through (bin/fm-attestation-lib.sh),
-# never a second copy of the check.
-#
-# Called ONLY from the zero-checks gate, on the same laziness rationale as
-# resolve_attestation_exemption: a merge whose PR reported checks never pays for
-# the signature check and never prints its notes.
-#
-# The diagnostics it emits for an unusable signature are byte-identical to the
-# ones the attestation resolution emits for the same task and the same field, so
-# they are suppressed when that path has already run rather than printed twice.
-# Suppressed only in that case: when the attestation check was not failing, this
-# is the only place that explains why an unsigned flag granted nothing.
+# home's own key signs for this task id. Read from CI_SKIP_SIGNED, which was
+# resolved once above through bin/fm-attestation-lib.sh, so this gate and the
+# test-keep skip can never disagree about the same signature.
 signed_ci_skip() {
-  if [ "$ATTESTATION_RESOLVED" -eq 1 ]; then
-    FM_ATTESTATION_QUIET=1 fm_signed_ci_skip "$ID" "$META" "$CONFIG/ci-waiver-secret"
-  else
-    fm_signed_ci_skip "$ID" "$META" "$CONFIG/ci-waiver-secret"
-  fi
+  [ "$CI_SKIP_SIGNED" -eq 1 ]
 }
 
 # Non-empty only once a signed CI skip has ACTUALLY been used to satisfy the
@@ -746,10 +777,30 @@ ci_skip_zero_check_banner() {  # <where>
     echo "                   empty rollup is that waiver working rather than CI silently"
     echo "                   failing to report - which is the one thing the zero-checks"
     echo "                   refusal exists to catch."
-    echo "  still enforced:  the base's own test assertions (fm-assert-tests-kept.sh), re-run"
-    echo "                   in FULL for this merge, are its ONLY test evidence. A failing,"
-    echo "                   pending, or unclassifiable check would still have refused; this"
-    echo "                   grant covers an EMPTY rollup and nothing else."
+    echo "  still enforced:  a failing, pending, or unclassifiable check would still have"
+    echo "                   refused; this grant covers an EMPTY rollup and nothing else."
+    echo "                   The base's own test assertions were NOT run either, on the"
+    echo "                   same signed skip, so this merge carries no test evidence."
+    echo "================================================================================"
+  } >&2
+}
+
+# --- a signed CI skip skips the test-keep gate (contract in this script's
+# --- header) ------------------------------------------------------------------
+tests_not_run_banner() {  # <where>
+  [ "$CI_SKIP_SIGNED" -eq 1 ] || return 0
+  {
+    echo "================================================================================"
+    echo "MAIN'S TESTS NOT RUN ($1): the base's test assertions were NOT checked."
+    echo "  task:            $ID"
+    echo "  skipped:         bin/fm-assert-tests-kept.sh did not run, so nothing here"
+    echo "                   verified that this branch keeps and passes main's tests."
+    echo "  authority:       a captain-authorized CI skip on this task, signed at dispatch"
+    echo "                   by this home's own key. A skipped check is not a passed one."
+    echo "  consequence:     this PR can break main, and nothing in this merge would warn."
+    echo "  still enforced:  the attribution, merge-resolution, up-to-date, and"
+    echo "                   open-review-question gates, and every PR check: a failing,"
+    echo "                   pending, or unclassifiable check still refuses."
     echo "================================================================================"
   } >&2
 }
@@ -1155,31 +1206,42 @@ fi
 # reordering of the gates is needed to establish it honestly.
 KEPT_ARGS=()
 FULL_RERUN_REASON=
-if [ "$CI_SKIP" = on ]; then
-  FULL_RERUN_REASON="this task's CI test jobs were waived, so the branch's own suite never ran on the PR"
-elif [ -n "$PROJ_NAME" ] && [ -e "$NO_PR_CI_FILE" ]; then
-  FULL_RERUN_REASON="$PROJ_NAME is marked as running no PR CI, so no branch suite runs on the PR"
-else
-  KEPT_ARGS+=(--assume-branch-suite-green)
-fi
-
-set +e
-"$SCRIPT_DIR/fm-assert-tests-kept.sh" ${KEPT_ARGS[@]+"${KEPT_ARGS[@]}"} "$ID" > "$KEPT_OUT"
-kept_rc=$?
-set -e
-cat "$KEPT_OUT"
-if [ -n "$FULL_RERUN_REASON" ]; then
-  echo "note: the base's test assertions were re-run in full: $FULL_RERUN_REASON" >&2
-else
-  assumed_covered=$(grep -c '^assumed-covered: ' "$KEPT_OUT" || true)
-  if [ "${assumed_covered:-0}" -gt 0 ]; then
-    echo "note: $assumed_covered base assertion(s) were not re-run here because the branch's copy of their test file is byte-identical, so the branch's own suite already ran them against this code; the checks-green gate below is what holds that premise up" >&2
+kept_rc=0
+if [ "$CI_SKIP_SIGNED" -eq 1 ]; then
+  # The three gates above only noted a missing local copy, because this gate
+  # refused it; with this gate skipped, nothing else would (header contract).
+  if [ -z "${attr_compare:-}" ]; then
+    echo "error: task $ID has no resolvable local copy, so the attribution, merge-resolution, and up-to-date gates could not run; a signed CI skip skips main's tests but not those, so refusing to merge unverified" >&2
+    exit 1
   fi
-fi
-if [ "$kept_rc" -ne 0 ] && [ "$kept_rc" -ne 1 ]; then
-  echo "error: could not verify the base's tests are kept (fm-assert-tests-kept.sh exit $kept_rc, see above); refusing to merge unverified" >&2
-  echo "error: repair the task's worktree/project so the check can run, then re-run fm-pr-merge.sh" >&2
-  exit 1
+  tests_not_run_banner "before the remaining gates"
+else
+  if [ "$CI_SKIP" = on ]; then
+    FULL_RERUN_REASON="this task records a CI skip with no signature this home's key reproduces, so it skips nothing and the branch's own suite may never have run on the PR"
+  elif [ -n "$PROJ_NAME" ] && [ -e "$NO_PR_CI_FILE" ]; then
+    FULL_RERUN_REASON="$PROJ_NAME is marked as running no PR CI, so no branch suite runs on the PR"
+  else
+    KEPT_ARGS+=(--assume-branch-suite-green)
+  fi
+
+  set +e
+  "$SCRIPT_DIR/fm-assert-tests-kept.sh" ${KEPT_ARGS[@]+"${KEPT_ARGS[@]}"} "$ID" > "$KEPT_OUT"
+  kept_rc=$?
+  set -e
+  cat "$KEPT_OUT"
+  if [ -n "$FULL_RERUN_REASON" ]; then
+    echo "note: the base's test assertions were re-run in full: $FULL_RERUN_REASON" >&2
+  else
+    assumed_covered=$(grep -c '^assumed-covered: ' "$KEPT_OUT" || true)
+    if [ "${assumed_covered:-0}" -gt 0 ]; then
+      echo "note: $assumed_covered base assertion(s) were not re-run here because the branch's copy of their test file is byte-identical, so the branch's own suite already ran them against this code; the checks-green gate below is what holds that premise up" >&2
+    fi
+  fi
+  if [ "$kept_rc" -ne 0 ] && [ "$kept_rc" -ne 1 ]; then
+    echo "error: could not verify the base's tests are kept (fm-assert-tests-kept.sh exit $kept_rc, see above); refusing to merge unverified" >&2
+    echo "error: repair the task's worktree/project so the check can run, then re-run fm-pr-merge.sh" >&2
+    exit 1
+  fi
 fi
 
 # Whether unexecuted findings block is read here, at merge time, so enabling a
@@ -1251,9 +1313,10 @@ fi
 # this order: a run that excused every counted finding, or a run that found none
 # at all. A run whose only findings were ungated unexecuted ones reaches neither,
 # and grants nothing.
+# A skipped gate produced no verdict, so under a signed CI skip neither applies.
 if [ "$excused" -gt 0 ]; then
   BASE_REVERIFY_AUTHORITY="all $excused counted base-assertion finding(s) were covered by captain-approved entries in $SUPERSESSIONS_FILE, read and applied by this merge"
-elif [ "$kept_rc" -eq 0 ]; then
+elif [ "$kept_rc" -eq 0 ] && [ "$CI_SKIP_SIGNED" -eq 0 ]; then
   BASE_REVERIFY_AUTHORITY="the base's own assertions were just re-run here against this branch and reported no finding at all, so the runner's red result is the staler of the two readings"
 fi
 
@@ -1370,6 +1433,9 @@ if [ "$base_reverify_failing" -gt 0 ]; then
       echo "error: PR check is failing: $BASE_REVERIFY_CHECK_NAME" >&2
     done
     echo "error: that check can only be excused by this merge's own local re-run of the base's assertions, and only when that run found nothing or every counted finding it did find was covered by a captain-approved entry in $SUPERSESSIONS_FILE; neither applies here (contract in this script's header)" >&2
+    if [ "$CI_SKIP_SIGNED" -eq 1 ]; then
+      echo "error: this task's CI skip is signed, but GitHub ran that check instead of reporting the waiver, so GitHub did not verify the waiver line in the PR body: the repository may have no FM_CI_WAIVER_SECRET (bin/fm-ci-waiver.sh publish $PR_OWNER/$PR_REPO), or the body carries no waiver line for the PR's current head" >&2
+    fi
   fi
 fi
 
@@ -1423,6 +1489,7 @@ fi
 # Repeated on the line immediately before the merge so the disclosure cannot be
 # lost above a long gate log.
 waiver_banner "MERGING NOW"
+tests_not_run_banner "MERGING NOW"
 attestation_banner "MERGING NOW"
 base_reverify_banner "MERGING NOW"
 ci_skip_zero_check_banner "MERGING NOW"
