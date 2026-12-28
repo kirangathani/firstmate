@@ -109,7 +109,8 @@
 #   flag line alone is not authority - a worker appends its status lines into the
 #   same state directory and could append that line too - so the token is what
 #   bin/fm-ci-waiver.sh actually checks before signing, and --ci-skip refuses
-#   outright when no secret exists to mint it.
+#   outright when no secret exists to mint it. The same signed skip also skips
+#   the merge-time kept-tests gate; bin/fm-pr-merge.sh's header owns that rule.
 #   --local-skip mints the SAME kind of token, recorded as local_skip_auth= under
 #   its own payload domain, for the same reason and against the same forgery: it
 #   is what bin/fm-pr-merge.sh checks before a local skip may excuse the

@@ -365,10 +365,11 @@ Every refusal prints that table's accepted column, so the matrix is never someth
 Two skip flags on one command line also refuse, naming `--all-testing-skip`.
 The argument-only rules are checked before any filesystem or backend work, and the delivery-mode rules, the brief-apply, and the token minting before any worktree or backend container exists, so a refusal never leaves an orphan window behind.
 
-No skip flag relaxes a test gate.
-`bin/fm-pr-merge.sh` still refuses a red, pending, or unclassifiable PR under every flag, and the kept-tests gate still runs under every flag - at full cost under `ci_skip=on`, since it is then the merge's only test evidence.
+`bin/fm-pr-merge.sh` still refuses a red, pending, or unclassifiable PR under every flag.
+A SIGNED `ci_skip` skips the merge-time kept-tests gate, so the PR lands with no test evidence; a bare or unverifiable `ci_skip=on` and any `local_skip` leave that gate running, at full cost under `ci_skip=on`, and `bin/fm-pr-merge.sh`'s header ("A signed CI skip skips the test-keep gate") owns the rule.
 A SIGNED `ci_skip` does satisfy one gate, the zero-checks refusal, because that refusal asks whether absent CI was a captain's decision and a signed CI waiver is that decision; a bare `ci_skip=on` line satisfies nothing, a `local_skip` never satisfies it at all, and `bin/fm-pr-merge.sh`'s header owns the contract.
-Every merge under a skip prints a loud waiver banner read from the task's own record on the captain's machine rather than from anything in the PR, and a merge that lands with no CI evidence at all prints a second banner saying so.
+Every merge under a skip prints a loud waiver banner read from the task's own record on the captain's machine rather than from anything in the PR, a merge that skipped the kept-tests gate prints a banner saying main's tests were not run, and a merge that lands with no CI evidence at all prints another saying so.
+On GitHub a waived PR's test jobs, and the base re-verification check, skip only when the repository holds its `FM_CI_WAIVER_SECRET` from `bin/fm-ci-waiver.sh publish <owner/repo>`; without it every job runs, which is what happened on PR 166 (2026-12-28).
 
 ## Mid-task delivery authority (bin/fm-authority.sh)
 

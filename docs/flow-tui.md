@@ -366,7 +366,7 @@ Reading either as "skip everything before merge" would put the same lie back in 
 |---|---|---|
 | `local_skip=on` | the whole local pipeline, mechanically: the `no-mistakes` on the worker's PATH is a shim that explains the skip and exits, so no run exists at all | `intent`, `rebase`, `review`, `test`, `docs`, `lint` are `skipped`; `push+PR` is `by hand`, because the brief sends the worker straight to `git push` and `gh-axi`, and the CI cell beside it carries real checks |
 | `ci_skip=on` | the PR's expensive lint and test JOBS, by a signature CI itself verifies | no local stage at all; its whole effect lands in the CI cell, where the waived jobs report as skipped checks |
-| either, or both | never the pre-merge gate | `bin/fm-pr-merge.sh` runs the base's own test assertions under every flag combination and no skip can disable them, so that cell is never drawn as skipped |
+| either, or both | never the pre-merge cell itself | that cell is the captain's word and the merge, which every flag still needs; a SIGNED `ci_skip` does skip the base's own test assertions inside it, which `bin/fm-pr-merge.sh` discloses at merge and whose header owns the rule, but the view verifies no signature on its refresh timer and so does not draw that |
 
 `skipped` has a colour slot of its own rather than sharing dim with `pending`: deliberately-not-run and not-yet-run are different facts and must not be told apart by squinting at the four-letter word underneath.
 The row also states in plain words that the skip is captain-authorised, naming which halves, so a short chain never reads as a broken one.

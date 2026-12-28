@@ -306,10 +306,11 @@ export const PAINT = {
 //                  its whole effect lands in the GitHub CI cell, where the
 //                  waived jobs report as skipped checks.
 //
-// The pre-merge cell is never skipped under either flag: bin/fm-pr-merge.sh
-// runs the base's own test assertions under EVERY flag combination and no skip
-// can disable that. Under ci_skip it runs at full cost, because it is then the
-// merge's only test evidence.
+// The pre-merge cell is never skipped under either flag: it is the captain's
+// word and the merge, which every flag still needs. A SIGNED ci_skip does skip
+// the base's own test assertions inside it (bin/fm-pr-merge.sh's header owns
+// that rule and its merge-time disclosure); the view verifies no signature on
+// its refresh timer, so it does not draw that.
 //
 // The rule is "every local stage", which isLocalStage() above decides for any
 // step a run or plan names, a build's new stage included. LOCAL_SKIP_STAGES is
