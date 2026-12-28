@@ -107,7 +107,7 @@ draw() { printf '\r\033[K\342\235\257 %s' "$buf"; printf '%s' "$buf" > "$DIR/buf
 act() {
   local line=$1 cmd
   case "$line" in
-    '[firstmate worker-wake]'*)
+    '[crewmate watcher-wake]'*)
       cmd=$(printf '%s' "$line" | grep -o "FM_HOME='[^']*' '[^']*fm-nm-attach.sh' [A-Za-z0-9._-]* --await" | head -1)
       [ -n "$cmd" ] || cmd=$(printf '%s' "$line" | grep -o "FM_HOME='[^']*' '[^']*fm-nm-questions.sh' list [A-Za-z0-9._-]*" | head -1)
       if [ -n "$cmd" ]; then
@@ -246,7 +246,7 @@ fake_hold() {  # <status-fixture> <line-body>
 
 PARKED="needs-decision [key=nm-run]: run $RUN parked at review (awaiting_approval) - respond through $ATTACH $TASK --respond"
 
-wake_lines() { grep -c '^\[firstmate worker-wake\]' "$C/submitted.log" 2>/dev/null || true; }
+wake_lines() { grep -c '^\[crewmate watcher-wake\]' "$C/submitted.log" 2>/dev/null || true; }
 
 # Bounds are generous on purpose: the watcher-driven case waits on a real poll,
 # a grace period and the fake worker's own turn, and a loaded machine stretches
@@ -381,7 +381,7 @@ test_a_busy_claude_worker_receives_the_update_mid_turn() {
   assert_grep $'\tdelivered\t' "$ST/$TASK.worker-wake" "the mid-turn delivery was not confirmed"
   [ ! -s "$C/finished.log" ] || fail "the mid-turn line interrupted or ended the captain's turn: $(cat "$C/finished.log")"
   rm -f "$C/busy"
-  wait_file_has "$C/finished.log" '[firstmate worker-wake]' || fail "the queued update was never worked on"
+  wait_file_has "$C/finished.log" '[crewmate watcher-wake]' || fail "the queued update was never worked on"
   [ "$(head -1 "$C/finished.log")" = 'captain asks something' ] || fail "the captain's turn did not finish first"
   [ "$(wake_lines)" = 1 ] || fail "the update was typed other than once"
   end_case
@@ -619,7 +619,7 @@ test_an_unconfirmed_submit_is_not_retyped() {
   [ -z "$out" ] || fail "a swallowed submit was handed to firstmate: $out"
   assert_grep 'submit was not confirmed' "$ST/$TASK.worker-wake" "a swallowed submit was not recorded"
   FM_TEST_SWALLOW="$C/swallow" ww deliver "$TASK" >/dev/null
-  [ "$(grep -o 'firstmate worker-wake' "$C/buffer" | wc -l | tr -d ' ')" = 1 ] \
+  [ "$(grep -o 'crewmate watcher-wake' "$C/buffer" | wc -l | tr -d ' ')" = 1 ] \
     || fail "the unconfirmed text was typed into the composer again"
   end_case
   pass "an unconfirmed submit is recorded and the text is never typed a second time"

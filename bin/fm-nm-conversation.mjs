@@ -32,7 +32,7 @@
 //               was 808 characters or longer, and an 858-character fm-send
 //               line sent to a disposable session came back wrapped.
 //   omitted     an automated firstmate notification typed into the pane
-//               ([firstmate worker-wake], [firstmate wake relay]), which
+//               ([crewmate watcher-wake], formerly [firstmate worker-wake], [firstmate wake relay]), which
 //               reports pipeline state and is never an instruction
 //   omitted     it is the launch prompt (the brief, which already IS the
 //               dispatch intent)
@@ -187,7 +187,7 @@ const MACHINE_PREFIXES = ["<command-", "<local-command", "<bash-", "<task-notifi
 const FIRSTMATE_PREFIXES = ["[fm-from-firstmate]"];
 // Automated notifications firstmate's own scripts type into the pane
 // (bin/fm-worker-wake.sh, bin/fm-codex-relay.sh): pipeline state, never scope.
-const NOTIFICATION_PREFIXES = ["[firstmate worker-wake]", "[firstmate wake relay]"];
+const NOTIFICATION_PREFIXES = ["[crewmate watcher-wake]", "[firstmate worker-wake]", "[firstmate wake relay]"];
 
 function readMeta(file) {
   const meta = {};

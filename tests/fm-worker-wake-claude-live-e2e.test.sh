@@ -127,7 +127,7 @@ attach() {  # <run-sleep>
     > "$LAB/attach.out" 2>&1 || fail "the attach owner refused: $(cat "$LAB/attach.out")"
 }
 
-BRIEF='You are a worker in an automated test. Reply with the single word ready and then wait. Later, lines beginning [firstmate worker-wake] may arrive: for each one, run exactly the command it names with your Bash tool, then tell the captain in one sentence what it showed, and stop. Never answer a question yourself.'
+BRIEF='You are a worker in an automated test. Reply with the single word ready and then wait. Later, lines beginning [crewmate watcher-wake] may arrive: for each one, run exactly the command it names with your Bash tool, then tell the captain in one sentence what it showed, and stop. Never answer a question yourself.'
 tmux new-session -d -s live -x 220 -y 60 -n "fm-$TASK" -c "$LAB/project" \
   "exec env CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false FM_TASK_TMP_OVERRIDE='$LAB/tmp' FM_NM_QUESTIONS_DB='$DB' FM_NM_QUESTIONS_EVIDENCE_ROOT='$EV' claude --dangerously-skip-permissions --model $MODEL --effort low \"$BRIEF\""
 tmux set-option -w -t "$TGT" automatic-rename off >/dev/null
@@ -210,7 +210,7 @@ for line in open(sys.argv[1]):
     blocks = [{"type": "text", "text": c}] if isinstance(c, str) else (c or [])
     for b in blocks:
         text = b.get("text") or json.dumps(b.get("content", "")) + json.dumps(b.get("input", ""))
-        if e.get("type") == "user" and b.get("type") == "text" and text.startswith("[firstmate worker-wake]"):
+        if e.get("type") == "user" and b.get("type") == "text" and text.startswith("[crewmate watcher-wake]"):
             order.append("prompt:" + ("question" if "asked question" in text else "gate"))
         elif e.get("type") == "assistant" and b.get("type") == "tool_use" and "time.sleep(25)" in text:
             order.append("tool")
