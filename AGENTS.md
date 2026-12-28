@@ -307,7 +307,8 @@ Dispatch that task with `bin/fm-spawn.sh --mode <delivery-mode>`, which records 
 Testing skips are a third orthogonal axis that only the captain authorizes, never `yolo` and never a worker: at dispatch `bin/fm-spawn.sh` is the one place a skip is passed, and its `--skip-testing`, `--local-skip`, `--ci-skip`, and `--all-testing-skip` are enforced by code and by a keyed signature rather than by an instruction a worker could decline.
 A skip or a push straight to the default branch that the captain authorizes after launch goes through `bin/fm-authority.sh`, still on the captain's word alone, and docs/configuration.md "Mid-task delivery authority" owns that contract.
 Prefer `--skip-testing`, which resolves to the most the project's delivery mode can honour; that one flag also rewrites the worker's own brief, so there is no second invocation to keep in agreement and a partially specified skip cannot produce an ordinary task.
-A worker can neither flag its own task nor obtain a signature for an unflagged one, no skip flag ever disables the kept-tests gate, and a skipped PR is always disclosed at merge.
+A worker can neither flag its own task nor obtain a signature for an unflagged one, and a skipped PR is always disclosed at merge.
+A signed CI skip also skips the merge-time kept-tests gate, so such a PR lands with no test evidence; `bin/fm-pr-merge.sh`'s header owns that rule and what still refuses under it.
 A `ci-waiver needed` blocker from a CI-skipped task is firstmate's own routine step rather than a captain decision: `bin/fm-ci-waiver.sh waive <id>` signs the worker's own request and steers the line back.
 
 Delivery mode and `yolo` are orthogonal.

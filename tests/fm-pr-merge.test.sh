@@ -86,14 +86,26 @@
 #   (w3) the waiver does not excuse a red PR
 #   (w4) the waiver does not excuse a PR reporting zero checks
 #   (w5) the kept-tests gate still runs, and still refuses, under every
-#        skip-flag combination
+#        UNSIGNED skip-flag combination
+#
+# A signed CI skip skips the test-keep gate (contract in bin/fm-pr-merge.sh's
+# header), and only the signature does:
+#   (s1) a signed ci_skip merges a branch the gate would refuse, and the log says
+#        main's tests were NOT run, on whose authority, twice
+#   (s2) a forged token, (s3) a token with no key to check it, and (s4) a signed
+#        local skip alone all still run the gate and refuse
+#   (s5) the attribution, merge-resolution, up-to-date, and open-review-question
+#        gates still refuse under a signed ci_skip, and so does a task with no
+#        resolvable local copy, which only the skipped gate used to refuse
+#   (s6) a red base re-verification check is not excused, since a skipped gate
+#        produced no local verdict, and the refusal names the repository key
 #
 # The branch-suite premise behind check 2's identical-file skip (contract in
 # bin/fm-pr-merge.sh's header), asserted from the stub detector's own argv:
 #   (p1) an ordinary merge passes --assume-branch-suite-green, since its own
 #        checks-green gate is what holds that premise up
-#   (p2) a ci_skip=on task does NOT, and says the gate re-ran in full: a waiver
-#        removes the very suite the premise names
+#   (p2) an unsigned ci_skip=on task does NOT, and says the gate re-ran in full:
+#        the flag says the very suite the premise names may not have run
 #   (p3) a project with the no-pr-ci marker does NOT either, since that marker
 #        lets an EMPTY rollup pass the checks-green gate
 #   (p4) `assumed-covered:` lines are disclosed with a count in the merge log
@@ -1771,8 +1783,10 @@ test_waiver_does_not_excuse_zero_checks() {
   pass "a testing waiver does not excuse a PR that reports no checks at all"
 }
 
-# The kept-tests gate is the one check that survives every skip, because it is
-# firstmate-side and it catches what a PR with no test evidence cannot.
+# The kept-tests gate survives every skip FLAG LINE, because it is firstmate-side
+# and it catches what a PR with no test evidence cannot. These flags carry no
+# signature; a SIGNED ci_skip is the one thing that skips the gate, pinned by the
+# signed-skip cases above.
 test_kept_tests_gate_still_runs_under_every_skip() {
   local case_dir rc flags label
   for flags in 'local_skip=on' 'ci_skip=on' 'local_skip=on ci_skip=on'; do
@@ -1799,6 +1813,276 @@ test_kept_tests_gate_still_runs_under_every_skip() {
       "waiver-kept ($flags): the waiver banner must print even when the merge is refused"
   done
   pass "the kept-tests gate runs, and still refuses, under every skip-flag combination"
+}
+
+# --- a signed CI skip skips the test-keep gate (contract in bin/fm-pr-merge.sh's
+# --- header) -------------------------------------------------------------------
+#
+# The captain, 2026-12-28: "If we have the ci skip waiver then it needs to also
+# skip these pre-merge checks". The signature is the authority, so every case
+# that skips nothing differs from the one that skips the gate only in its record.
+
+# make_signed_skip_zk_case <name> <head-sha>: a Z/K case whose branch ate the
+# base's asserted behaviour, so the kept-tests gate refuses it whenever it runs,
+# with a per-case signing key. Whether it merged is therefore the proof of
+# whether the gate ran.
+make_signed_skip_zk_case() {
+  local case_dir
+  case_dir=$(make_zk_case "$1")
+  add_gh_mocks "$case_dir" "$2"
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  rewrite_zk_branch "$case_dir"
+  printf '%s\n' "$case_dir"
+}
+
+test_signed_ci_skip_skips_the_kept_tests_gate() {
+  local case_dir rc
+  case_dir=$(make_signed_skip_zk_case signed-skip-no-kept a200000000000000000000000000000000000001)
+  sign_ci_skip "$case_dir"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/140 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "signed-skip-no-kept: a signed CI skip must not run the kept-tests gate"
+  grep -qxF 'pr merge 140 --repo example/repo --squash' "$case_dir/gh-axi.log" \
+    || fail "signed-skip-no-kept: the signed-skip PR did not merge"
+  assert_no_grep 'no captain-approved supersession entry covers' "$case_dir/stderr" \
+    "signed-skip-no-kept: the kept-tests gate ran under a signed CI skip"
+  assert_no_grep 'were re-run in full' "$case_dir/stderr" \
+    "signed-skip-no-kept: the merge log claims the base tests were re-run"
+  assert_grep "MAIN'S TESTS NOT RUN (before the remaining gates)" "$case_dir/stderr" \
+    "signed-skip-no-kept: the merge did not say main's tests were not run"
+  assert_grep "MAIN'S TESTS NOT RUN (MERGING NOW)" "$case_dir/stderr" \
+    "signed-skip-no-kept: the notice was not repeated on the line before the merge"
+  assert_grep 'signed at dispatch' "$case_dir/stderr" \
+    "signed-skip-no-kept: the notice did not name the authority"
+  assert_grep 'can break main' "$case_dir/stderr" \
+    "signed-skip-no-kept: the notice did not state the consequence"
+  assert_grep "main's tests:    NOT RUN" "$case_dir/stderr" \
+    "signed-skip-no-kept: the waiver banner still claims the base tests are enforced"
+  pass "a signed CI skip skips the kept-tests gate and says so on whose authority, twice"
+}
+
+# The forgery leg: a token this home's key does not reproduce.
+test_forged_ci_skip_still_runs_the_kept_tests_gate() {
+  local case_dir rc
+  case_dir=$(make_signed_skip_zk_case forged-skip-kept a200000000000000000000000000000000000002)
+  add_skip_flags "$case_dir" 'ci_skip=on' \
+    'ci_skip_auth=00000000000000000000000000000000000000000000000000000000000000ff'
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/141 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "forged-skip-kept: a forged CI skip must still run, and refuse on, the kept-tests gate"
+  assert_grep 'no captain-approved supersession entry covers' "$case_dir/stderr" \
+    "forged-skip-kept: the kept-tests finding was not reported"
+  assert_grep 'does NOT reproduce' "$case_dir/stderr" \
+    "forged-skip-kept: the merge did not say the signature failed"
+  assert_no_grep "MAIN'S TESTS NOT RUN" "$case_dir/stderr" \
+    "forged-skip-kept: a forged skip printed the skipped-gate notice"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "forged-skip-kept: a branch that ate a base assertion merged on a forged skip"
+  pass "a forged CI skip signature still runs the kept-tests gate"
+}
+
+# A valid token with no key to check it against verifies nothing.
+test_ci_skip_without_a_signing_key_still_runs_the_kept_tests_gate() {
+  local case_dir rc
+  case_dir=$(make_signed_skip_zk_case keyless-skip-kept a200000000000000000000000000000000000003)
+  sign_ci_skip "$case_dir"
+  rm -f "$case_dir/fmhome/config/ci-waiver-secret"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/142 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "keyless-skip-kept: with no key a CI skip must still run the kept-tests gate"
+  assert_grep 'no captain-approved supersession entry covers' "$case_dir/stderr" \
+    "keyless-skip-kept: the kept-tests finding was not reported"
+  assert_no_grep "MAIN'S TESTS NOT RUN" "$case_dir/stderr" \
+    "keyless-skip-kept: an unverifiable skip printed the skipped-gate notice"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "keyless-skip-kept: a branch that ate a base assertion merged on an unverifiable skip"
+  pass "a CI skip this home has no key to verify still runs the kept-tests gate"
+}
+
+# A local skip says nothing about whether this PR's CI ran, signed or not.
+test_signed_local_skip_still_runs_the_kept_tests_gate() {
+  local case_dir rc
+  case_dir=$(make_signed_skip_zk_case local-skip-kept a200000000000000000000000000000000000004)
+  sign_local_skip "$case_dir"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/143 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "local-skip-kept: a signed local skip must still run the kept-tests gate"
+  assert_grep 'no captain-approved supersession entry covers' "$case_dir/stderr" \
+    "local-skip-kept: the kept-tests finding was not reported"
+  assert_no_grep "MAIN'S TESTS NOT RUN" "$case_dir/stderr" \
+    "local-skip-kept: a local skip printed the skipped-gate notice"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "local-skip-kept: a branch that ate a base assertion merged on a local skip"
+  pass "a signed local skip alone still runs the kept-tests gate"
+}
+
+# The gates a signed skip leaves in place. Each case below is the ordinary
+# refusal's own fixture with a signed CI skip added.
+test_signed_ci_skip_does_not_bypass_the_attribution_gate() {
+  local case_dir rc
+  case_dir=$(make_case signed-skip-attribution)
+  add_gh_mocks "$case_dir" a200000000000000000000000000000000000005
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  sign_ci_skip "$case_dir"
+  commit_on_branch "$case_dir" \
+    "$(printf 'feat: thing\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>')"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/144 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-attribution: a signed CI skip must not bypass the attribution gate"
+  assert_grep 'fm-pr-merge-refusal: attribution' "$case_dir/stderr" \
+    "signed-skip-attribution: the attribution gate did not refuse"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-attribution: a PR carrying attribution merged under a signed CI skip"
+  pass "a signed CI skip does not bypass the attribution gate"
+}
+
+test_signed_ci_skip_does_not_bypass_the_merge_resolution_gate() {
+  local case_dir rc
+  case_dir=$(make_case signed-skip-resolution)
+  add_gh_mocks "$case_dir" a200000000000000000000000000000000000006
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  sign_ci_skip "$case_dir"
+  build_conflicted_merge "$case_dir" ours
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/145 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-resolution: a signed CI skip must not bypass the merge-resolution gate"
+  assert_grep 'fm-pr-merge-refusal: merge-resolution' "$case_dir/stderr" \
+    "signed-skip-resolution: the merge-resolution gate did not refuse"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-resolution: a deleting resolution merged under a signed CI skip"
+  pass "a signed CI skip does not bypass the merge-resolution gate"
+}
+
+test_signed_ci_skip_does_not_bypass_the_up_to_date_gate() {
+  local case_dir rc
+  case_dir=$(make_stale_case signed-skip-stale)
+  add_gh_mocks "$case_dir" a200000000000000000000000000000000000007
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  sign_ci_skip "$case_dir"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/146 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-stale: a signed CI skip must not bypass the up-to-date gate"
+  assert_grep 'fm-pr-merge-refusal: up-to-date' "$case_dir/stderr" \
+    "signed-skip-stale: the up-to-date gate did not refuse"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-stale: a stale branch merged under a signed CI skip"
+  pass "a signed CI skip does not bypass the up-to-date gate"
+}
+
+test_signed_ci_skip_does_not_bypass_the_open_review_question_gate() {
+  local case_dir rc
+  case_dir=$(make_question_case signed-skip-question open)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  sign_ci_skip "$case_dir"
+
+  set +e
+  run_question_merge "$case_dir" task-x1 https://github.com/example/repo/pull/147 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-question: a signed CI skip must not bypass the open-review-question gate"
+  assert_grep 'fm-pr-merge-refusal: open-review-question' "$case_dir/stderr" \
+    "signed-skip-question: the open-review-question gate did not refuse"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-question: an unanswered question merged under a signed CI skip"
+  pass "a signed CI skip does not bypass the open-review-question gate"
+}
+
+# The kept-tests gate used to be what refused a task with no local copy, which
+# the three gates above only note. With it skipped, the signed path refuses it.
+test_signed_ci_skip_without_a_local_copy_refuses() {
+  local case_dir rc
+  case_dir=$(make_case signed-skip-no-copy)
+  add_gh_mocks "$case_dir" a200000000000000000000000000000000000008
+  : > "$case_dir/gh-axi.log"
+  give_case_a_signing_key "$case_dir"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=fm-task-x1" "worktree=$case_dir/no-such-copy" "project=$case_dir/project" \
+    "kind=ship" "mode=no-mistakes"
+  sign_ci_skip "$case_dir"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/148 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-no-copy: a signed CI skip must not merge a task with no local copy"
+  assert_grep 'has no resolvable local copy, so the attribution, merge-resolution, and up-to-date gates could not run' \
+    "$case_dir/stderr" "signed-skip-no-copy: the refusal did not say which gates could not run"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-no-copy: a task with no local copy merged under a signed CI skip"
+  pass "a signed CI skip refuses a task whose local copy does not resolve"
+}
+
+# With the gate skipped there is no local verdict, so a RED base re-verification
+# check is not excused, and the refusal names why GitHub ran it at all.
+test_signed_ci_skip_does_not_excuse_a_red_base_reverification() {
+  local case_dir rc
+  case_dir=$(make_ci_skip_case signed-skip-red-reverify a200000000000000000000000000000000000009)
+  sign_ci_skip "$case_dir"
+  write_pr_checks "$case_dir" \
+    $'CheckRun\tCOMPLETED\tSUCCESS\t-\t2026-09-09T15:26:32Z\t2026-09-09T15:33:28Z\tLint shell scripts' \
+    "$(base_reverify_failed_line)"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/149 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "signed-skip-red-reverify: a red base re-verification must still refuse under a signed CI skip"
+  assert_grep "PR check is failing: $BASE_REVERIFY_CHECK" "$case_dir/stderr" \
+    "signed-skip-red-reverify: the red check was not named"
+  assert_grep 'bin/fm-ci-waiver.sh publish example/repo' "$case_dir/stderr" \
+    "signed-skip-red-reverify: the refusal did not name the repository key as the likely cause"
+  assert_no_grep 'BASE RE-VERIFICATION EXEMPTED' "$case_dir/stderr" \
+    "signed-skip-red-reverify: a skipped gate was treated as a local verdict"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" \
+    "signed-skip-red-reverify: a red base re-verification merged under a signed CI skip"
+  pass "a signed CI skip does not excuse a red base re-verification check"
 }
 
 ### the premise behind check 2's identical-file skip ##########################
@@ -3065,6 +3349,15 @@ test_head_behind_the_base_refuses
 test_head_containing_the_moved_base_merges
 test_yolo_does_not_bypass_the_up_to_date_gate
 test_up_to_date_gate_refuses_before_the_checks_gate
+test_signed_ci_skip_skips_the_kept_tests_gate
+test_forged_ci_skip_still_runs_the_kept_tests_gate
+test_ci_skip_without_a_signing_key_still_runs_the_kept_tests_gate
+test_signed_local_skip_still_runs_the_kept_tests_gate
+test_signed_ci_skip_does_not_bypass_the_attribution_gate
+test_signed_ci_skip_does_not_bypass_the_merge_resolution_gate
+test_signed_ci_skip_does_not_bypass_the_up_to_date_gate
+test_signed_ci_skip_without_a_local_copy_refuses
+test_signed_ci_skip_does_not_excuse_a_red_base_reverification
 
 # --- mock-completeness canary ------------------------------------------------
 #
@@ -3216,6 +3509,7 @@ if command -v sqlite3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   test_open_review_question_refuses_the_merge
   test_answered_review_question_merges_normally
   test_yolo_does_not_bypass_the_open_review_question_gate
+  test_signed_ci_skip_does_not_bypass_the_open_review_question_gate
 else
   printf 'ok - skipped the open-review-question gate cases (sqlite3 or jq absent)\n'
 fi

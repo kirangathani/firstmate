@@ -80,9 +80,10 @@
 # it: its own checks-green gate refuses to merge a PR whose checks are failing,
 # pending, or unreadable, so within one merge command a skip made under this flag
 # can never carry a merge whose suite was not verified green. That script owns
-# the two cases where it must NOT pass the flag (a CI-waived task, and a project
-# marked as running no PR CI), because in both the checks-green gate cannot
-# supply the premise; see its header.
+# the two cases where it must NOT pass the flag (an unsigned CI-skip flag, and a
+# project marked as running no PR CI), because in both the checks-green gate
+# cannot supply the premise, and the one case where it does not run this script
+# at all (a signed CI skip); see its header.
 #
 # A base test file check 2 could not actually execute is NOT a pass. Each of its
 # identifiers is reported as `unexecuted:`, because a bare green result that
@@ -126,8 +127,8 @@
 #         (SKIPPED, NEUTRAL), would leave an assumed-covered identifier verified
 #         by name alone. That is why the class is printed per identifier rather
 #         than folded into the pass, and why the two cases firstmate can see -
-#         a CI-waived task and a project with no PR CI - do not get the flag at
-#         all (bin/fm-pr-merge.sh's contract).
+#         a task flagged as CI-skipped and a project with no PR CI - do not get
+#         the flag at all (bin/fm-pr-merge.sh's contract).
 #   (iv)  that premise names a COMMIT and not merely a suite, so it is exact
 #         only while the compare side IS the head those checks ran on. It is,
 #         whenever pr_head= resolves - the ordinary path. When it does not, the

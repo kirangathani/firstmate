@@ -164,6 +164,11 @@ jobs:
             --fanin-check "$FANIN_CHECK" \
             --shard-check-prefix "$SHARD_CHECK_PREFIX"
 
+      # Reached only when CI's own waiver job verified the commit-bound waiver
+      # line, which needs this repository's FM_CI_WAIVER_SECRET
+      # (bin/fm-ci-waiver.sh publish <owner/repo>). Without it every shard runs,
+      # the premise reads green, and this check re-verifies in full: PR 166 on
+      # 2026-12-28, whose shards and macOS job all ran for that reason.
       - name: Report the CI waiver instead of a verdict
         if: steps.premise.outputs.premise == 'waived'
         run: |
