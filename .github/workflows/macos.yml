@@ -1,0 +1,49 @@
+name: macOS
+
+# Stock macOS Bash (3.2.57) compatibility for the snapshot consumers.
+# Run by hand only (Actions > macOS > Run workflow, or
+# `gh workflow run macos.yml --ref <branch>`), never on a pull request or push:
+# the captain, 2026-12-29, "keep the Mac tests in the code but ... don't run the
+# MacBook tests on GitHub CI". Nothing in ci.yml depends on this job.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-stock-bash:
+    name: Stock macOS Bash snapshot compatibility
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run snapshot consumers with stock Bash
+        shell: /bin/bash {0}
+        env:
+          PATH: /bin:/usr/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
+        run: |
+          set -eu
+          case "$BASH_VERSION" in
+            3.2.57*) ;;
+            *) echo "::error::expected stock macOS Bash 3.2.57, got $BASH_VERSION"; exit 1 ;;
+          esac
+          /bin/bash --version | head -1
+          command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
+          /bin/bash -n bin/fm-fleet-snapshot.sh
+
+          snapshot_output=$(/bin/bash tests/fm-fleet-snapshot-view.test.sh)
+          printf '%s\n' "$snapshot_output"
+          snapshot_count=$(printf '%s\n' "$snapshot_output" | grep -c '^ok - ')
+          [ "$snapshot_count" -eq 15 ] || {
+            echo "::error::expected 15 snapshot/fleet-view tests, got $snapshot_count"
+            exit 1
+          }
+
+          bearings_output=$(/bin/bash tests/fm-bearings-snapshot.test.sh)
+          printf '%s\n' "$bearings_output"
+          bearings_count=$(printf '%s\n' "$bearings_output" | grep -c '^ok - ')
+          [ "$bearings_count" -eq 37 ] || {
+            echo "::error::expected 37 Bearings tests, got $bearings_count"
+            exit 1
+          }

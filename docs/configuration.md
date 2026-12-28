@@ -245,7 +245,8 @@ The signature covers the commit as well as the task id, so it is bound to exactl
 
 The only thing that writes that pair is `bin/fm-spawn.sh --ci-skip` (or `--all-testing-skip`, or a `--skip-testing` that resolved to one of them) at dispatch, on the captain's machine; "Testing skips" below owns those flags, and `sign` refuses any task dispatched without one.
 
-In [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) the cheap `ci-waiver` job gates the expensive behaviour-test and macOS jobs, while `lint`, `invariants`, and the required `tests-complete` verdict always run, so a fully waived PR still reports checks and never reaches `bin/fm-pr-merge.sh`'s zero-checks refusal looking like CI that never ran.
+In [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) the cheap `ci-waiver` job gates the expensive behaviour-test jobs, while `lint`, `invariants`, and the required `tests-complete` verdict always run, so a fully waived PR still reports checks and never reaches `bin/fm-pr-merge.sh`'s zero-checks refusal looking like CI that never ran.
+The stock macOS Bash job lives in [`.github/workflows/macos.yml`](../.github/workflows/macos.yml) and runs only by hand (`workflow_dispatch`), never on a pull request or push.
 `lint` is ungated for the same reason as `invariants`: a minute of ShellCheck is not an expensive job, so there is nothing worth skipping, and a waived PR should still get static analysis rather than nothing looking at its shell at all.
 A project adopting this pattern must keep at least one always-running check for the same reason.
 On push to `main` there is no pull-request body, so the verdict is always "not waived" and post-merge CI on main is never skippable.
