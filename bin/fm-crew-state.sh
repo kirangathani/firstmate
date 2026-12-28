@@ -105,6 +105,21 @@
 # no-mistakes that adds another ticking column is excluded by construction.
 # Nothing else about this reader's output or behaviour changes, and the line is
 # never emitted without the flag.
+#
+# --activity adds ONE extra line after the canonical one, on the same condition
+# as --progress (a run this reader calls `working` off a FULL `axi status`
+# record), and the two flags combine:
+#
+#   activity: <step><TAB><status><TAB><quiet-secs|->
+#
+# It names the first step of the record's active_steps table whose status is
+# running or fixing, and how many seconds ago that step last produced output,
+# parsed from the leading "<duration> ago:" of its last_activity column (the
+# columns are found by name from the TOON header, since no-mistakes has added
+# columns to that table before). A step with no parseable age prints `-`, which
+# a caller must read as "cannot tell", never as recent. bin/fm-watch.sh's wedge
+# timer is the one caller and bin/fm-classify-lib.sh's crew_run_is_active owns
+# what the line means; this reader only reports it.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -125,17 +140,19 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-nm-db-lib.sh"
 
 PROGRESS=0
+ACTIVITY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --progress) PROGRESS=1; shift ;;
+    --activity) ACTIVITY=1; shift ;;
     --) shift; break ;;
-    -*) echo "usage: fm-crew-state.sh [--progress] <id>" >&2; exit 2 ;;
+    -*) echo "usage: fm-crew-state.sh [--progress] [--activity] <id>" >&2; exit 2 ;;
     *) break ;;
   esac
 done
 
 ID=${1:-}
-[ -n "$ID" ] || { echo "usage: fm-crew-state.sh [--progress] <id>" >&2; exit 2; }
+[ -n "$ID" ] || { echo "usage: fm-crew-state.sh [--progress] [--activity] <id>" >&2; exit 2; }
 
 META="$STATE/$ID.meta"
 LOG="$STATE/$ID.status"
@@ -158,6 +175,8 @@ SEP=' · '
 # `axi status` record (see nm_progress_record). Empty everywhere else, which is
 # what tells bin/fm-nm-stall.sh this verdict carries no measurable step progress.
 PROGRESS_LINE=""
+# The --activity payload, on the same terms (see nm_activity_record).
+ACTIVITY_LINE=""
 
 # Emit the one canonical line and exit 0. Detail is optional.
 #
@@ -176,6 +195,9 @@ emit() {  # <state> <source> [detail]
   printf '%s\n' "$line"
   if [ "$PROGRESS" = 1 ] && [ -n "$PROGRESS_LINE" ]; then
     printf 'progress: %s\n' "$PROGRESS_LINE"
+  fi
+  if [ "$ACTIVITY" = 1 ] && [ -n "$ACTIVITY_LINE" ]; then
+    printf 'activity: %s\n' "$ACTIVITY_LINE"
   fi
   exit 0
 }
@@ -495,6 +517,70 @@ nm_progress_record() {
       if (steps == "") exit 0
       printf "%s\t%s\n", (active == "" ? "-" : active), \
         "run=" run ";status=" st ";steps=" steps
+    }
+  '
+}
+
+# The --activity payload: "<step><TAB><status><TAB><quiet-secs|->" for the first
+# running or fixing row of $RUN_OUT's active_steps table, or nothing when the
+# record has no such row. Read from $RUN_OUT, so it costs no extra no-mistakes
+# call. Columns are located by name from the table's own header and rows are
+# split on commas outside quotes, because last_activity is free text. The age
+# is the "<duration> ago" prefix both `axi status` and fm_nm_db_toon render,
+# e.g. "9s ago: claude producing output" (live `axi status`, v1.85.2,
+# 2026-12-28); a duration in a unit this parser does not know, or no prefix at
+# all, yields `-` rather than a partial number that could understate the quiet.
+nm_activity_record() {
+  printf '%s\n' "$RUN_OUT" | awk '
+    function secs(v,   total, tok, num, unit, rest) {
+      if (v !~ /^([0-9]+(ms|[wdhms]))+$/) return "-"
+      rest = v; total = 0
+      while (match(rest, /[0-9]+(ms|[wdhms])/)) {
+        tok = substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+        if (tok ~ /ms$/) continue
+        num = substr(tok, 1, length(tok) - 1) + 0; unit = substr(tok, length(tok))
+        if (unit == "s") total += num
+        else if (unit == "m") total += num * 60
+        else if (unit == "h") total += num * 3600
+        else if (unit == "d") total += num * 86400
+        else if (unit == "w") total += num * 604800
+      }
+      return total
+    }
+    !intab && /^[ \t]*active_steps\[[0-9]+\]\{[^}]*\}[ \t]*:/ {
+      hdr = $0
+      sub(/^[ \t]*active_steps\[[0-9]+\]\{/, "", hdr)
+      sub(/\}[ \t]*:.*$/, "", hdr)
+      n = split(hdr, h, ",")
+      sc = 0; tc = 0; lc = 0
+      for (i = 1; i <= n; i++) {
+        gsub(/[ \t"]/, "", h[i])
+        if (h[i] == "step") sc = i
+        if (h[i] == "status") tc = i
+        if (h[i] == "last_activity") lc = i
+      }
+      intab = (sc && tc && lc)
+      next
+    }
+    intab {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      m = 0; cur = ""; q = 0
+      delete f
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (c == "\"") { q = !q; continue }
+        if (c == "," && !q) { f[++m] = cur; cur = ""; continue }
+        cur = cur c
+      }
+      f[++m] = cur
+      if (m != n) { intab = 0; next }
+      if (f[tc] != "running" && f[tc] != "fixing") next
+      age = "-"
+      if (match(f[lc], /^[0-9a-z]+ ago/)) age = secs(substr(f[lc], 1, RLENGTH - 4))
+      printf "%s\t%s\t%s\n", f[sc], f[tc], age
+      exit 0
     }
   '
 }
@@ -931,6 +1017,9 @@ if [ "$HAVE_RUN" = 1 ]; then
   # a --progress read of a working run off a full record has a token at all.
   if [ "$PROGRESS" = 1 ] && [ "$RUN_STATE" = working ] && [ "$RUN_SOURCE" = full ]; then
     PROGRESS_LINE=$(nm_progress_record)
+  fi
+  if [ "$ACTIVITY" = 1 ] && [ "$RUN_STATE" = working ] && [ "$RUN_SOURCE" = full ]; then
+    ACTIVITY_LINE=$(nm_activity_record)
   fi
 
   emit "$RUN_STATE" run-step "$RUN_DETAIL"
