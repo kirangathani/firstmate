@@ -482,6 +482,54 @@ crew_is_paused() {  # <id>
   [ "$(crew_absorb_class "$1")" = paused ]
 }
 
+# How long a running pipeline step may go without producing output before its
+# run counts as quiet too. Measured 2026-12-28 across 160 recent pipeline agent
+# sessions: the longest silence was 51 s at the median and 106 s at the 90th
+# percentile, 153 never exceeded 4 minutes, and the other 7 all exceeded 10. The
+# agentless steps agree from the daemon's own step_results: the final silence
+# before completion never exceeded 327 s for test (314 runs) or 87 s for lint
+# (312 runs), read from ~/.no-mistakes/state.sqlite as completed_at minus
+# last_activity_at. This comment is the one record of that evidence.
+FM_RUN_QUIET_SECS=${FM_RUN_QUIET_SECS:-600}
+# Wall-clock bound on the one crew-state read below; expiry counts as unread.
+FM_RUN_ACTIVITY_READ_TIMEOUT=${FM_RUN_ACTIVITY_READ_TIMEOUT:-30}
+
+# 0 if crew <id>'s own no-mistakes run is still visibly doing something: the
+# reader calls it `working` off its run step, and that run's active step is
+# either producing output within FM_RUN_QUIET_SECS, or is the CI step waiting on
+# the PR's checks. Anything else is 1 - a parked run (it waits on the worker or
+# the captain, so the worker should be acting), a finished, failed or absent
+# run, a pane-only verdict, an age the reader could not parse, a read that timed
+# out, and a host with no bounder to time it out with.
+#
+# The CI exception is evidence, not a looser limit: the CI step writes one line
+# ("CI checks running, waiting for results...") and nothing more until the
+# checks settle (a live run's ci.log on 2026-12-28 held only that line while
+# its last_activity aged past 6 minutes), and 50 of 98 recorded CI steps took
+# longer than 10 minutes to reach green (runs.ci_ready_at minus the step's
+# started_at). A CI step that has stopped advancing is still
+# bin/fm-nm-stall.sh's to report; a CI step being FIXED uses the ordinary limit,
+# since an agent is doing that work.
+#
+# The one caller is bin/fm-watch.sh's wedge_timer_check, and only at the moment
+# it would otherwise escalate, so this costs one bounded read per escalation.
+crew_run_is_active() {  # <id>
+  local id=$1 out act rc=0 step='' status='' age='' limit
+  [ -n "$id" ] || return 1
+  command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available || return 1
+  limit=$FM_RUN_QUIET_SECS
+  case "$limit" in ''|*[!0-9]*) limit=600 ;; esac
+  out=$(fm_bounded_run "$FM_RUN_ACTIVITY_READ_TIMEOUT" "$FM_CREW_STATE_BIN" --activity "$id" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  case "$out" in 'state: working'*'source: run-step'*) ;; *) return 1 ;; esac
+  act=$(printf '%s\n' "$out" | sed -n 's/^activity: //p' | head -n 1)
+  [ -n "$act" ] || return 1
+  IFS="$(printf '\t')" read -r step status age <<< "$act"
+  if [ "$step" = ci ] && [ "$status" = running ]; then return 0; fi
+  case "$age" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$age" -le "$limit" ]
+}
+
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably
 # working; 1 (actionable/surface) if any is not, or no task can be resolved. Pass the
 # same space-separated file list as signal_reason_is_actionable. Files are mapped to

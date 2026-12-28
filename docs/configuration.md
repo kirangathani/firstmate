@@ -245,7 +245,8 @@ The signature covers the commit as well as the task id, so it is bound to exactl
 
 The only thing that writes that pair is `bin/fm-spawn.sh --ci-skip` (or `--all-testing-skip`, or a `--skip-testing` that resolved to one of them) at dispatch, on the captain's machine; "Testing skips" below owns those flags, and `sign` refuses any task dispatched without one.
 
-In [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) the cheap `ci-waiver` job gates the expensive behaviour-test and macOS jobs, while `lint`, `invariants`, and the required `tests-complete` verdict always run, so a fully waived PR still reports checks and never reaches `bin/fm-pr-merge.sh`'s zero-checks refusal looking like CI that never ran.
+In [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) the cheap `ci-waiver` job gates the expensive behaviour-test jobs, while `lint`, `invariants`, and the required `tests-complete` verdict always run, so a fully waived PR still reports checks and never reaches `bin/fm-pr-merge.sh`'s zero-checks refusal looking like CI that never ran.
+The stock macOS Bash job lives in [`.github/workflows/macos.yml`](../.github/workflows/macos.yml) and runs only by hand (`workflow_dispatch`), never on a pull request or push.
 `lint` is ungated for the same reason as `invariants`: a minute of ShellCheck is not an expensive job, so there is nothing worth skipping, and a waived PR should still get static analysis rather than nothing looking at its shell at all.
 A project adopting this pattern must keep at least one always-running check for the same reason.
 On push to `main` there is no pull-request body, so the verdict is always "not waived" and post-merge CI on main is never skippable.
@@ -761,6 +762,8 @@ FM_SIGNAL_GRACE=30      # seconds to coalesce nearby status and turn-end signals
 FM_CAPTAIN_RE='done:|needs-decision:|blocked:|failed:|PR ready|checks green|ready in branch|merged'   # status regex that makes watcher and daemon signal/stale/scan output captain-relevant
 FM_CLASSIFY_PAUSED_VERB=paused     # leading status verb for a declared external wait; excluded from FM_CAPTAIN_RE and distinct from blocked
 FM_STALE_ESCALATE_SECS=240         # idle seconds before a provably-working stale pane escalates; stale panes whose crew is not provably working surface immediately unless they declare the pause verb
+FM_RUN_QUIET_SECS=600              # seconds a running pipeline step may go without output before the wedge escalation stops treating its run as active; the CI step waiting on checks is exempt (bin/fm-classify-lib.sh crew_run_is_active)
+FM_RUN_ACTIVITY_READ_TIMEOUT=30    # wall-clock bound on that one run read; expiry escalates as a possible wedge
 FM_PAUSE_RESURFACE_SECS=3600       # seconds before an idle declared external wait re-surfaces for a recheck in the watcher or away-mode daemon
 FM_WEDGE_DEMAND_INSPECT_COUNT=3    # consecutive provably-working stale escalations on the same unchanged pane before demand-deep-inspection is added
 FM_WATCH_TRIAGE_LOG_MAX_BYTES=262144   # size cap for the watcher's absorbed-wake debug log

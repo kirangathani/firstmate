@@ -4,7 +4,7 @@
 # never when the base moves. On 2026-08-09 PRs 31-36 all still showed green
 # measured against a base that four later merges had replaced. The platform's
 # only remedy is to push the branch again, which re-drives all four behaviour
-# shards, lint, repo invariants and the macOS stock-Bash check - for every open
+# shards, lint and repo invariants - for every open
 # PR, every time main moves.
 #
 # THE CHEAP PATH. RE-RUN THIS WORKFLOW (`gh run rerun <run-id>`, or "Re-run all

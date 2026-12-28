@@ -1784,6 +1784,97 @@ test_usage_error() {
   pass "usage error exits 2"
 }
 
+# --- --activity: how long the run's active step has been quiet ---------------
+# bin/fm-watch.sh's wedge timer asks this once before escalating, so a worker
+# waiting on a review that is still writing output is not reported as wedged.
+
+# The run record below is the exact `no-mistakes axi status` body a live task
+# printed on 2026-12-28 (v1.85.2, run 01MAYK4N2MVE8D1MN5DSDMD61N), branch renamed,
+# including the round_active_for column that version added to active_steps.
+run_live_review_activity() {  # <branch>
+  cat <<EOF
+run:
+  id: "01MAYK4N2MVE8D1MN5DSDMD61N"
+  branch: $1
+  status: running
+  head: 164dd16e
+  head_sha: 164dd16e29ee5b853f224f4b48de83ada30abda9
+  verification_plan: none
+  findings: none
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,109815
+    rebase,completed,0,36197
+    lint,completed,0,66496
+    test,completed,0,63091
+    review,running,0,0
+    screenshots,pending,0,0
+    document,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+  active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,round}:
+    review,running,33m4s,33m4s,"9s ago: claude producing output","1294880",starting
+EOF
+}
+
+run_crew_state_activity() {  # <case-dir> <id>
+  PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" \
+    FM_CREW_STATE_DB="${FM_FAKE_NM_DB:-$1/no-such-database.sqlite}" \
+    "$CREW_STATE" --activity "$2"
+}
+
+test_activity_reports_the_active_steps_quiet_age() {
+  reset_fakes
+  local d out tab; d=$(new_case activity-live); tab=$(printf '\t')
+  make_repo_on_branch "$d/wt" fm/feat-act
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-act.meta" "window=fm:fm-feat-act" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_live_review_activity fm/feat-act)"
+  out=$(run_crew_state_activity "$d" feat-act)
+  assert_contains "$out" "state: working" "the live review run was not working"
+  assert_contains "$out" "activity: review${tab}running${tab}9" "the live review row did not report its quiet age by column name"
+  out=$(run_crew_state "$d" feat-act)
+  assert_not_contains "$out" "activity: " "the activity line appeared without the flag"
+  FM_FAKE_AXI_STATUS="$(run_live_review_activity fm/feat-act | sed 's/"9s ago: claude producing output"/"1h2m3s ago: log: a, b"/')"
+  out=$(run_crew_state_activity "$d" feat-act)
+  assert_contains "$out" "activity: review${tab}running${tab}3723" "a compound age with a comma in the text was misread"
+  FM_FAKE_AXI_STATUS="$(run_live_review_activity fm/feat-act | sed 's/"9s ago: claude producing output"/""/')"
+  out=$(run_crew_state_activity "$d" feat-act)
+  assert_contains "$out" "activity: review${tab}running${tab}-" "a row with no age was not reported as unknown"
+  pass "--activity reports the active step and how long it has been quiet"
+}
+
+test_activity_is_absent_for_a_parked_run() {
+  reset_fakes
+  local d out; d=$(new_case activity-parked)
+  make_repo_on_branch "$d/wt" fm/feat-actp
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-actp.meta" "window=fm:fm-feat-actp" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_parked_on_answers fm/feat-actp)"
+  out=$(run_crew_state_activity "$d" feat-actp)
+  assert_contains "$out" "state: parked" "a run waiting on answers was not parked"
+  assert_not_contains "$out" "activity: " "a parked run offered an activity line, which could silence a worker that owes an answer"
+  pass "--activity offers nothing for a parked run"
+}
+
+test_activity_reads_the_age_from_the_database() {
+  reset_fakes
+  command -v sqlite3 >/dev/null 2>&1 || { echo "skip: sqlite3 not found"; return 0; }
+  local d out tab; d=$(new_case activity-db); tab=$(printf '\t')
+  make_repo_on_branch "$d/wt" fm/feat-actd
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-actd.meta" "window=fm:fm-feat-actd" "worktree=$d/wt" "kind=ship"
+  make_nm_db "$d/nm.sqlite" fm/feat-actd running review running
+  sqlite3 "$d/nm.sqlite" "UPDATE step_results SET last_activity_at=1950, last_activity='claude producing output' WHERE id='p3';"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_NM_DB="$d/nm.sqlite"
+  out=$(FM_NM_DB_NOW=2000 run_crew_state_activity "$d" feat-actd)
+  assert_contains "$out" "run read from database" "the database read did not name its source"
+  assert_contains "$out" "activity: review${tab}running${tab}50" "the database record did not carry the quiet age"
+  pass "--activity reads the same quiet age from the daemon database"
+}
+
+
 test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
@@ -1837,6 +1928,9 @@ test_dead_window_still_reports_terminal_run_step
 test_dead_window_still_reports_active_run_step
 test_no_timeout_uses_perl_bound
 test_silent_axi_reads_the_database
+test_activity_reports_the_active_steps_quiet_age
+test_activity_is_absent_for_a_parked_run
+test_activity_reads_the_age_from_the_database
 test_database_read_maps_a_gate_the_same_way
 test_answering_axi_is_still_the_source
 test_silent_axi_and_no_database_falls_through

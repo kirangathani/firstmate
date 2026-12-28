@@ -194,9 +194,14 @@ fm_nm_db_toon() {  # <db> <run-id> -> TOON on stdout
   # parsers already accept, and it is exact rather than a rounded "3h54m".
   # last_activity is free text that can carry commas and quotes, and the column
   # order here is a comma-separated row, so both are stripped at the source.
+  # It is prefixed with "<n>s ago: " from last_activity_at, the shape `axi
+  # status` itself renders, so bin/fm-crew-state.sh --activity reads the same
+  # quiet age from either source; a row with no last_activity_at gets no prefix.
   actives=$(sqlite3 -separator ',' "file:$db?mode=ro" \
     "SELECT step_name, status, ($now - started_at) || 's',
-            '\"' || replace(replace(COALESCE(last_activity,''),'\"',''), char(10), ' ') || '\"',
+            '\"' || CASE WHEN last_activity_at IS NULL THEN ''
+                         ELSE ($now - last_activity_at) || 's ago: ' END
+                  || replace(replace(COALESCE(last_activity,''),'\"',''), char(10), ' ') || '\"',
             '\"' || COALESCE(agent_pid,'') || '\"', '\"\"'
        FROM step_results
       WHERE run_id = '$lit' AND started_at IS NOT NULL AND completed_at IS NULL

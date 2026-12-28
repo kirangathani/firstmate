@@ -1457,6 +1457,159 @@ test_wedge_escalation_resets_when_pane_becomes_active() {
   pass "a pane becoming active again resets the consecutive wedge-escalation counter"
 }
 
+# --- a quiet pane over a run that is still producing output -----------------
+# 2026-12-28: the wedge timer escalated every FM_STALE_ESCALATE_SECS for a
+# worker whose own review was healthy and still writing output, because a
+# worker waiting on its run has a pane that never changes. crew_run_is_active
+# (bin/fm-classify-lib.sh) is now asked once, at the moment of escalation.
+
+test_crew_run_is_active_classifier() {
+  local dir fakebin rc
+  dir=$(make_case run-active-classifier); fakebin="$dir/fakebin"
+  run_active() {  # <crew-state line> [env assignments...]
+    local line=$1; shift
+    # shellcheck disable=SC2016 # expanded by the inner shell, from its own arguments
+    env FM_FAKE_CREW_STATE="$line" "$@" bash -c '
+      . "$1/bin/fm-bounded-lib.sh"; . "$1/bin/fm-classify-lib.sh"
+      FM_CREW_STATE_BIN=$2 crew_run_is_active quiet' _ "$ROOT" "$fakebin/fm-crew-state.sh"
+  }
+  local working='state: working · source: run-step · validating (running)'
+  run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t9')" \
+    || fail "a running step that produced output 9s ago was not read as active"
+  run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t600')" \
+    || fail "a running step exactly at the quiet limit was not read as active"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t601')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a running step quiet past the limit was read as active"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t300')" FM_RUN_QUIET_SECS=120 || rc=$?
+  [ "$rc" -ne 0 ] || fail "FM_RUN_QUIET_SECS did not set the quiet limit"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t-')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unparseable activity age was read as active"
+  rc=0; run_active "$working" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a working run with no activity line was read as active"
+  run_active 'state: working · source: run-step · ci running' FM_FAKE_CREW_ACTIVITY="$(printf 'ci\trunning\t3600')" \
+    || fail "a CI step waiting on checks was not read as active"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'ci\tfixing\t3600')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a CI step being fixed and quiet past the limit was read as active"
+  rc=0; run_active 'state: parked · source: run-step · parked at review: 2 finding(s)' \
+    FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a parked run was read as active"
+  rc=0; run_active 'state: done · source: run-step · checks green: PR ready for review' \
+    FM_FAKE_CREW_ACTIVITY="$(printf 'ci\trunning\t5')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a finished run was read as active"
+  rc=0; run_active 'state: working · source: pane · busy' FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" || rc=$?
+  [ "$rc" -ne 0 ] || fail "a worker with no run (pane verdict) was read as active"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" FM_FAKE_CREW_ACTIVITY_FAIL=1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "a failed run read was read as active"
+  rc=0; run_active "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" \
+    FM_FAKE_CREW_ACTIVITY_SLEEP=5 FM_RUN_ACTIVITY_READ_TIMEOUT=1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "a run read that timed out was read as active"
+  unset -f run_active
+  pass "crew_run_is_active holds only for a working run step with recent output or a CI wait"
+}
+
+# Prime a non-terminal stale pane whose wedge timer is already past the limit,
+# with two escalations behind it, so every poll reaches wedge_timer_check.
+setup_quiet_run_case() {  # <case-name> -> sets QR_DIR QR_STATE QR_FAKEBIN QR_WINDOW QR_KEY QR_CAPTURE
+  local sig pane_hash
+  QR_DIR=$(make_case "$1"); QR_STATE="$QR_DIR/state"; QR_FAKEBIN="$QR_DIR/fakebin"
+  QR_CAPTURE="$QR_DIR/pane.txt"; QR_WINDOW="test:fm-reviewing"
+  printf 'waiting on the review' > "$QR_CAPTURE"
+  printf 'window=%s\nkind=ship\n' "$QR_WINDOW" > "$QR_STATE/reviewing.meta"
+  printf 'working: validation started\n' > "$QR_STATE/reviewing.status"
+  sig=$(seen_sig "$QR_STATE/reviewing.status"); printf '%s' "$sig" > "$QR_STATE/.seen-reviewing_status"
+  QR_KEY=$(printf '%s' "$QR_WINDOW" | tr ':/.' '___')
+  pane_hash=$(hash_text "waiting on the review")
+  printf '%s' "$pane_hash" > "$QR_STATE/.hash-$QR_KEY"
+  printf '1\n' > "$QR_STATE/.count-$QR_KEY"
+  printf '%s' "$pane_hash" > "$QR_STATE/.stale-$QR_KEY"
+  echo $(( $(date +%s) - 500 )) > "$QR_STATE/.stale-since-$QR_KEY"
+  printf '2\n' > "$QR_STATE/.wedge-escalations-$QR_KEY"
+}
+
+test_quiet_pane_over_an_active_run_stays_silent() {
+  local out pid restarts
+  setup_quiet_run_case quiet-run-active
+  out="$QR_DIR/watch.out"
+  PATH="$QR_FAKEBIN:$PATH" FM_FAKE_TMUX_WINDOW="$QR_WINDOW" FM_FAKE_TMUX_CAPTURE="$QR_CAPTURE" \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)' \
+    FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t9')" \
+    FM_STATE_OVERRIDE="$QR_STATE" FM_CREW_STATE_BIN="$QR_FAKEBIN/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  if ! wait_cycle "$pid" "$QR_STATE" 80 4; then
+    reap "$pid"; fail "a quiet pane over a run still producing output was escalated: $(cat "$out")"
+  fi
+  reap "$pid"
+  [ ! -s "$out" ] || fail "a quiet pane over an active run printed a wake reason: $(cat "$out")"
+  [ ! -s "$QR_STATE/.wake-queue" ] || fail "a quiet pane over an active run enqueued a wake"
+  [ ! -e "$QR_STATE/.wedge-escalations-$QR_KEY" ] || fail "an active run did not reset the escalation count"
+  restarts=$(grep -c 'timer restart (run still active)' "$QR_STATE/.watch-triage.log" 2>/dev/null || echo 0)
+  printf 'timer restarts recorded: %s\n' "$restarts"
+  [ "$restarts" -ge 2 ] || fail "the wedge timer did not restart silently across several windows"
+  pass "a quiet pane over a run still producing output stays silent across several wedge windows"
+}
+
+# Each of these must escalate exactly as before: the run has gone quiet too, is
+# parked waiting on an answer, has finished, is absent, or cannot be read.
+assert_quiet_run_escalates() {  # <case-name> <crew-state line> [env assignments...]
+  local name=$1 line=$2 out pid
+  shift 2
+  setup_quiet_run_case "$name"
+  out="$QR_DIR/watch.out"
+  env PATH="$QR_FAKEBIN:$PATH" FM_FAKE_TMUX_WINDOW="$QR_WINDOW" FM_FAKE_TMUX_CAPTURE="$QR_CAPTURE" \
+    FM_FAKE_CREW_STATE="$line" \
+    FM_STATE_OVERRIDE="$QR_STATE" FM_CREW_STATE_BIN="$QR_FAKEBIN/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$@" "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" 60 || { reap "$pid"; fail "$name: the watcher did not escalate"; }
+  grep -F "possible wedge, escalation 3" "$out" >/dev/null || fail "$name: escalation was not the unchanged wedge wake: $(cat "$out")"
+  grep "$(printf '\tstale\t')" "$QR_STATE/.wake-queue" >/dev/null || fail "$name: escalation was not queued"
+}
+
+test_quiet_run_escalates_as_before() {
+  local working='state: working · source: run-step · validating (running)'
+  assert_quiet_run_escalates quiet-run-silent "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t601')"
+  assert_quiet_run_escalates quiet-run-none 'state: working · source: subprocess · detached tool shell'
+  assert_quiet_run_escalates quiet-run-parked 'state: parked · source: run-step · parked at review: 1 finding(s) (waiting on answers: 1 review question(s) for the captain)' \
+    FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')"
+  assert_quiet_run_escalates quiet-run-finished 'state: done · source: run-step · checks green: PR ready for review'
+  assert_quiet_run_escalates quiet-run-unreadable "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" FM_FAKE_CREW_ACTIVITY_FAIL=1
+  pass "a quiet run, a parked, finished or absent run, and a failed read all wedge-escalate exactly as before"
+}
+
+test_captain_driven_quiet_pane_makes_no_run_read() {
+  local dir state fakebin out clients capture_file window key pane_hash sig pid
+  dir=$(make_case captain-driven-no-run-read); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; clients="$dir/clients.txt"; capture_file="$dir/pane.txt"
+  window="sess:fm-held"
+  printf 'idle, captain at the keys' > "$capture_file"
+  fm_write_meta "$state/held.meta" "window=$window" "kind=ship"
+  printf 'working: captain driving\n' > "$state/held.status"
+  sig=$(seen_sig "$state/held.status"); printf '%s' "$sig" > "$state/.seen-held_status"
+  key=$(printf '%s' "$window" | tr ':/.' '___')
+  pane_hash=$(hash_text "idle, captain at the keys")
+  printf '%s' "$pane_hash" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '%s' "$pane_hash" > "$state/.stale-$key"
+  echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
+  write_client_row "$clients" "$window" "$(date +%s)"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CLIENTS="$clients" FM_FAKE_CREW_STATE_LOG="$dir/crew-state.log" \
+    FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)' \
+    FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=1 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  wait_cycle "$pid" "$state" 40 2 \
+    || { reap "$pid"; fail "a captain-driven task's quiet pane woke firstmate: $(cat "$out")"; }
+  reap "$pid"
+  [ ! -s "$state/.wake-queue" ] || fail "a captain-driven task's quiet pane was queued: $(cat "$state/.wake-queue")"
+  if grep -F -- '--activity' "$dir/crew-state.log" >/dev/null 2>&1; then
+    fail "the watcher read the run of a task the captain is driving"
+  fi
+  pass "a captain-driven task's quiet pane is untouched by the run-activity read"
+}
+
 test_nonterminal_stale_repairs_missing_or_corrupt_timer() {
   local dir state fakebin out capture_file window key pane_hash sig pid since
   dir=$(make_case nonterminal-stale-timer-repair); state="$dir/state"; fakebin="$dir/fakebin"
@@ -2162,6 +2315,10 @@ test_exempt_stale_resurfaces_after_the_cadence
 test_nonterminal_stale_provably_working_absorbed_then_escalated
 test_wedge_escalation_marks_demand_deep_inspection_after_threshold
 test_wedge_escalation_resets_when_pane_becomes_active
+test_crew_run_is_active_classifier
+test_quiet_pane_over_an_active_run_stays_silent
+test_quiet_run_escalates_as_before
+test_captain_driven_quiet_pane_makes_no_run_read
 test_nonterminal_stale_not_working_surfaced
 test_nonterminal_stale_paused_absorbed_then_resurfaced
 test_exited_declared_pause_is_bounded_but_live_gate_surfaces

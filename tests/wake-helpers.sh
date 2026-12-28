@@ -126,16 +126,37 @@ SH
 # A per-id override FM_FAKE_CREW_STATE_<sanitized-id> wins; otherwise the shared
 # FM_FAKE_CREW_STATE; otherwise an unknown verdict (NOT provably working), the
 # safe default so a test that forgets to set one surfaces rather than absorbs.
+# Leading flags are skipped so the id is still found. On an --activity read,
+# FM_FAKE_CREW_ACTIVITY (a "<step><TAB><status><TAB><quiet-secs>" payload) adds
+# the reader's activity line, FM_FAKE_CREW_ACTIVITY_FAIL=1 makes the read exit 1,
+# and FM_FAKE_CREW_ACTIVITY_SLEEP delays it, for the bounded-read case.
+# FM_FAKE_CREW_STATE_LOG, when set, records each call's arguments, one per line.
 make_fake_crew_state() {  # <fakebin>
   local fakebin=$1
   cat > "$fakebin/fm-crew-state.sh" <<'SH'
 #!/usr/bin/env bash
 set -u
+[ -z "${FM_FAKE_CREW_STATE_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_CREW_STATE_LOG"
+activity=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --activity) activity=1; shift ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
 id=${1:-}
 key=$(printf '%s' "$id" | tr -c 'A-Za-z0-9' '_')
 var="FM_FAKE_CREW_STATE_$key"
 val=${!var:-${FM_FAKE_CREW_STATE:-}}
+if [ "$activity" = 1 ]; then
+  [ -z "${FM_FAKE_CREW_ACTIVITY_SLEEP:-}" ] || sleep "$FM_FAKE_CREW_ACTIVITY_SLEEP"
+  [ "${FM_FAKE_CREW_ACTIVITY_FAIL:-0}" != 1 ] || exit 1
+fi
 printf '%s\n' "${val:-state: unknown · source: none · fake default}"
+if [ "$activity" = 1 ] && [ -n "${FM_FAKE_CREW_ACTIVITY:-}" ]; then
+  printf 'activity: %s\n' "$FM_FAKE_CREW_ACTIVITY"
+fi
 exit 0
 SH
   chmod +x "$fakebin/fm-crew-state.sh"
