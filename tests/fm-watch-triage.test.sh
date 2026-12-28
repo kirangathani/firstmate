@@ -1468,6 +1468,7 @@ test_crew_run_is_active_classifier() {
   dir=$(make_case run-active-classifier); fakebin="$dir/fakebin"
   run_active() {  # <crew-state line> [env assignments...]
     local line=$1; shift
+    # shellcheck disable=SC2016 # expanded by the inner shell, from its own arguments
     env FM_FAKE_CREW_STATE="$line" "$@" bash -c '
       . "$1/bin/fm-bounded-lib.sh"; . "$1/bin/fm-classify-lib.sh"
       FM_CREW_STATE_BIN=$2 crew_run_is_active quiet' _ "$ROOT" "$fakebin/fm-crew-state.sh"
