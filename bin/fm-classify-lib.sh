@@ -514,29 +514,20 @@ FM_RUN_ACTIVITY_READ_TIMEOUT=${FM_RUN_ACTIVITY_READ_TIMEOUT:-30}
 # The one caller is bin/fm-watch.sh's wedge_timer_check, and only at the moment
 # it would otherwise escalate, so this costs one bounded read per escalation.
 crew_run_is_active() {  # <id>
-  local id=$1 out line rc=0 st=0 step status age quiet
+  local id=$1 out act rc=0 step='' status='' age='' limit
   [ -n "$id" ] || return 1
   command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available || return 1
-  quiet=$FM_RUN_QUIET_SECS
-  case "$quiet" in ''|*[!0-9]*) quiet=600 ;; esac
+  limit=$FM_RUN_QUIET_SECS
+  case "$limit" in ''|*[!0-9]*) limit=600 ;; esac
   out=$(fm_bounded_run "$FM_RUN_ACTIVITY_READ_TIMEOUT" "$FM_CREW_STATE_BIN" --activity "$id" 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 1
-  while IFS= read -r line; do
-    case "$line" in
-      'state: working'*'source: run-step'*) st=1 ;;
-      'activity: '*)
-        line=${line#activity: }
-        step=${line%%$'\t'*}; line=${line#*$'\t'}
-        status=${line%%$'\t'*}; age=${line#*$'\t'}
-        ;;
-    esac
-  done <<EOF
-$out
-EOF
-  [ "$st" = 1 ] && [ -n "${status:-}" ] || return 1
+  case "$out" in 'state: working'*'source: run-step'*) ;; *) return 1 ;; esac
+  act=$(printf '%s\n' "$out" | sed -n 's/^activity: //p' | head -n 1)
+  [ -n "$act" ] || return 1
+  IFS="$(printf '\t')" read -r step status age <<< "$act"
   if [ "$step" = ci ] && [ "$status" = running ]; then return 0; fi
   case "$age" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$age" -le "$quiet" ]
+  [ "$age" -le "$limit" ]
 }
 
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably
