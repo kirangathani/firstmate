@@ -229,6 +229,15 @@ An interim design marked the decision lines inside the intent; the captain repla
 - The crewmate sees the same record through its own harness hooks, `bin/fm-decisions-inject.sh`, wired by `bin/fm-spawn.sh`: every session start shows every decision, and every prompt shows what changed since it last looked (Part E).
 - A real change of what the task is, as opposed to a decision within it, rewrites `# Task` through `bin/fm-nm-intent.sh <task-id> --set-from <file>`, which archives the old text; a changed intent rightly makes the next run review the whole branch.
 - Decisions override the task text, so a decision that a later one or a rewritten task makes obsolete is removed with `bin/fm-nm-decision.sh withdraw`, which keeps it on file with the reason; `--set-from` names the decisions still standing so none silently contradicts the new task.
+- The pipeline's Intent step reads the conversation and finds decisions the record lacks, which `no-mistakes axi decisions` prints and no-mistakes never writes back itself.
+  Every return of a run therefore runs `bin/fm-nm-decision.sh import` from `bin/fm-nm-attach.sh`, before the line that wakes anyone, so nobody has to remember it.
+  Each found decision is appended once, with its words, who said it and `source: intent-conversation`, and a key the record holds or has withdrawn is never appended again; a line without a quote and a captain or dispatcher speaker is skipped rather than recorded.
+- A decision taken after a run started reaches that run's own reviewer through `no-mistakes axi change-decisions`, which takes the whole current list.
+  So every `record` and `withdraw` on a task that runs through no-mistakes hands the whole export to it from the task's worktree, under the record's lock, and prints whether the change was stored for the reviewer, reopened a finished run, changed nothing, or was refused and why.
+  A reopened run is attached at once through `bin/fm-nm-attach.sh`, so if the change stops it at Review its return wakes whoever drives the task like any other.
+  A refusal or an unreachable daemon never loses the record or fails the recording command, and a change that did not get through is marked unsent and retried by the next write or run return.
+  A decision changes what the code is judged against and never tells the reviewer what verdict to give, and nothing is added to the merge step for it (captain, 2026-12-28).
+  `bin/fm-nm-decision.sh`'s header, "SENDING CHANGES TO THE REVIEWER", owns the outcomes and the retry.
 
 The generated ship brief then requires the worker to:
 
@@ -373,6 +382,7 @@ The brief is the worker's first prompt and is read once, so without help a worke
 - opencode, pi and grok: not wired. Each needs its own verified event before it is.
 
 The hook never blocks the worker: an unreadable record prints one line naming the file, so the worker reads it itself.
+A decision the Intent step found in the conversation (Part C) is in the same record, so the hooks show it like any other, with its source `intent-conversation`.
 The brief's `# Decisions` section says the same thing in words, so a harness without the hook still has the instruction.
 
 ## Validation
@@ -385,6 +395,8 @@ The OpenCode plugin and Pi extension are proven end to end by importing the gene
 The Grok global hook is additionally proven inert for a workspace with no token pointer and for one whose pointer names an unregistered token.
 
 `tests/fm-nm-gate-context.test.sh` owns the intent owner, the decision record lifecycle, the intent amendment and its re-run gate, and the generated brief's contract.
+
+`tests/fm-nm-decision-sync.test.sh` owns the two hand-offs between the record and a run, against a fake no-mistakes: found decisions imported once across repeated returns, a decision recorded twice, change, withdraw and no-op during a run, after Review and after the run finished, the refusals for new commits and a merged PR, an unreachable daemon, a crash between the write and the hand-off, and two writers at once.
 
 `tests/fm-nm-attach.test.sh` owns the attach owner, in 32 cases: that it returns within 2 seconds while a hold that sleeps 30 is provably still running, that the hold carries `--wait 3h` and the pinned intent and never `--yes`, each classified return shape, every refusal including the size cap sized from its own named constant, and the denial through the real Claude and Grok stdin transports.
 Its `no-mistakes axi status` fixtures and their provenance are recorded in `tests/fixtures/nm-attach/PROVENANCE.md`, which states per fixture which bytes were captured from the installed tool and which two shapes could not be - a gate state is not durable, and no `awaiting_approval` row exists anywhere in this machine's daemon database across all 73 recorded runs, so those two are composed from strings the tool's own test suite asserts it emits at `v1.70.1`, named line by line.
@@ -414,6 +426,7 @@ node --check bin/fm-fix-instructions-policy.mjs
 tests/fm-fix-instructions-check.test.sh
 tests/fm-nm-attach.test.sh
 tests/fm-nm-gate-context.test.sh
+tests/fm-nm-decision-sync.test.sh
 bin/fm-lint.sh
 bin/fm-test.sh
 ```

@@ -38,8 +38,10 @@
 # ONE WRITER COMMAND, WHOEVER RECEIVES THE DECISION. Firstmate records the
 # decisions and redirections it relays; a captain-driven crewmate records what
 # the captain tells it in its window; bin/fm-nm-questions.sh records each answer
-# to a reviewer question. `record` takes a lock where flock(1) exists, so two of
-# them recording at once cannot lose either decision.
+# to a reviewer question; and bin/fm-nm-attach.sh, on every return of a run,
+# imports what the pipeline's Intent step found in the conversation (`import`).
+# Every write takes a lock where flock(1) exists, so two of them at once cannot
+# lose either decision.
 #
 # Usage:
 #   fm-nm-decision.sh record <task-id> --key <key> --requires <text> [--finding <id>] [--source <source>] [--step <step>] [--outcome change|no-change] [--fixed "<finding ids>"]
@@ -112,7 +114,9 @@
 #                withdrawn one never comes back. A line that is not a conversation
 #                decision with a quote and a captain or dispatcher role is
 #                skipped and named, never recorded: a decision nobody made must
-#                not enter the record. Its `- run:` is `found-by-intent`, because
+#                not enter the record. So is the key `review-skip`, which
+#                bin/fm-review-attest.sh reads as leave to attest a skipped
+#                review: only an explicit `record` may carry that. Its `- run:` is `found-by-intent`, because
 #                the run that found it already scored the branch against it, so
 #                rerun-check owes no fresh run for it. It sends nothing to the
 #                reviewer, who already holds what its own Intent step found.
@@ -555,6 +559,7 @@ case "$ACTION" in
       | def s: if type == "string" then gsub("[\t\n\r]"; " ") else "" end;
       if ($d | type) != "object" then ["SKIP", "a line that is not a JSON object"]
       elif ($d.key | s) == "" or ($d.text | s) == "" then ["SKIP", "a decision with no key or no text"]
+      elif $d.key == "review-skip" then ["SKIP", "review-skip: it grants a skipped review attestation, so only an explicit record may carry it"]
       elif $d.source != "intent-conversation" then ["SKIP", ($d.key | s) + ": its source is not intent-conversation"]
       elif ($d.quote | s) == "" then ["SKIP", ($d.key | s) + ": it carries no quote"]
       elif ($d.role != "captain" and $d.role != "dispatcher") then ["SKIP", ($d.key | s) + ": its role is not captain or dispatcher"]
