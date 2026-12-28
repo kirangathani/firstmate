@@ -32,6 +32,7 @@ Do not sweep another home's endpoints or infer ownership from a matching window 
 
 Before relaunch, prove that no live agent still owns the recorded task and that the existing worktree remains available.
 Preserve its uncommitted changes and commits, keep the same task identity, and resume or relaunch the recorded harness in that existing worktree with the same brief plus a concise progress note.
+Start that harness only as `FM_HOME=<this-firstmate-home> bin/fm-task-env.sh <id> -- <launch>`, typed in the worker's window from its worktree, never with a hand-written environment: it restores the task's in-window commands and PATH that a reboot or a lost window takes away, and its header owns the mechanics.
 Do not use a fresh generic spawn while the recorded worktree is unaccounted for, because allocating another worktree can split one task across two copies.
 If the worktree or ownership cannot be reconciled safely, leave all state intact and report the task failed or blocked with the conflicting evidence.
 
@@ -49,7 +50,7 @@ Escalate in order:
    Every send here is issued as its own Monitor, the one form the supervision protocol's item 9 owns; the Bash tool refuses it.
 3. If the crewmate is confused or looping, interrupt with the adapter's interrupt key, then redirect with one corrective line.
    For example, for a single-Escape adapter: `FM_HOME=<this-firstmate-home> bin/fm-send.sh <window> --key Escape`.
-4. If the crewmate is genuinely wedged after redirection, exit the agent with the adapter's exit command and relaunch with the same brief plus a `progress so far` note appended to it.
+4. If the crewmate is genuinely wedged after redirection, exit the agent with the adapter's exit command and relaunch through `bin/fm-task-env.sh` with the same brief plus a `progress so far` note appended to it.
    Genuine wedging means looping, unresponsive, repeating the same obstacle, or truly dead.
    A low context reading is not wedging; modern harnesses auto-compact and keep going.
    The worktree and commits persist, so relaunch is cheap.

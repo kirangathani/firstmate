@@ -47,6 +47,7 @@ When verifying a new adapter, record its env marker and command name in `bin/fm-
 
 For stuck recovery, the target window's harness is recorded as `harness=` in `state/<id>.meta`.
 Use that value for interrupt, exit, resume, and skill-invocation facts.
+Every resume or relaunch command below for an existing crewmate or scout runs as the launch of `bin/fm-task-env.sh`, which `stuck-crewmate-recovery` owns, so the worker keeps its in-window commands and PATH.
 
 ## Primary turn-end guard
 

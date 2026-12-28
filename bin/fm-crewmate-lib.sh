@@ -36,7 +36,7 @@ fm_crewmate_display_name() {  # <state-dir> <id>
 FM_CREWMATE_META=
 FM_CREWMATE_WINDOW=
 fm_crewmate_verify_caller() {  # <state-dir> <id> <verb>
-  local state=$1 id=$2 verb=$3 meta backend window here wt top top_real wt_real marker
+  local state=$1 id=$2 verb=$3 meta backend window here
   FM_CREWMATE_META=''
   FM_CREWMATE_WINDOW=''
   meta="$state/$id.meta"
@@ -53,6 +53,19 @@ fm_crewmate_verify_caller() {  # <state-dir> <id> <verb>
   { [ "$here" = "$window" ] && [ "${here#*:}" = "fm-$id" ]; } \
     || { echo "$verb: this pane is in ${here:-an unknown window}, not $id's window $window; refusing" >&2; return 1; }
 
+  fm_crewmate_verify_worktree "$meta" "$id" "$verb" || return 1
+  # shellcheck disable=SC2034 # read by the sourcing command
+  FM_CREWMATE_META=$meta
+  # shellcheck disable=SC2034 # read by the sourcing command
+  FM_CREWMATE_WINDOW=$window
+}
+
+# The worktree half of the proof, on its own for callers that run before any
+# pane exists to check (bin/fm-task-env.sh): the git top level of the current
+# directory is the recorded worktree, and a .fm-task marker there, if any,
+# names this task. Prints the refusal and returns 1, or returns 0.
+fm_crewmate_verify_worktree() {  # <meta> <id> <verb>
+  local meta=$1 id=$2 verb=$3 wt top top_real wt_real marker
   wt=$(fm_crewmate_meta_get "$meta" worktree)
   top=$(git rev-parse --show-toplevel 2>/dev/null) \
     || { echo "$verb: the current directory is not inside a git worktree" >&2; return 1; }
@@ -66,8 +79,4 @@ fm_crewmate_verify_caller() {  # <state-dir> <id> <verb>
     [ "$marker" = "$id" ] \
       || { echo "$verb: worktree $top_real is marked for task ${marker:-unknown}, not $id; refusing" >&2; return 1; }
   fi
-  # shellcheck disable=SC2034 # read by the sourcing command
-  FM_CREWMATE_META=$meta
-  # shellcheck disable=SC2034 # read by the sourcing command
-  FM_CREWMATE_WINDOW=$window
 }

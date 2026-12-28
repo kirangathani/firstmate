@@ -396,8 +396,8 @@ Every ship brief except a local-only one makes rule 1's default-branch ban condi
 `check` is read-only, verifies the signature through `bin/fm-attestation-lib.sh` exactly as the merge gates do, and exits non-zero with no record, no key, or a hand-written flag line.
 `revoke <task-id> [<scope>]` removes one scope or every scope and re-renders the brief.
 
-A mid-task local skip records authority only: the PATH shim that enforces a dispatch-time local skip cannot be added to a running worker.
-A worker launched before its brief carried the check clause learns of a grant only when it is steered to run `check` explicitly, and one launched before the `authorise-crewmate-push` shim existed has none on its PATH, so firstmate's `grant <task-id> push-pr` is the route for it.
+A mid-task local skip records authority only: the PATH shim that enforces a dispatch-time local skip cannot be added to a running worker, though a relaunch through `bin/fm-task-env.sh` installs it from the record.
+A worker launched before its brief carried the check clause learns of a grant only when it is steered to run `check` explicitly, and one launched before the `authorise-crewmate-push` shim existed has none on its PATH until a relaunch through `bin/fm-task-env.sh`, so firstmate's `grant <task-id> push-pr` is the route for it.
 A respawn rewrites the record from its own flags, so a grant does not survive one without the matching flag.
 The script's header owns the scope list, the record lines, and these limits.
 

@@ -26,6 +26,7 @@ export FM_INLINE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPAWN="$ROOT/bin/fm-spawn.sh"
+TASK_ENV_LIB="$ROOT/bin/fm-task-env-lib.sh"
 # bin/fm-teardown.sh is no longer named here: link_real_bin symlinks it with
 # every other sibling, which is the whole point of not keeping a list.
 
@@ -120,14 +121,18 @@ META
 
 test_spawn_contract_and_mkdir_pattern() {
   # Structural: fm-spawn must create the gotmp dir, record tasktmp in meta, and export
-  # GOTMPDIR into the pane. Assert the contract lines are present in the source.
+  # GOTMPDIR into the pane. Assert the contract lines are present in the source; the
+  # mkdir and the export live in bin/fm-task-env-lib.sh, which fm-spawn sources.
+  # shellcheck disable=SC2016  # single quotes are deliberate: literal source string
+  grep -F '. "$SCRIPT_DIR/fm-task-env-lib.sh"' "$SPAWN" >/dev/null \
+    || fail "fm-spawn missing: the task environment library"
   # shellcheck disable=SC2016  # single quotes are deliberate: these are literal source strings
-  grep -F 'mkdir -p "$TASK_TMP/gotmp"' "$SPAWN" >/dev/null \
+  grep -F 'mkdir -p "$TASK_TMP/gotmp"' "$TASK_ENV_LIB" >/dev/null \
     || fail "fm-spawn missing: mkdir of gotmp under TASK_TMP"
   # shellcheck disable=SC2016  # single quotes are deliberate: literal source string
   grep -F 'echo "tasktmp=$TASK_TMP"' "$SPAWN" >/dev/null \
     || fail "fm-spawn missing: tasktmp= line in meta write"
-  grep -F 'export GOTMPDIR=' "$SPAWN" >/dev/null \
+  grep -F 'export GOTMPDIR=' "$TASK_ENV_LIB" >/dev/null \
     || fail "fm-spawn missing: GOTMPDIR export into pane"
   # Behavioral: the mkdir + meta-write pattern spawn uses must produce a gotmp dir and
   # a meta line whose value the teardown grep (tasktmp=, cut -d= -f2-) reads back whole.

@@ -60,7 +60,7 @@ A worker firstmate is not watching has to be a blind spot the captain can see, n
 They run `bin/fm-monitor.sh`'s own `--exempt` and `--unexempt` after `bin/fm-crewmate-lib.sh` proves the pane and worktree are that task's, so they support tmux workers only.
 A bare `! firstmate-driven` drops only the signed record: while the captain is still in the window the attached route holds, and the command says so.
 The worker's own tool call of either is refused as `captain-only-control` (docs/fix-instructions-gate.md).
-A worker launched before the shims existed has neither on its PATH, so firstmate's `--exempt <id> --reason <why>` is the route for it.
+A worker launched before the shims existed, or restarted without `bin/fm-task-env.sh`, has neither on its PATH, so firstmate's `--exempt <id> --reason <why>` is the route for it.
 
 ## What keeps running
 
