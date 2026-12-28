@@ -545,7 +545,7 @@ route_findings() {  # <status-file>
   fi
   if [ -n "$questions" ]; then
     if captain_control; then
-      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own [firstmate worker-wake] line saying how to put it to the captain and answer it, so do nothing at this gate for them."
+      echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Each reaches this window as its own [crewmate watcher-wake] line saying how to put it to the captain and answer it, so do nothing at this gate for them."
     else
       echo "The reviewer's own live questions, not findings for you to route or answer:$questions. Firstmate puts each to the captain once and answers it through bin/fm-nm-questions.sh, so do nothing at this gate for them."
     fi
@@ -809,7 +809,7 @@ printf '%s\n%s\n' "$FOLLOWER_PID" "$LOG" > "$MARKER"
 
 echo "attached in the background (pid $FOLLOWER_PID), --wait $WAIT: $LOG"
 if captain_control; then
-  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so neither firstmate nor its monitoring will relay it: this hold itself types one [firstmate worker-wake] line into this window when it returns, naming $0 $ID --await, which prints the result to you, and types one for each live question the reviewer asks while it is attached. End your turn and wait for that line or the captain."
+  echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait, but the captain is driving this task, so neither firstmate nor its monitoring will relay it: this hold itself types one [crewmate watcher-wake] line into this window when it returns, naming $0 $ID --await, which prints the result to you, and types one for each live question the reviewer asks while it is attached. End your turn and wait for that line or the captain."
 else
   echo "Returning now on purpose. The hold appends one line to $STATE/$ID.status when the run reaches a gate, an outcome, or the wait; that line is what wakes firstmate. Do not poll this - read $LOG or 'no-mistakes axi status' if you want a look."
 fi
