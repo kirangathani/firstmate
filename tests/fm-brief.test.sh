@@ -876,7 +876,7 @@ test_captain_driven_worker_is_woken_in_its_window() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj >/dev/null 2>&1
   brief="$home/data/$id/brief.md"
   assert_present "$brief" "brief was not scaffolded"
-  assert_grep "firstmate types one \`[firstmate worker-wake]\` line into this window when the hold returns" "$brief" \
+  assert_grep "this worker's own pipeline hold types one \`[crewmate watcher-wake]\` line into this window when the hold returns" "$brief" \
     "the ship brief does not tell a captain-driven worker how the hold's return reaches it"
   assert_grep "end your turn after every start, reattach and respond, and run that await when the line arrives" "$brief" \
     "the ship brief still keeps a captain-driven worker waiting in the foreground for its hold"

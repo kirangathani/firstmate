@@ -175,7 +175,7 @@ RETRIES=${FM_WORKER_WAKE_RETRIES:-3}
 SEND_SLEEP=${FM_WORKER_WAKE_SLEEP:-0.5}
 SETTLE=${FM_WORKER_WAKE_SETTLE:-0.3}
 TAB=$'\t'
-PREFIX='[firstmate worker-wake]'
+PREFIX='[crewmate watcher-wake]'
 ATTACH_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-attach.sh'"
 QUESTIONS_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-questions.sh'"
 
