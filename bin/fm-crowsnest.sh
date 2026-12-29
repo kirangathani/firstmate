@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# fm-flow.sh - the captain-facing entry point for the fleet pipeline view.
+# fm-crowsnest.sh - the captain-facing entry point for the crowsnest.
 #
-# The view is deliberately two programs (docs/flow-tui.md): fm-flow-snapshot.sh
-# owns every outside read, fm-flow-tui.mjs owns pixels and keys and reads a
+# The view is deliberately two programs (docs/crowsnest.md): fm-crowsnest-snapshot.sh
+# owns every outside read, fm-crowsnest-tui.mjs owns pixels and keys and reads a
 # snapshot on stdin. That seam is what makes byte-exact frame tests possible,
 # and nothing here weakens it.
 #
 # What the seam does NOT give you on its own is a SECOND snapshot. stdin ends
 # as soon as the first document has been read, so a hand-rolled
-# `fm-flow-snapshot.sh --json | fm-flow-tui.mjs --watch` can only ever redraw
+# `fm-crowsnest-snapshot.sh --json | fm-crowsnest-tui.mjs --watch` can only ever redraw
 # the frame it started with. This script is the piece that closes that: it
 # builds the collector command ONCE, feeds its output in as the first frame,
 # and hands the very same command to the viewer as --refresh-cmd, so the live
@@ -16,12 +16,12 @@
 # different --no-ci posture than the frame it started from.
 #
 # Usage:
-#   fm-flow.sh [--no-ci] [--task <id>] [--refresh-ms <n>]
-#   fm-flow.sh --open <task-id>
+#   fm-crowsnest.sh [--no-ci] [--task <id>] [--refresh-ms <n>]
+#   fm-crowsnest.sh --open <task-id>
 #
-#   --no-ci           pass through to fm-flow-snapshot.sh: skip every GitHub
+#   --no-ci           pass through to fm-crowsnest-snapshot.sh: skip every GitHub
 #                     read, so the whole view is local and cheap
-#   --task <id>       pass through to fm-flow-snapshot.sh: one task only
+#   --task <id>       pass through to fm-crowsnest-snapshot.sh: one task only
 #   --refresh-ms <n>  collector cadence in the live view, milliseconds
 #                     (default 10000). Refreshes never overlap, so a
 #                     collector slower than this sets the real cadence.
@@ -34,10 +34,10 @@
 # in the captain's browser, through bin/fm-open-url.sh, which is the single
 # owner of "open a url on this machine" and the only piece that knows the WSL
 # route to the Windows browser. This script wires that command and the sentence
-# the row says about it; docs/flow-tui.md owns why enter is cell-scoped at all.
+# the row says about it; docs/crowsnest.md owns why enter is cell-scoped at all.
 #
 # Environment knobs:
-#   FM_FLOW_OPEN_DRY_RUN   --open only. Print the action it would take and the
+#   FM_CROWSNEST_OPEN_DRY_RUN   --open only. Print the action it would take and the
 #                          argv it would run, change nothing, exit 0. The three
 #                          actions are `switch` (this terminal is already a tmux
 #                          client), `attach` (it is not, and it is a terminal),
@@ -51,6 +51,10 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Settings named before the crowsnest rename still count.
+# shellcheck source=bin/fm-crowsnest-legacy-lib.sh
+. "$SCRIPT_DIR/fm-crowsnest-legacy-lib.sh"
+fm_crowsnest_legacy_env
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE_DIR="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -142,7 +146,7 @@ if [ -n "$OPEN_ID" ]; then
     tmux)
       command -v tmux >/dev/null 2>&1 || { echo "error: tmux is not installed" >&2; exit 1; }
 
-      if [ -n "${FM_FLOW_OPEN_DRY_RUN:-}" ]; then
+      if [ -n "${FM_CROWSNEST_OPEN_DRY_RUN:-}" ]; then
         printf 'action=%s target=%s\n' "$open_action" "$target"
         exit 0
       fi
@@ -207,13 +211,13 @@ fi
 
 # --- the view ---------------------------------------------------------------
 
-TUI="$SCRIPT_DIR/fm-flow-tui.mjs"
-SNAP="$SCRIPT_DIR/fm-flow-snapshot.sh"
+TUI="$SCRIPT_DIR/fm-crowsnest-tui.mjs"
+SNAP="$SCRIPT_DIR/fm-crowsnest-snapshot.sh"
 [ -x "$SNAP" ] || { echo "error: $SNAP is missing" >&2; exit 1; }
 [ -f "$TUI" ] || { echo "error: $TUI is missing" >&2; exit 1; }
-command -v node >/dev/null 2>&1 || { echo "error: node is required for the fleet pipeline view" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "error: node is required for the crowsnest" >&2; exit 1; }
 
-# GitHub is read beside the view, not inside it (docs/flow-tui.md "GitHub is
+# GitHub is read beside the view, not inside it (docs/crowsnest.md "GitHub is
 # read beside the view, not inside a refresh"): the collector draws GitHub from
 # bin/fm-pr-facts.sh's saved answer and never waits on the network, and the
 # viewer keeps that answer current every 3 s through the same shared reader.
@@ -224,7 +228,7 @@ COLLECT=("$SNAP" --json "${SNAP_ARGS[@]+"${SNAP_ARGS[@]}"}")
 case " ${SNAP_ARGS[*]+"${SNAP_ARGS[*]}"} " in
   *" --no-ci "*) ;;
   *)
-    COLLECT=(env "FM_FLOW_SNAPSHOT_PR_FACTS=$STATE_DIR/.pr-facts.json" "${COLLECT[@]}")
+    COLLECT=(env "FM_CROWSNEST_SNAPSHOT_PR_FACTS=$STATE_DIR/.pr-facts.json" "${COLLECT[@]}")
     PR_FACTS_ARGS=(--pr-facts "$STATE_DIR")
     ;;
 esac
@@ -234,7 +238,7 @@ esac
 # thing when the viewer hands the string to /bin/sh.
 refresh_cmd=$(printf '%q ' "${COLLECT[@]}")
 
-first=$(mktemp "${TMPDIR:-/tmp}/fm-flow.XXXXXX") || exit 1
+first=$(mktemp "${TMPDIR:-/tmp}/fm-crowsnest.XXXXXX") || exit 1
 trap 'rm -f "$first"' EXIT
 
 if ! "${COLLECT[@]}" >"$first"; then
@@ -253,16 +257,19 @@ else
   OPEN_HINT="enter: attach to this worker's window (detach, prefix then d, to come back here)"
 fi
 
+# The bar colours saved under the view's old name come across once.
+fm_crowsnest_migrate_colours "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+
 # Not exec: the temp file holding the first frame is removed by the EXIT trap,
 # and exec would replace this shell before the trap could ever run.
 "$TUI" --watch \
   --refresh-cmd "$refresh_cmd" \
   --refresh-ms "$REFRESH_MS" \
-  --open-cmd "$(printf '%q' "$SCRIPT_DIR/fm-flow.sh") --open \"\$FM_FLOW_ID\"" \
+  --open-cmd "$(printf '%q' "$SCRIPT_DIR/fm-crowsnest.sh") --open \"\$FM_CROWSNEST_ID\"" \
   --open-hint "$OPEN_HINT" \
-  --open-pr-cmd "$(printf '%q' "$SCRIPT_DIR/fm-open-url.sh") \"\$FM_FLOW_PR\"" \
+  --open-pr-cmd "$(printf '%q' "$SCRIPT_DIR/fm-open-url.sh") \"\$FM_CROWSNEST_PR\"" \
   --open-pr-hint "enter: open this PR in your browser" \
-  --colours-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/flow-bar-colours.json" \
+  --colours-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/crowsnest-bar-colours.json" \
   --crowsnest-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/crowsnest-colours.json" \
   "${PR_FACTS_ARGS[@]+"${PR_FACTS_ARGS[@]}"}" \
   <"$first"

@@ -272,7 +272,7 @@ The task's own pane, captured afterwards, shows the pane's `treehouse get` runni
 kiran@kiran-laptop:.../fx2/proj$
 ```
 
-The window stayed open with both panes, `treehouse status` read the slot `available`, the record was kept, and `bin/fm-flow-snapshot.sh --json --no-ci` drew the worker:
+The window stayed open with both panes, `treehouse status` read the slot `available`, the record was kept, and `bin/fm-crowsnest-snapshot.sh --json --no-ci` drew the worker:
 
 ```text
 {"agents":[{"id":"t1","endpoint_alive":true,"agent_alive":"dead"}],"omitted":[]}

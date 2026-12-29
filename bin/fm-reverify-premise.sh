@@ -21,7 +21,7 @@
 # THE READ. `gh api repos/<repo>/commits/<sha>/check-runs` returns the LATEST
 # attempt per check name (the endpoint's own default filter), so a re-run never
 # leaves a superseded attempt to be counted - the supersession rule
-# bin/fm-flow-snapshot.sh has to apply to `statusCheckRollup` does not arise
+# bin/fm-crowsnest-snapshot.sh has to apply to `statusCheckRollup` does not arise
 # here, and is deliberately not copied.
 #
 # THREE ANSWERS, and the caller must act differently on each:

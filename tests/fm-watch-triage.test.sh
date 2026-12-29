@@ -138,7 +138,7 @@ beacon_stamp() {  # <state>
 # A watcher can genuinely survive SIGTERM, and this harness kills one after every
 # case, so an unbounded wait here is a suite that hangs forever rather than a
 # test that fails. `trap 'exit 1' HUP INT TERM` is not a guarantee: a trap body
-# is RE-PARSED when the signal arrives (docs/flow-tui.md records the same bash
+# is RE-PARSED when the signal arrives (docs/crowsnest.md records the same bash
 # behaviour biting a trap body directly), so a signal landing while the shell is
 # mid-parse of a command substitution can make that body fail to parse -
 # "trap: line 2: unexpected EOF while looking for matching )" - and the exit

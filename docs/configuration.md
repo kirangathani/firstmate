@@ -141,7 +141,7 @@ How the setting reaches each location differs, because `config/` is gitignored a
 A home that has never joined the pool at all - the old-style single watcher, no `state/.arm-pool` directory - costs one stat and draws one cell instead of six.
 The strip is right-aligned to the terminal width, read from `$COLUMNS` (Claude Code sets it before running a `statusLine` command; its JSON payload carries no width field) or `tput cols` as a fallback for a hand run, less a constant right margin.
 A width that is known but too narrow to fit the strip drops it rather than wrapping the row; a width that cannot be determined at all still shows the strip, placed right after the text with two spaces, because dropping it there would make the feature invisible in most non-interactive runs.
-Every cell is drawn in SGR 34 (plain blue), not the `sgr("94")` slot `bin/fm-flow-tui.mjs` also calls `blue` in code - that slot renders pink in the captain's own terminal theme per its "Pink, not red" ruling (`docs/flow-tui.md`), and nothing else in this repo documents which code renders blue for him.
+Every cell is drawn in SGR 34 (plain blue), not the `sgr("94")` slot `bin/fm-crowsnest-tui.mjs` also calls `blue` in code - that slot renders pink in the captain's own terminal theme per its "Pink, not red" ruling (`docs/crowsnest.md`), and nothing else in this repo documents which code renders blue for him.
 `tests/fm-statusline-render.test.sh` renders the strip end to end against a synthetic pool directory, asserting the exact output both with its ANSI codes and with them stripped.
 
 #### The right margin (FM_STATUSLINE_RIGHT_MARGIN)
@@ -171,12 +171,13 @@ Every mode requires `tmux` on `PATH` and prints `tmux -V`.
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs that same script as `--shard K/N` across parallel jobs instead of delegating the test step to an agent, and stays exhaustive with no change-based selection, because CI is the authority that catches the host-dependence class of bug a local run passes by construction.
 `tests/fm-test.test.sh` asserts both that the shards' union is exactly this whole set and that the selected, sharded local path returns the whole set's verdict for every file it runs, so the gate and CI cannot diverge.
 
-## Fleet view bar colours (config/flow-bar-colours.json)
+## Fleet view bar colours (config/crowsnest-bar-colours.json)
 
-`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `orange`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
+`config/crowsnest-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the crowsnest (`red`, `orange`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
+Before the view was renamed the crowsnest it was `config/flow-bar-colours.json`; the first start that finds no file under the new name copies the old one across, and `bin/fm-crowsnest-legacy-lib.sh` owns that and every other old name still honoured.
 A key `repo:<project>`, the task's recorded project path, holds a whole repository section's colour; a task id cannot contain `:`, so the two never clash.
-The viewer writes it, through the `c` and `C` keys, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
-It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Repository sections and the bar colour" owns its behaviour.
+The viewer writes it, through the `c` and `C` keys, and `bin/fm-crowsnest.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
+It is a display preference only and is not inherited by secondmate homes; [`docs/crowsnest.md`](crowsnest.md) "Repository sections and the bar colour" owns its behaviour.
 
 ## Fleet view box colours (config/crowsnest-colours.json)
 
@@ -184,9 +185,9 @@ It is a display preference only and is not inherited by secondmate homes; [`docs
 `by-status` is the original look, where a finished box is green and a running one carries the green band.
 `by-role` colours a finished or running box by who does its step - the LLM purple, green for code, pink for GitHub - and leaves every other state as it is.
 `llm` is the purple: `theme`, the default, is terminal slot 35, and a `#RRGGBB` value is drawn in 24-bit colour for trying another shade.
-`bin/fm-flow.sh` passes its path with `--crowsnest-file` and the viewer reads it once at start.
+`bin/fm-crowsnest.sh` passes its path with `--crowsnest-file` and the viewer reads it once at start.
 An absent file means `by-status` in the theme purple; an unreadable file or an unknown value means the same, with one line in the header naming what could not be used.
-It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Colours by who does the step" owns its behaviour.
+It is a display preference only and is not inherited by secondmate homes; [`docs/crowsnest.md`](crowsnest.md) "Colours by who does the step" owns its behaviour.
 
 ## The standing merge rule (config/merge-green)
 
@@ -322,7 +323,7 @@ The step reads the PR body live from the API rather than from the event payload,
 
 `bin/fm-project-mode.sh` resolves a delivery mode from `data/projects.md`, which answers per PROJECT, while delivery mode is a property of the TASK.
 One project can legitimately host tasks of two shapes: a port to an upstream repository drives the full pipeline, while the fork it was dispatched from is registered `direct-PR` because its own PRs are raised by hand.
-`bin/fm-spawn.sh --mode <no-mistakes|direct-PR|local-only>` overrides the registry for one dispatch and records the result as the ordinary `mode=` line in `state/<id>.meta`, so every reader of that field follows the task with no second field to teach them: the pipeline view, both snapshots, teardown's unlanded-work test, the timeline ledger, `bin/fm-merge-local.sh`, and the worker's own definition of done.
+`bin/fm-spawn.sh --mode <no-mistakes|direct-PR|local-only>` overrides the registry for one dispatch and records the result as the ordinary `mode=` line in `state/<id>.meta`, so every reader of that field follows the task with no second field to teach them: the crowsnest, both snapshots, teardown's unlanded-work test, the timeline ledger, `bin/fm-merge-local.sh`, and the worker's own definition of done.
 Nothing else changes - `yolo` is a per-project approval posture and is untouched, and the flag is refused on a secondmate, whose `mode=secondmate` is what marks its record as a secondmate's at all.
 
 The flag records a delivery mode; it is not an authority and grants nothing.
@@ -432,7 +433,7 @@ There is no shared learnings file by captain decision.
 One tab-separated line per finished ship task, recording how long it took from dispatch to merged PR and how long each stage in between took; it is gitignored, append-only, and created lazily on the first teardown after this feature landed.
 `bin/fm-teardown.sh` appends the row through `bin/fm-timeline.sh record`, before it removes the records the row is made of and after every refusal gate; a failed write is reported and never blocks cleanup.
 `bin/fm-timeline.sh`'s header is the single owner of the column list, of what wall, active and parked time each column means, and of which source fills it.
-Each row also records the captain's testing skips as `local_skip`/`ci_skip` and, in `skipped_stages`, which pipeline stages did not run and by whose authority; `bin/fm-flow-tui.mjs`'s `LOCAL_SKIP_STAGES` owns which stages each authority removes, and `tests/fm-timeline.test.sh` fails if the ledger's mirror of that set ever drifts from it.
+Each row also records the captain's testing skips as `local_skip`/`ci_skip` and, in `skipped_stages`, which pipeline stages did not run and by whose authority; `bin/fm-crowsnest-tui.mjs`'s `LOCAL_SKIP_STAGES` owns which stages each authority removes, and `tests/fm-timeline.test.sh` fails if the ledger's mirror of that set ever drifts from it.
 Read it back with `bin/fm-timeline.sh report [--last N]`, which prints the ledger and, per project, the median launch-to-merge and per-stage times over two comparable windows.
 Those medians keep rows that skipped something in their own displayed bucket, so a journey that is faster because it skipped six stages is never folded in and read as an improvement.
 

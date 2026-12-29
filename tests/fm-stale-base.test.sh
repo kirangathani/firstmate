@@ -867,7 +867,7 @@ test_a_held_caught_up_head_parks_nobody
 
 # --- --records: the machine answer the fleet view draws from ------------------
 #
-# bin/fm-flow-snapshot.sh draws "behind main" from this owner rather than asking
+# bin/fm-crowsnest-snapshot.sh draws "behind main" from this owner rather than asking
 # the question a second time, so --records states the same predicate per task:
 # status, whether --ack recorded this finding, the base, the pushed branch, the
 # worker's own head, and whether that head already contains the base. A dash

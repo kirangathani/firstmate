@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# fm-flow-snapshot.sh - read-only per-agent fleet snapshot.
+# fm-crowsnest-snapshot.sh - read-only per-agent fleet snapshot.
 #
 # Output contract: `--json` prints one object with schema
-# `fm-flow-snapshot.v2`. docs/flow-tui.md owns that wire format, the run
+# `crowsnest-snapshot.v2`. docs/crowsnest.md owns that wire format, the run
 # resolution reasoning, and the verification evidence; this header owns the
 # flags, environment knobs, and exit codes.
 #
@@ -40,7 +40,7 @@
 # read-only by contract.
 #
 # Usage:
-#   fm-flow-snapshot.sh [--json] [--no-ci] [--task <id>] [--include-dead]
+#   fm-crowsnest-snapshot.sh [--json] [--no-ci] [--task <id>] [--include-dead]
 #
 #   --json        emit the snapshot (default; accepted explicitly for symmetry
 #                 with bin/fm-fleet-snapshot.sh)
@@ -53,16 +53,16 @@
 #                 after its worker is gone, never for the live view.
 #
 # Environment knobs:
-#   FM_FLOW_SNAPSHOT_NM_TIMEOUT   seconds bounding one `no-mistakes axi status`
+#   FM_CROWSNEST_SNAPSHOT_NM_TIMEOUT   seconds bounding one `no-mistakes axi status`
 #                                 (default 10)
-#   FM_FLOW_SNAPSHOT_GH_TIMEOUT   seconds bounding one `gh pr view` (default 20).
+#   FM_CROWSNEST_SNAPSHOT_GH_TIMEOUT   seconds bounding one `gh pr view` (default 20).
 #                                 Every such read is qualified with --repo from
 #                                 the recorded link, parsed by bin/fm-pr-lib.sh.
-#   FM_FLOW_SNAPSHOT_STATE_TIMEOUT  seconds bounding one bin/fm-crew-state.sh
+#   FM_CROWSNEST_SNAPSHOT_STATE_TIMEOUT  seconds bounding one bin/fm-crew-state.sh
 #                                 read for a non-pipeline agent (default 15,
 #                                 above that reader's own 10s no-mistakes bound
 #                                 so its answer arrives rather than being cut)
-#   FM_FLOW_SNAPSHOT_PR_FACTS     read GitHub from this saved answer of
+#   FM_CROWSNEST_SNAPSHOT_PR_FACTS     read GitHub from this saved answer of
 #                                 bin/fm-pr-facts.sh (state/.pr-facts.json)
 #                                 instead of running `gh`: the snapshot is then
 #                                 local and never waits on the network, and
@@ -72,19 +72,19 @@
 #                                 key, read time and hash. A PR the answer does
 #                                 not hold yet is reported as not read, never as
 #                                 absent. --no-ci wins.
-#   FM_FLOW_SNAPSHOT_DB           override the no-mistakes state database path
+#   FM_CROWSNEST_SNAPSHOT_DB           override the no-mistakes state database path
 #                                 (default $HOME/.no-mistakes/state.sqlite).
 #                                 Tests point this at a fixture database.
-#   FM_FLOW_SNAPSHOT_FLEET_JSON   consume this file instead of running
+#   FM_CROWSNEST_SNAPSHOT_FLEET_JSON   consume this file instead of running
 #                                 bin/fm-fleet-snapshot.sh --flow-tasks-json.
 #                                 Tests use it to feed a recorded fleet
 #                                 document; a full --json document also works.
-#   FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT  override the Claude Code transcript root
+#   FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT  override the Claude Code transcript root
 #                                 (default $HOME/.claude/projects), which is
 #                                 where the agents the pipeline launches record
 #                                 the model they actually ran on. Tests point
 #                                 this at a fixture tree.
-#   FM_FLOW_SNAPSHOT_TRANSCRIPT_TAIL  bytes of a transcript read from the end
+#   FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_TAIL  bytes of a transcript read from the end
 #                                 before falling back to the whole file
 #                                 (default 262144)
 #
@@ -95,18 +95,22 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Settings named before the crowsnest rename still count.
+# shellcheck source=bin/fm-crowsnest-legacy-lib.sh
+. "$SCRIPT_DIR/fm-crowsnest-legacy-lib.sh"
+fm_crowsnest_legacy_env
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE_DIR="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
-NM_TIMEOUT=${FM_FLOW_SNAPSHOT_NM_TIMEOUT:-10}
-GH_TIMEOUT=${FM_FLOW_SNAPSHOT_GH_TIMEOUT:-20}
-GH_CACHE=${FM_FLOW_SNAPSHOT_PR_FACTS:-}
-STATE_TIMEOUT=${FM_FLOW_SNAPSHOT_STATE_TIMEOUT:-15}
-NM_DB=${FM_FLOW_SNAPSHOT_DB:-$HOME/.no-mistakes/state.sqlite}
-TRANSCRIPT_ROOT=${FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT:-$HOME/.claude/projects}
-TRANSCRIPT_TAIL=${FM_FLOW_SNAPSHOT_TRANSCRIPT_TAIL:-262144}
+NM_TIMEOUT=${FM_CROWSNEST_SNAPSHOT_NM_TIMEOUT:-10}
+GH_TIMEOUT=${FM_CROWSNEST_SNAPSHOT_GH_TIMEOUT:-20}
+GH_CACHE=${FM_CROWSNEST_SNAPSHOT_PR_FACTS:-}
+STATE_TIMEOUT=${FM_CROWSNEST_SNAPSHOT_STATE_TIMEOUT:-15}
+NM_DB=${FM_CROWSNEST_SNAPSHOT_DB:-$HOME/.no-mistakes/state.sqlite}
+TRANSCRIPT_ROOT=${FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT:-$HOME/.claude/projects}
+TRANSCRIPT_TAIL=${FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_TAIL:-262144}
 
 WANT_CI=1
 ONLY_TASK=
@@ -123,7 +127,7 @@ while [ $# -gt 0 ]; do
     --include-dead) INCLUDE_DEAD=1 ;;
     --task)
       shift
-      [ $# -gt 0 ] || { echo "fm-flow-snapshot: --task needs an id" >&2; exit 2; }
+      [ $# -gt 0 ] || { echo "fm-crowsnest-snapshot: --task needs an id" >&2; exit 2; }
       ONLY_TASK=$1
       ;;
     -h|--help) usage; exit 0 ;;
@@ -132,7 +136,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-command -v jq >/dev/null 2>&1 || { echo "fm-flow-snapshot: jq not found" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "fm-crowsnest-snapshot: jq not found" >&2; exit 1; }
 
 # shellcheck source=bin/fm-backend.sh
 # shellcheck disable=SC1091
@@ -168,12 +172,12 @@ command -v jq >/dev/null 2>&1 || { echo "fm-flow-snapshot: jq not found" >&2; ex
 # shellcheck source=bin/fm-captain-driven-lib.sh
 . "$SCRIPT_DIR/fm-captain-driven-lib.sh"
 
-NOW_EPOCH=${FM_FLOW_SNAPSHOT_NOW_EPOCH:-$(date -u +%s)}
+NOW_EPOCH=${FM_CROWSNEST_SNAPSHOT_NOW_EPOCH:-$(date -u +%s)}
 # The database fallback measures an in-flight step against the SAME clock every
 # other elapsed on this snapshot is measured against, so a pinned clock pins the
 # whole document rather than every part of it but one.
 FM_NM_DB_NOW=$NOW_EPOCH
-NOW_ISO=${FM_FLOW_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+NOW_ISO=${FM_CROWSNEST_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 
 # Bound one external read. `timeout` is not on stock macOS, so its absence
 # degrades to an unbounded call rather than to a failed snapshot: losing the
@@ -183,7 +187,7 @@ NOW_ISO=${FM_FLOW_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 # GNU timeout moves itself and its child into a group of their own, so the
 # viewer stopping a superseded snapshot by its group left every `timeout gh`
 # it had started running on for up to GH_TIMEOUT: measured 2026-12-29, each
-# `timeout 20 gh ...` had its own pgid beside the collector's (docs/flow-tui.md).
+# `timeout 20 gh ...` had its own pgid beside the collector's (docs/crowsnest.md).
 # A timeout without that flag (busybox) still bounds the read, in its own group.
 TIMEOUT_ARGS=()
 if command -v timeout >/dev/null 2>&1 && timeout --foreground 5 true 2>/dev/null; then
@@ -867,7 +871,7 @@ superseded_json() {  # <run-worktree> <ci-head> <run-head> <default-branch> -> j
 }
 
 # Whether this task's branch is catching up with main OUTSIDE a pipeline run,
-# and how far it has got. docs/flow-tui.md "Catching up with main" owns the
+# and how far it has got. docs/crowsnest.md "Catching up with main" owns the
 # states and what each one draws. Every input is git or firstmate's own record:
 # bin/fm-stale-base.sh --records, the one owner of "is this branch behind main",
 # answers whether the pushed branch and the worker's own copy contain main and
@@ -1037,7 +1041,7 @@ attribute_models() {  # <actives-json> <sessions-json> <now-epoch>
 # run inside that repository; it does not say which repository.
 #
 # So the command inherits whatever directory the captain happened to run
-# bin/fm-flow.sh from, and from anywhere outside a git repository it fails on
+# bin/fm-crowsnest.sh from, and from anywhere outside a git repository it fails on
 # every task that has a run at all. Verified on this host, 2026-09-07, against
 # a real completed run:
 #
@@ -1135,7 +1139,7 @@ row_common() {  # <task-json>
   local task=$1 backend
   # Every field this row reads from its task, in ONE jq rather than one each:
   # a row used to launch twelve here, and launches are most of what a local
-  # refresh costs (docs/flow-tui.md "Why it came back"). Split on the unit
+  # refresh costs (docs/crowsnest.md "Why it came back"). Split on the unit
   # separator, which `read` does not fold the way it folds a tab.
   IFS=$'\x1f' read -r FM_ROW_ID FM_ROW_KIND FM_ROW_MODE FM_ROW_PROJECT FM_ROW_WORKTREE \
     FM_ROW_WINDOW FM_ROW_ENDPOINT_ALIVE FM_ROW_AGENT_ALIVE backend FM_ROW_PR_URL FM_ROW_META \
@@ -1839,9 +1843,9 @@ compact_json() {  # <task-json>
     } + (if $display_name == "" then {} else {name:$display_name} end)'
 }
 
-if [ -n "${FM_FLOW_SNAPSHOT_FLEET_JSON:-}" ]; then
-  FLEET=$(cat "$FM_FLOW_SNAPSHOT_FLEET_JSON") || {
-    echo "fm-flow-snapshot: cannot read $FM_FLOW_SNAPSHOT_FLEET_JSON" >&2
+if [ -n "${FM_CROWSNEST_SNAPSHOT_FLEET_JSON:-}" ]; then
+  FLEET=$(cat "$FM_CROWSNEST_SNAPSHOT_FLEET_JSON") || {
+    echo "fm-crowsnest-snapshot: cannot read $FM_CROWSNEST_SNAPSHOT_FLEET_JSON" >&2
     exit 1
   }
 else
@@ -1855,7 +1859,7 @@ fi
 # nothing to draw, and an empty document would read as an empty fleet, which is
 # a different and much more dangerous claim than a failure.
 if [ -z "$FLEET" ] || ! printf '%s' "$FLEET" | jq -e '.tasks' >/dev/null 2>&1; then
-  echo "fm-flow-snapshot: fleet snapshot unavailable; refusing to emit an empty fleet" >&2
+  echo "fm-crowsnest-snapshot: fleet snapshot unavailable; refusing to emit an empty fleet" >&2
   exit 1
 fi
 
@@ -1893,7 +1897,7 @@ fi
 
 # Every scratch file of this run, the rows' own included, lives in ROWS_DIR, so
 # a run the viewer stops part way leaves nothing behind.
-ROWS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-flow-agents.XXXXXX")
+ROWS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-crowsnest-agents.XXXXXX")
 AGENTS_FILE="$ROWS_DIR/agents.json"
 trap 'rm -rf "$ROWS_DIR"' EXIT
 # A signal ends the run. A trap that only cleaned up would let bash carry on
@@ -1911,7 +1915,7 @@ row_json() {  # <task-json>
 
 # Rows are collected concurrently, because each row's time is mostly a GitHub
 # or daemon read that waits on something else: one after another, nine rows
-# took 7.5-15 s, about 4 s of it six GitHub reads in a row (docs/flow-tui.md
+# took 7.5-15 s, about 4 s of it six GitHub reads in a row (docs/crowsnest.md
 # "Cost"). Each row writes only its own numbered file and is joined in number
 # order, so the wire order is still the draw order. The run-index column probe
 # is primed here so the rows inherit it rather than each repeating it.
@@ -1967,7 +1971,12 @@ cat "$ROWS_DIR"/targets.* 2>/dev/null | sort -u | jq -R -s '
 # passes its whole document through a single --argjson argument, so it stops
 # working entirely once the fleet outgrows ARG_MAX; this script must not inherit
 # that ceiling.
+# The old id for a view opened before the rename, which refreshes through
+# bin/fm-flow-snapshot.sh (bin/fm-crowsnest-legacy-lib.sh).
+SCHEMA=crowsnest-snapshot.v2
+[ "${FM_CROWSNEST_LEGACY_SCHEMA:-}" != 1 ] || SCHEMA=fm-flow-snapshot.v2
 jq -n \
+  --arg schema "$SCHEMA" \
   --arg generated "$NOW_ISO" \
   --argjson generated_epoch "$NOW_EPOCH" \
   --arg fm_home "$FM_HOME" \
@@ -1975,7 +1984,7 @@ jq -n \
   --slurpfile agents "$AGENTS_FILE" \
   --slurpfile targets "$TARGETS_FILE" \
   '{
-    schema:"fm-flow-snapshot.v2",
+    schema:$schema,
     generated:$generated,
     generated_epoch:$generated_epoch,
     fm_home:$fm_home,

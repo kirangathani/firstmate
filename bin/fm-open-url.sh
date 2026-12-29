@@ -39,7 +39,7 @@
 #                         Windows rungs can be tested from an ordinary Linux
 #                         box and the Linux ones from WSL.
 #
-# The outcome line goes to STDERR, like bin/fm-flow.sh --open's, because the
+# The outcome line goes to STDERR, like bin/fm-crowsnest.sh --open's, because the
 # viewer flashes exactly what this command says it did and never infers one
 # from an exit code.
 #
@@ -80,7 +80,7 @@ is_wsl() {
 
 # One rung: report it under dry run, otherwise run it bounded and say so.
 # `timeout` is absent on stock macOS, so its absence degrades to an unbounded
-# call rather than to a refusal - the same trade bin/fm-flow-snapshot.sh makes.
+# call rather than to a refusal - the same trade bin/fm-crowsnest-snapshot.sh makes.
 attempt() {  # <command...>
   if [ -n "${FM_OPEN_URL_DRY_RUN:-}" ]; then
     printf 'cmd=%s\n' "$*"

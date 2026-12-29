@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fm-crewmate-teardown.sh - tear a worker down from its own window, and put the
-# captain's terminal back on the fleet pipeline view it came from.
+# captain's terminal back on the crowsnest it came from.
 #
 # The captain types `! crewmate-teardown` in a worker's prompt. bin/fm-spawn.sh
 # puts a per-task shim of that name on the worker pane's PATH with this task's
@@ -15,13 +15,13 @@
 #   fm-crewmate-teardown.sh --return-viewers <task-id> <worker-pane>
 #       Called by bin/fm-teardown.sh only, after every refusal gate has passed
 #       and before anything is removed, when FM_TEARDOWN_RETURN_VIEWERS_FROM
-#       names the worker pane. Returns each client the pipeline view sent to
+#       names the worker pane. Returns each client the crowsnest sent to
 #       that pane back to the view.
 #   fm-crewmate-teardown.sh --remember-viewer <switch|attach> <client-tty> <worker-target> [<viewer-pane>]
 #   fm-crewmate-teardown.sh --forget-viewer <client-tty>
-#       Called by bin/fm-flow.sh --open, which is the only writer of the record.
+#       Called by bin/fm-crowsnest.sh --open, which is the only writer of the record.
 #
-# THE VIEWER RECORD. bin/fm-flow.sh --open moves a terminal onto a worker by one
+# THE VIEWER RECORD. bin/fm-crowsnest.sh --open moves a terminal onto a worker by one
 # of two routes, and each needs the opposite move to come back:
 #   switch  the terminal was already a tmux client; --open switched it to the
 #           worker. Return = switch-client that same client to the viewer pane.
@@ -29,13 +29,16 @@
 #           viewer is blocked behind that attach. Return = detach that client,
 #           which hands the terminal back to the viewer.
 # The record is one tmux server user option per client terminal,
-# `@fm_flow_return_<tty with non-alphanumerics as _>`, valued
+# `@fm_crowsnest_return_<tty with non-alphanumerics as _>`, valued
 # `<route> <worker-target> <viewer-pane or ->`. It lives on the tmux server, not
 # in a firstmate home, because both its subject (a client) and its lifetime (the
 # server) are tmux's. A record is honoured only when the client is CURRENTLY on
 # the torn-down worker's pane and the record names that worker's window; any
 # other client, and any client with no record or a record for another worker, is
 # left exactly where it is. A switch record whose viewer pane is gone is skipped.
+# A record written before the view was renamed the crowsnest is under
+# `@fm_flow_return_...`; it is read when no new one exists and cleared with it,
+# so a terminal an older view moved still comes back.
 #
 # IDENTITY GUARDS (in-window entry). bin/fm-crewmate-lib.sh's
 # fm_crewmate_verify_caller proves the calling pane and directory are this task's
@@ -75,6 +78,9 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 die() { echo "crewmate-teardown: $*" >&2; exit 1; }
 
 record_key() {  # <client-tty>
+  printf '@fm_crowsnest_return_%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"
+}
+legacy_key() {  # <client-tty>: the record's name before the crowsnest rename
   printf '@fm_flow_return_%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"
 }
 
@@ -92,6 +98,7 @@ case "${1:-}" in
   --forget-viewer)
     [ $# -eq 2 ] || { echo "usage: $0 --forget-viewer <client-tty>" >&2; exit 2; }
     tmux set-option -squ "$(record_key "$2")" 2>/dev/null
+    tmux set-option -squ "$(legacy_key "$2")" 2>/dev/null
     exit 0
     ;;
   --return-viewers)
@@ -101,8 +108,9 @@ case "${1:-}" in
     [ -n "$window" ] || { echo "crewmate-teardown: no window recorded for $id; no view to return" >&2; exit 0; }
     tmux list-clients -F '#{client_tty}	#{pane_id}' 2>/dev/null | while IFS='	' read -r tty on; do
       [ -n "$tty" ] && [ "$on" = "$pane" ] || continue
-      key=$(record_key "$tty")
+      key=$(record_key "$tty") old=$(legacy_key "$tty")
       rec=$(tmux show-option -sqv "$key" 2>/dev/null)
+      [ -n "$rec" ] || rec=$(tmux show-option -sqv "$old" 2>/dev/null)
       [ -n "$rec" ] || continue
       read -r route target viewer <<EOF
 $rec
@@ -112,17 +120,18 @@ EOF
         switch)
           if [ "$viewer" != - ] && tmux list-panes -t "$viewer" >/dev/null 2>&1 \
             && tmux switch-client -c "$tty" -t "$viewer" >/dev/null 2>&1; then
-            echo "crewmate-teardown: returned $tty to the pipeline view"
+            echo "crewmate-teardown: returned $tty to the crowsnest"
           else
-            echo "crewmate-teardown: the pipeline view $tty came from is gone; left it in place" >&2
+            echo "crewmate-teardown: the crowsnest $tty came from is gone; left it in place" >&2
           fi
           ;;
         attach)
           tmux detach-client -t "$tty" >/dev/null 2>&1 \
-            && echo "crewmate-teardown: returned $tty to the pipeline view"
+            && echo "crewmate-teardown: returned $tty to the crowsnest"
           ;;
       esac
       tmux set-option -squ "$key" 2>/dev/null || true
+      tmux set-option -squ "$old" 2>/dev/null || true
     done
     exit 0
     ;;

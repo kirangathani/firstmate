@@ -417,7 +417,7 @@ test_zero_checks_is_never_green() {
 }
 
 # The one excusable check is resolved through bin/fm-attestation-lib.sh, the
-# owner the merge gate and the pipeline view already share, so this command
+# owner the merge gate and the crowsnest already share, so this command
 # cannot answer it differently from the merge that follows. With NO authority it
 # is an ordinary failure. Without this, firstmate's own PRs - the project is
 # registered direct-PR, so that check fails on every one by construction - would
@@ -851,9 +851,9 @@ JSON
 # STARTUP_FAILURE stands in for the table: it appears in no other context.
 # bin/fm-pr-merge.sh keeps it in its POLICY HEADER, which is where the contract
 # is owned; only a non-comment occurrence is a second implementation.
-# bin/fm-flow-snapshot.sh is deliberately NOT covered: it answers a different
+# bin/fm-crowsnest-snapshot.sh is deliberately NOT covered: it answers a different
 # question - a display count that must agree with what `gh pr checks` prints for
-# the captain - and docs/flow-tui.md owns that contract.
+# the captain - and docs/crowsnest.md owns that contract.
 test_the_classification_table_has_exactly_one_implementation() {
   local hits
   hits=$(grep -rl -- 'STARTUP_FAILURE' "$ROOT/bin" \

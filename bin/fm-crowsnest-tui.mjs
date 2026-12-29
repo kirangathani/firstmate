@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// fm-flow-tui.mjs - the fleet pipeline view's renderer.
+// fm-crowsnest-tui.mjs - the crowsnest's renderer.
 //
-// Reads an fm-flow-snapshot.v2 document on stdin and draws one row per LIVE
+// Reads a crowsnest-snapshot.v2 document on stdin and draws one row per LIVE
 // worker: a full pipeline row for an agent carrying `pipeline:true`, and a
-// compact identity-and-state row for one carrying `pipeline:false`. docs/flow-tui.md
+// compact identity-and-state row for one carrying `pipeline:false`. docs/crowsnest.md
 // owns the wire format and the design reasoning; this header owns the flags.
 //
 // Usage:
-//   bin/fm-flow.sh                                    (the captain-facing entry point)
-//   fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]
-//   fm-flow-snapshot.sh --json | fm-flow-tui.mjs --watch [--refresh-cmd CMD]
+//   bin/fm-crowsnest.sh                                    (the captain-facing entry point)
+//   fm-crowsnest-snapshot.sh --json | fm-crowsnest-tui.mjs [--cols N] [--rows N] [--tick N]
+//   fm-crowsnest-snapshot.sh --json | fm-crowsnest-tui.mjs --watch [--refresh-cmd CMD]
 //
 //   --cols N          terminal width to render for (default: the tty's, else 130)
 //   --rows N          terminal height to render for (default: the tty's, else 45)
@@ -23,8 +23,8 @@
 //                     one refresh runs at a time, so a collector slower than
 //                     this sets the real cadence and the interval never stacks.
 //   --open-cmd C      watch only. Shell command run when the captain presses
-//                     enter on an agent, with FM_FLOW_ID, FM_FLOW_WINDOW,
-//                     FM_FLOW_WORKTREE, FM_FLOW_PROJECT and FM_FLOW_PR in its
+//                     enter on an agent, with FM_CROWSNEST_ID, FM_CROWSNEST_WINDOW,
+//                     FM_CROWSNEST_WORKTREE, FM_CROWSNEST_PROJECT and FM_CROWSNEST_PR in its
 //                     environment. OPT-IN, no default. The viewer SUSPENDS for
 //                     it - alternate screen off, raw mode off, the controlling
 //                     terminal handed over on stdin and stdout - so the command
@@ -38,7 +38,7 @@
 //   --open-pr-cmd C   watch only. Shell command run when the captain presses
 //                     enter while the stage cursor is on one of the two cells
 //                     that BELONG to the PR - push+PR and GITHUB CI - with the
-//                     same FM_FLOW_* environment --open-cmd gets. OPT-IN, no
+//                     same FM_CROWSNEST_* environment --open-cmd gets. OPT-IN, no
 //                     default. Unlike --open-cmd the viewer does NOT suspend
 //                     for it: opening a browser is not something the captain
 //                     watches happen in this terminal, so it runs in the
@@ -1455,7 +1455,7 @@ export function ciTally(agent) {
 // it falls through to the checks rather than reporting a read that never
 // happened as a failed one.
 // The distinction is observable in hand-written documents only:
-// bin/fm-flow-snapshot.sh has exactly two constructors of the `ci` object and
+// bin/fm-crowsnest-snapshot.sh has exactly two constructors of the `ci` object and
 // both always write the key, `CI_EMPTY` baking in `pr_state:""` for every
 // unread reason and `ci_json` passing it explicitly, so a collected document
 // can never carry an absent one.
@@ -1521,7 +1521,7 @@ function premergeBox(agent) {
 }
 
 // The number the snapshot derived from the recorded PR link, which
-// bin/fm-flow-snapshot.sh parses through the one owner of that grammar. A task
+// bin/fm-crowsnest-snapshot.sh parses through the one owner of that grammar. A task
 // with no PR recorded reads as a dash, never as empty space.
 export function prLabel(agent) {
   const n = agent?.pr?.number;
@@ -1645,7 +1645,7 @@ export function restartStopped(agent) {
 // --- catching up with main --------------------------------------------------
 //
 // A branch bringing main's latest code in OUTSIDE a pipeline run, read by the
-// collector into `catch_up` (docs/flow-tui.md "Catching up with main" owns the
+// collector into `catch_up` (docs/crowsnest.md "Catching up with main" owns the
 // states). The view draws it in purple: the words on the head line where the
 // run message goes, and - while the merge is under way or done but not pushed -
 // a purple band around the stage the branch is at.
@@ -2313,8 +2313,8 @@ function sectionLabel(agents, i, width, colours = {}) {
 // captain picks for that agent with `c`. It is a separate column on purpose:
 // every box keeps its state colour, so failure, approval and stage states read
 // the same whatever bar an agent wears. Chosen per task id and saved by the
-// watch loop to the file --colours-file names (bin/fm-flow.sh passes
-// config/flow-bar-colours.json), so it survives refreshes and restarts.
+// watch loop to the file --colours-file names (bin/fm-crowsnest.sh passes
+// config/crowsnest-bar-colours.json), so it survives refreshes and restarts.
 // `purple` is the captain's addition of 2026-12-29: `magenta` is already his
 // theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
 // colour where the terminal announces it (COLORTERM) and otherwise the nearest
@@ -2632,8 +2632,10 @@ function parseSnapshot(raw) {
   } catch {
     return { error: "not valid JSON" };
   }
-  if (snap?.schema !== "fm-flow-snapshot.v2") {
-    return { error: `expected schema fm-flow-snapshot.v2, got ${snap?.schema ?? "none"}` };
+  // The id before the crowsnest rename is the same format, still produced for
+  // views opened before it (bin/fm-crowsnest-legacy-lib.sh).
+  if (snap?.schema !== "crowsnest-snapshot.v2" && snap?.schema !== "fm-flow-snapshot.v2") {
+    return { error: `expected schema crowsnest-snapshot.v2, got ${snap?.schema ?? "none"}` };
   }
   return { snap };
 }
@@ -2642,7 +2644,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     process.stdout.write(
-      "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
+      "usage: fm-crowsnest-snapshot.sh --json | fm-crowsnest-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
         "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
         "       [--crowsnest-file PATH]\n" +
@@ -2651,18 +2653,18 @@ async function main() {
         "       answer in STATE_DIR, beside the refresh rather than inside it.\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
         "       selected agent's colour and C its whole repository's, saved there.\n" +
-        "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
+        "       bin/fm-crowsnest.sh is the captain-facing entry point and wires all three up.\n",
     );
     return 0;
   }
   if (opts.bad) {
-    process.stderr.write(`fm-flow-tui: unknown argument ${opts.bad}\n`);
+    process.stderr.write(`fm-crowsnest-tui: unknown argument ${opts.bad}\n`);
     return 2;
   }
   if (!opts.watch && (opts.refreshCmd || opts.openCmd || opts.openHint ||
       opts.openPrCmd || opts.openPrHint || opts.prFacts)) {
     process.stderr.write(
-      "fm-flow-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd, " +
+      "fm-crowsnest-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd, " +
         "--open-pr-hint and --pr-facts need --watch\n",
     );
     return 2;
@@ -2671,7 +2673,7 @@ async function main() {
   // to send it a snapshot, which reads as a hang rather than a mistake.
   if (process.stdin.isTTY) {
     process.stderr.write(
-      "fm-flow-tui: no snapshot on stdin; run bin/fm-flow.sh, or pipe fm-flow-snapshot.sh --json\n",
+      "fm-crowsnest-tui: no snapshot on stdin; run bin/fm-crowsnest.sh, or pipe fm-crowsnest-snapshot.sh --json\n",
     );
     return 2;
   }
@@ -2679,7 +2681,7 @@ async function main() {
   const raw = await readStdin();
   const { snap, error } = parseSnapshot(raw);
   if (error) {
-    process.stderr.write(`fm-flow-tui: stdin is ${error}\n`);
+    process.stderr.write(`fm-crowsnest-tui: stdin is ${error}\n`);
     return 1;
   }
 
@@ -2800,7 +2802,7 @@ async function watch(snap0, cols0, rows0, opts) {
     // nobody to press q would be the worse failure.
     try { keyboard?.destroy(); } catch { /* nothing to close */ }
     process.stderr.write(
-      `fm-flow-tui: ${keyboard ? "output is not a terminal" : "no controlling terminal"}; ` +
+      `fm-crowsnest-tui: ${keyboard ? "output is not a terminal" : "no controlling terminal"}; ` +
         "drawing one frame instead of watching\n",
     );
     const frame = render(snap, {
@@ -2910,7 +2912,7 @@ async function watch(snap0, cols0, rows0, opts) {
   // frozen frame forever while an animated border implied otherwise. The
   // renderer must therefore re-run the collector, and the collector's ARGUMENTS
   // matter (--no-ci, --task, FM_HOME), so it will not guess them: the command
-  // is handed in whole with --refresh-cmd. bin/fm-flow.sh builds the first
+  // is handed in whole with --refresh-cmd. bin/fm-crowsnest.sh builds the first
   // snapshot and that command from one array, so the two cannot diverge.
   // Without the flag the view stays honestly static and says so.
   //
@@ -2919,7 +2921,7 @@ async function watch(snap0, cols0, rows0, opts) {
   // fresh run at once: that run began before the key, so its document can
   // predate whatever the captain pressed refresh to see, and waiting for it
   // and then for a whole second run made the key cost two collector runs
-  // (measured 29 s on 2026-12-02, docs/flow-tui.md). The header says
+  // (measured 29 s on 2026-12-02, docs/crowsnest.md). The header says
   // `refreshing` from the key until the run it started lands.
   //
   // The collector runs in its own process group, so stopping it reaches every
@@ -2985,7 +2987,7 @@ async function watch(snap0, cols0, rows0, opts) {
     child = c;
   };
 
-  // GitHub, read beside the refresh rather than inside it (docs/flow-tui.md
+  // GitHub, read beside the refresh rather than inside it (docs/crowsnest.md
   // "GitHub is read beside the view, not inside a refresh"). Every GH_EVERY_MS
   // this view asks bin/fm-pr-facts.mjs - the one shared reader, in this
   // process - for an answer at most that old; the reader asks GitHub only if
@@ -3054,11 +3056,11 @@ async function watch(snap0, cols0, rows0, opts) {
   // What every command this view runs is told about the selected agent. One
   // object, because the two routes must describe the same row the same way.
   const flowEnv = (a) => ({
-    FM_FLOW_ID: a.id ?? "",
-    FM_FLOW_WINDOW: a.window ?? "",
-    FM_FLOW_WORKTREE: a.worktree ?? "",
-    FM_FLOW_PROJECT: a.project ?? "",
-    FM_FLOW_PR: a.pr?.url ?? "",
+    FM_CROWSNEST_ID: a.id ?? "",
+    FM_CROWSNEST_WINDOW: a.window ?? "",
+    FM_CROWSNEST_WORKTREE: a.worktree ?? "",
+    FM_CROWSNEST_PROJECT: a.project ?? "",
+    FM_CROWSNEST_PR: a.pr?.url ?? "",
   });
 
   const handOver = (cmd, a) => {

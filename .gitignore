@@ -21,4 +21,5 @@ config/ci-waiver-secret
 config/statusline-base
 config/merge-green
 config/flow-bar-colours.json
+config/crowsnest-bar-colours.json
 config/crowsnest-colours.json

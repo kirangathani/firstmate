@@ -72,7 +72,7 @@ config/cmux-socket-password  optional cmux control-socket password; LOCAL, gitig
 config/wedge-alarm  optional away-mode wedge-alarm active-alert directives; LOCAL, gitignored; absent means auto (macOS Notification Center when available); see docs/wedge-alarm.md
 config/statusline-base  optional override of the operator's own status-line command, composed above bin/fm-statusline.sh's fleet-control line; LOCAL, gitignored; absent means the harness's own user-level status line is composed instead, so no home needs this file; inherited by secondmate homes and forwarded to task worktrees as FM_STATUSLINE_BASE (docs/configuration.md "Status-line composition")
 config/x-mode.env    generated X-mode watcher cadence; LOCAL, gitignored; source before arming watcher when present
-config/flow-bar-colours.json  optional per-agent bar colours for the fleet view, written by its `c` key; LOCAL, gitignored; not inherited (docs/configuration.md "Fleet view bar colours")
+config/crowsnest-bar-colours.json  optional per-agent bar colours for the crowsnest, written by its `c` and `C` keys, copied once from the old config/flow-bar-colours.json; LOCAL, gitignored; not inherited (docs/configuration.md "Fleet view bar colours")
 config/crowsnest-colours.json  optional fleet view box colouring, by status or by who does the step; LOCAL, gitignored; not inherited (docs/configuration.md "Fleet view box colours")
 config/merge-green   optional captain standing merge rule; LOCAL, gitignored; present means a task PR going green wakes firstmate to run bin/fm-merge-green.sh, absent means today's ask-each-time behaviour; not inherited by secondmate homes (docs/configuration.md "The standing merge rule")
 config/ci-waiver-secret  optional captain-held MASTER signing key, used by the CI testing waiver, by the per-task monitoring exemption, and by the supersession attestation; LOCAL, gitignored, mode 600; created by bin/fm-ci-waiver.sh init, never printed, published, given to a worker, or inherited by secondmate homes (docs/configuration.md "The CI testing waiver secret")
@@ -304,7 +304,7 @@ The path's worker, automated gates, and captain approval remain authoritative:
 - **local-only** has the worker stop with a clean ready branch, then waits for the configured merge authority before firstmate uses the guarded fast-forward merge path.
 
 The registry answers per project, but delivery mode is a property of the task, and one project can legitimately host tasks of two shapes: a port to an upstream repository runs the full pipeline while the fork it was dispatched from raises its own PRs by hand.
-Dispatch that task with `bin/fm-spawn.sh --mode <delivery-mode>`, which records the mode the task actually runs under so the pipeline view, the merge gates, and the worker's own instructions all follow the task; never re-register the project to change one task's shape.
+Dispatch that task with `bin/fm-spawn.sh --mode <delivery-mode>`, which records the mode the task actually runs under so the crowsnest, the merge gates, and the worker's own instructions all follow the task; never re-register the project to change one task's shape.
 
 Testing skips are a third orthogonal axis that only the captain authorizes, never `yolo` and never a worker: at dispatch `bin/fm-spawn.sh` is the one place a skip is passed, and its `--skip-testing`, `--local-skip`, `--ci-skip`, and `--all-testing-skip` are enforced by code and by a keyed signature rather than by an instruction a worker could decline.
 A skip or a push straight to the default branch that the captain authorizes after launch goes through `bin/fm-authority.sh`, still on the captain's word alone, and docs/configuration.md "Mid-task delivery authority" owns that contract.
@@ -385,7 +385,7 @@ When the captain invokes `/mergegreen`, or asks for every green PR to be landed,
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 
 Tear down a ship task only after landing is confirmed.
-The captain can also run that same guarded teardown from a worker's own window with `! crewmate-teardown`, which returns his terminal to the pipeline view (`bin/fm-crewmate-teardown.sh`); its verdict arrives like any teardown's.
+The captain can also run that same guarded teardown from a worker's own window with `! crewmate-teardown`, which returns his terminal to the crowsnest (`bin/fm-crewmate-teardown.sh`); its verdict arrives like any teardown's.
 `! crewmate-rename <name>` changes only the name the captain sees (`bin/fm-crewmate-rename.sh`); task ids, windows and every target stay as they were.
 `! authorise-crewmate-push` grants that one worker a signed leave to push its own current PR branch, never the default branch, which stays a separate explicit `push-default` grant (docs/configuration.md "Mid-task delivery authority").
 `! captain-driven [<why>]` signs that worker's standing captain-driven record and `! firstmate-driven` clears it (docs/captain-driven.md).

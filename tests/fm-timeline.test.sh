@@ -343,19 +343,19 @@ test_header_is_stable() {
 }
 
 test_local_skip_stages_mirror_their_owner() {
-  # bin/fm-flow-tui.mjs owns which stages a direct-PR mode and a --local-skip
+  # bin/fm-crowsnest-tui.mjs owns which stages a direct-PR mode and a --local-skip
   # remove. bin/fm-timeline.sh mirrors that set, and a mirror nobody checks is a
   # second copy waiting to drift, so the owner's own set is read out of the
   # module HERE at run time rather than written down again.
   local owner mirror
   owner=$(sed -n 's/^export const LOCAL_SKIP_STAGES = new Set(\[\(.*\)\]);$/\1/p' \
-    "$ROOT/bin/fm-flow-tui.mjs" | tr -d '" ' | tr ',' ' ')
-  [ -n "$owner" ] || fail "could not read LOCAL_SKIP_STAGES out of bin/fm-flow-tui.mjs"
+    "$ROOT/bin/fm-crowsnest-tui.mjs" | tr -d '" ' | tr ',' ' ')
+  [ -n "$owner" ] || fail "could not read LOCAL_SKIP_STAGES out of bin/fm-crowsnest-tui.mjs"
   mirror=$(sed -n 's/^FM_TIMELINE_LOCAL_SKIP_STAGES="\(.*\)"$/\1/p' "$ROOT/bin/fm-timeline.sh")
   [ -n "$mirror" ] || fail "could not read FM_TIMELINE_LOCAL_SKIP_STAGES out of bin/fm-timeline.sh"
   [ "$owner" = "$mirror" ] \
-    || fail "the skipped-stage set drifted from its owner"$'\n'"bin/fm-flow-tui.mjs: $owner"$'\n'"bin/fm-timeline.sh:  $mirror"
-  pass "the skipped-stage set matches bin/fm-flow-tui.mjs, which owns the rule"
+    || fail "the skipped-stage set drifted from its owner"$'\n'"bin/fm-crowsnest-tui.mjs: $owner"$'\n'"bin/fm-timeline.sh:  $mirror"
+  pass "the skipped-stage set matches bin/fm-crowsnest-tui.mjs, which owns the rule"
 }
 
 test_direct_pr_names_its_skipped_stages() {
@@ -366,7 +366,7 @@ test_direct_pr_names_its_skipped_stages() {
   ledger="$home/data/timeline.tsv"
   expect_field "$ledger" alpha-directpr-e5 local_skip false "direct-PR is a delivery mode, not a testing skip"
   expect_field "$ledger" alpha-directpr-e5 ci_skip false "direct-PR is a delivery mode, not a testing skip"
-  # Push and pr are deliberately NOT here: bin/fm-flow-tui.mjs's contract is that
+  # Push and pr are deliberately NOT here: bin/fm-crowsnest-tui.mjs's contract is that
   # a direct-PR worker still pushes and opens the PR, by hand.
   expect_field "$ledger" alpha-directpr-e5 skipped_stages \
     "intent,rebase,review,test,document,lint(direct-PR)" "direct-PR names the stages its mode removes"

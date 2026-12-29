@@ -266,7 +266,7 @@ Everything else is the gate resuming it because the wait ended.
 
 **"after one failed run we are now in the review phase of the next run and the github CI box is red from the previous run."**
 
-That was a real defect in the view and is fixed independently: the `GITHUB CI` cell now reports a failure as its verdict only once nothing is still running, so a red box always describes the head on screen (`docs/flow-tui.md`, "A failure is the CI cell's verdict only once nothing is still running").
+That was a real defect in the view and is fixed independently: the `GITHUB CI` cell now reports a failure as its verdict only once nothing is still running, so a red box always describes the head on screen (`docs/crowsnest.md`, "A failure is the CI cell's verdict only once nothing is still running").
 With that landed, the two cannot coincide: the gate refuses on a red check, and the recheck drops a record whose checks go red afterwards.
 An `approval-gated` wait ends the same way and through the same recheck: the maintainer presses the button, a check appears on a head that had none, the gate takes the `checks-green` branch instead and refuses, and the record is dropped naming both that the approval hold is over and how many checks now report on the head.
 A PR that closes drops it on `pr-open` exactly as any other wait does.
@@ -288,7 +288,7 @@ Both can hold at once and both are drawn: the captain sitting in a window does n
 The `GITHUB CI` cell turns the same colour with `action needed from upstream` beneath it, and keeps its own `N/N passed` count on the row below that: the cell is saying who the ball is with, not forgetting what it knows about the PR.
 
 The colour is lilac, `38;5;147`, and it is the one value in that view that is not a terminal palette slot.
-`docs/flow-tui.md`'s colour policy says why every other colour is one, and why this meaning could not be: the sixteen-colour slots are all carrying meanings already - failure, skipped and scouting share one, unreadable has one, identity has one, waiting on the captain has one - so a seventh meaning would have made one of them ambiguous.
+`docs/crowsnest.md`'s colour policy says why every other colour is one, and why this meaning could not be: the sixteen-colour slots are all carrying meanings already - failure, skipped and scouting share one, unreadable has one, identity has one, waiting on the captain has one - so a seventh meaning would have made one of them ambiguous.
 It is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change.
 
 # Paused on the captain's order

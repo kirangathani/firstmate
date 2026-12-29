@@ -58,7 +58,7 @@
 # the full snapshot does.
 #
 # `--flow-tasks-json` prints `{tasks:[...]}` restricted to the task fields the
-# pipeline view (bin/fm-flow-snapshot.sh) reads, each resolved by the same code
+# crowsnest (bin/fm-crowsnest-snapshot.sh) reads, each resolved by the same code
 # and in the same shape as `--json`, without the crew-state, status, and backlog
 # reads that dominate a full snapshot's cost.
 set -u
@@ -158,7 +158,7 @@ JSON is the stable machine-readable output contract.
 per-task read at all, for callers that need the canonical backlog parse alone.
 
 --flow-tasks-json emits {tasks:[...]} carrying only the task fields
-bin/fm-flow-snapshot.sh reads (id, kind, mode, project, harness, backend,
+bin/fm-crowsnest-snapshot.sh reads (id, kind, mode, project, harness, backend,
 pr, paths.meta, paths.worktree, endpoint), resolved exactly as --json resolves
 them, and skips the backlog parse and every crew-state and status read.
 
@@ -409,12 +409,12 @@ task_endpoint_read() {  # <meta> <id> <kind> <backend> <target>
   fi
 }
 
-# The --flow-tasks-json projection: only the task fields bin/fm-flow-snapshot.sh
+# The --flow-tasks-json projection: only the task fields bin/fm-crowsnest-snapshot.sh
 # reads, each resolved exactly as task_json_lines resolves it and in the same
-# shape, so the pipeline view sees the same values without paying for
+# shape, so the crowsnest sees the same values without paying for
 # bin/fm-crew-state.sh, the status fold, and the backlog parse on every record.
 # Those reads were about 90% of a refresh on a 21-record fleet whose dead
-# records the view hides anyway (docs/flow-tui.md). A field the view starts
+# records the view hides anyway (docs/crowsnest.md). A field the view starts
 # reading must be added here too.
 flow_task_json_lines() {
   local meta id kind backend target worktree meta_present worktree_present endpoint_exists agent_alive
@@ -424,7 +424,7 @@ flow_task_json_lines() {
     id=${meta##*/}
     id=${id%.meta}
     # Fields are read with fm_meta_var, in this shell: a `$(...)` per field was
-    # a subshell each, about 300 a refresh at 28 records (docs/flow-tui.md "Cost").
+    # a subshell each, about 300 a refresh at 28 records (docs/crowsnest.md "Cost").
     fm_meta_var kind "$meta" kind
     [ -n "$kind" ] || kind=ship
     fm_meta_var worktree "$meta" worktree
@@ -488,7 +488,7 @@ task_json_lines() {
     report_path="$DATA/$id/report.md"
     # The ONE answer to "does this task have a PR, and which one": the `pr=`
     # bin/fm-pr-check.sh records in the task's own state/<id>.meta. Every reader
-    # of this document - the fleet view, the bearings report, the pipeline view's
+    # of this document - the fleet view, the bearings report, the crowsnest's
     # PR, checks and pre-merge cells, and its building-phase end - takes the PR
     # from here, so no two cells of one row can disagree about whether a PR
     # exists.

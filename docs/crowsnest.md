@@ -1,21 +1,24 @@
-# The fleet pipeline view
+# The crowsnest
 
-Its top line is titled `crowsnest`, the captain's name for the view (2026-12-29); its files and commands keep their names until a later rename.
+The captain renamed the fleet pipeline view the crowsnest on 2026-12-29: "lets rename the fleet pipeline to the crowsnest - do this rename everywhere where it is relevant within the code".
+`bin/fm-crowsnest.sh` is the command.
+Nothing that used the old names stops working: `bin/fm-flow.sh` and `bin/fm-flow-snapshot.sh` stay as wrappers for the captain's tmux key and any view already open, `FM_FLOW_*` settings still count, the saved bar colours are copied once to their new name, an open old view keeps its `fm-flow-snapshot.v2` schema id, and a terminal it moved still comes back on teardown; `bin/fm-crowsnest-legacy-lib.sh` owns that list.
+The view's own process window is still opened by the captain's tmux key, which names it `flow`; that key lives in his own `~/.tmux.conf`.
 
 A captain-facing instrument that renders every live worker as one row: a full horizontal no-mistakes pipeline for a ship task, and a compact identity-and-state row for a worker that runs no pipeline.
 It is not part of the supervision loop: the captain runs it as a plain command, and firstmate never opens it.
 
 The view is split across two programs so that neither can drift into the other's job.
 
-- `bin/fm-flow-snapshot.sh` owns data.
+- `bin/fm-crowsnest-snapshot.sh` owns data.
   It performs every outside read and emits one JSON document.
   This document is the single owner of that wire format.
-- `bin/fm-flow-tui.mjs` owns pixels and input.
+- `bin/fm-crowsnest-tui.mjs` owns pixels and input.
   It reads the JSON on stdin and shells out to nothing.
 
 That seam is what makes golden-frame tests possible: a renderer that cannot read the world can be fed exact recorded bytes and asserted against an exact frame.
 
-`bin/fm-flow.sh` is the captain-facing entry point and the only invocation that is live and interactive.
+`bin/fm-crowsnest.sh` is the captain-facing entry point and the only invocation that is live and interactive.
 It runs the collector, feeds the result in as the first frame, and hands the viewer that same command back so the live view can refresh itself.
 
 GitHub is the one outside read that is not the collector's at the moment it runs.
@@ -42,14 +45,14 @@ stdin ends the moment the first document has been read, so the viewer has no sec
 A fix that only addressed keystrokes would leave `--watch` animating a border over a frame frozen at the moment it started, which is precisely the class of lie the data-age counter exists to prevent.
 
 The renderer therefore has to re-run the collector - but it will not guess how.
-The collector's arguments change what it collects (`--no-ci`, `--task`, and `FM_HOME` from the environment), so a viewer that re-ran a hardcoded `fm-flow-snapshot.sh --json` could silently start reporting a different home or a wider fleet than the frame the captain opened.
+The collector's arguments change what it collects (`--no-ci`, `--task`, and `FM_HOME` from the environment), so a viewer that re-ran a hardcoded `fm-crowsnest-snapshot.sh --json` could silently start reporting a different home or a wider fleet than the frame the captain opened.
 
 So the command is handed in whole, and only ever by the operator:
 
 - `--refresh-cmd <command>` is opt-in with no default.
   Without it, `--watch` is honestly static and the header says `static snapshot` beside the climbing age.
-- `bin/fm-flow.sh` builds the collector argv exactly once, uses it for the first frame, and passes the same quoted argv as `--refresh-cmd`, so the two cannot diverge.
-  `tests/fm-flow.test.sh` asserts that equality rather than trusting it.
+- `bin/fm-crowsnest.sh` builds the collector argv exactly once, uses it for the first frame, and passes the same quoted argv as `--refresh-cmd`, so the two cannot diverge.
+  `tests/fm-crowsnest.test.sh` asserts that equality rather than trusting it.
 - `--open-cmd <command>` is the same shape for the enter key.
 
 Refreshes never overlap.
@@ -71,7 +74,7 @@ The stage list belongs to the no-mistakes build, not to this viewer, and it move
 Recorded 2026-12-02 on one branch of the eln project: run `01M8VWS82MHB2NJB6GAMPZ4JNT` under the fork's `ed1a908` ran intent, rebase, review, test, document, lint, push, pr, ci, and run `01M8WBMJ3CS6JD5ET6P5TRMXKF` under `77b9e26` ran intent, rebase, lint, test, review, screenshots, document, push, pr, ci.
 The renderer used to lay every row out from one fixed list, so the second run was drawn in the first run's order and `screenshots` was not drawn at all.
 
-`rowSteps()` in `bin/fm-flow-tui.mjs` now builds each row from that row's own `steps`, in the order the collector read them, which is the run's `step_order`.
+`rowSteps()` in `bin/fm-crowsnest-tui.mjs` now builds each row from that row's own `steps`, in the order the collector read them, which is the run's `step_order`.
 `building` always comes first, `push` and `pr` fold into one `push+PR` box where the first of them sits, and the run's own `ci` step is not a box because the `GITHUB CI` cell reports the same checks from GitHub.
 A step this file has never heard of is drawn under its own name, cut with an ellipsis when it is wider than a box, and a `skipped` step reads `skipped`, so a stage a build runs only sometimes is drawn exactly when the run states it.
 Before a run exists the row is drawn from `plan`, which the collector hands it only when a run in the same repository by the installed build recorded one: the installed build comes from `no-mistakes --version` and each run's from `runs.no_mistakes_build_sha`.
@@ -90,7 +93,7 @@ The cursor indexes that grouped order, and after every refresh the watch loop fi
 `purple` is #9A7FB0, a clearly different shade from `magenta`, which in the captain's theme is #B16286: it is drawn in 24-bit colour when the terminal announces `COLORTERM=truecolor`, and otherwise as the nearest 256-colour value, 103.
 `orange` is #D78787, the orange of the captain's Claude Code input border, exactly 256-colour 174.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
-`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
+`bin/fm-crowsnest.sh` passes `--colours-file "$FM_HOME/config/crowsnest-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
 `C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
 It paints every agent's bar in that section, the section's title and its line, while the agent count beside the title stays dim.
 The colour belongs to the repository, so an agent that joins the section later wears it too.
@@ -109,7 +112,7 @@ An over-wide line wraps.
 A wrapped line occupies two terminal rows while the flicker-free repaint below still addresses it as one, so every absolute cursor address after it points at the wrong row: the right-hand column arrived as fragments, and a row of durations survived under the header with no boxes above it after its own agent had scrolled away.
 An over-tall frame does the same thing by scrolling the whole terminal.
 
-`render()` therefore guarantees two invariants, asserted directly in `tests/fm-flow-tui.test.sh` across a sweep of sizes:
+`render()` therefore guarantees two invariants, asserted directly in `tests/fm-crowsnest-tui.test.sh` across a sweep of sizes:
 
 - no line reaches the terminal's last column, so no line is wider than `cols - 1`;
 - no frame is taller than `rows`.
@@ -126,9 +129,9 @@ A terminal wider than the full spacing needs, typically one the captain has zoom
 1. each kind of box (stage, GITHUB CI, pre-merge) grows, one width per kind for the whole frame so every agent's boxes stay in the same columns, until no label or detail line in it is cut - `screenshots` rather than `screensh…`;
 2. then every arrow lengthens by the same amount toward the right edge, which also gives the who and model names under the boxes the room they flow into.
 
-A box grows to at most `MAX_BOX` (24) columns and an arrow to at most `MAX_GAP` (12), both in `bin/fm-flow-tui.mjs`, so a very wide window leaves its last columns empty rather than spreading a row too thin to follow.
+A box grows to at most `MAX_BOX` (24) columns and an arrow to at most `MAX_GAP` (12), both in `bin/fm-crowsnest-tui.mjs`, so a very wide window leaves its last columns empty rather than spreading a row too thin to follow.
 `frameSizes()` measures the text every box on the frame holds at today's widths and picks the sizes from it, so a terminal with no columns to spare at full spacing draws exactly the frame it always did.
-The watch loop reads the terminal's size on every repaint, so a zoom or resize takes effect within one animation tick, with no key press; `tests/fm-flow-tui-pty.test.sh` resizes a live viewer from 120 to 250 columns and back.
+The watch loop reads the terminal's size on every repaint, so a zoom or resize takes effect within one animation tick, with no key press; `tests/fm-crowsnest-tui-pty.test.sh` resizes a live viewer from 120 to 250 columns and back.
 
 The header itself drops segments by stated priority rather than being clipped from the right, because the rightmost segment is the data age and that is the one fact the view exists to keep honest.
 
@@ -141,7 +144,7 @@ A value shortened in silence is unreadable, and worse, indistinguishable from a 
 Two changes, in that order of preference.
 The phrase itself was shortened to `11/11 your word`, fifteen columns at the two-digit check counts a real fleet produces, so nothing is cut at all.
 Under that, `fit()` shortens anything still over-long to the cell width with a one-column ellipsis, and `clip()` does the same for a whole line that is wider than the terminal.
-`tests/fm-flow-tui.test.sh` sweeps every variable-length value a cell can hold and requires each to arrive whole or ending in the ellipsis.
+`tests/fm-crowsnest-tui.test.sh` sweeps every variable-length value a cell can hold and requires each to arrive whole or ending in the ellipsis.
 
 ### The window moves only when the selector would leave it
 
@@ -199,7 +202,7 @@ Self-reported identity is bookkeeping, not a boundary.
 The branch is the key, and it is already a contract rather than a report.
 `bin/fm-brief.sh` scaffolds `git checkout -b fm/$ID`, git refuses to check one branch out in two worktrees of a repository, and `bin/fm-crew-state.sh` already keys run attribution on `fm/<id>` for the same reason after the 2026-07-30 recycled-slot incident.
 
-So `bin/fm-flow-snapshot.sh` resolves the run id from the daemon's own database, which the worker cannot forge:
+So `bin/fm-crowsnest-snapshot.sh` resolves the run id from the daemon's own database, which the worker cannot forge:
 
 ```
 /home/kiran/.no-mistakes/state.sqlite
@@ -369,7 +372,7 @@ They contradict each other outright - a task whose checks have gone red has some
 The renderer refuses independently anyway, because "unreachable" is a claim about a process and this is a claim about a frame: a record that survived a window it should not have, a hand-written document, or a recheck that could not reach GitHub all arrive here looking identical.
 In every one of them the failure is the fact and the record is what has gone stale, so the failure keeps its own colour and its own words and the record is reported stale in the unreadable colour.
 Never lilac over red, and never a silent drop either - a suppression that vanished without saying why is how a task stops being watched by accident.
-`tests/fm-flow-tui-pty.test.sh` asserts it through a real terminal, under that name.
+`tests/fm-crowsnest-tui-pty.test.sh` asserts it through a real terminal, under that name.
 
 ### Blocks are two heights, so the window is solved once
 
@@ -407,7 +410,7 @@ Which terminal moves is the whole of `--open`, and the first version got it wron
 `tmux select-window` changes the target session's current window and does nothing whatever to the terminal the command was typed in.
 Run from a terminal that is not a client of that session - which is how the captain ran it - it exits 0 having moved a view nobody was looking at, and the viewer flashed `opened <id>` over a screen where nothing had happened.
 
-`bin/fm-flow.sh --open` therefore picks its action from what this terminal already is, and refuses when there is nothing to move:
+`bin/fm-crowsnest.sh --open` therefore picks its action from what this terminal already is, and refuses when there is nothing to move:
 
 | This terminal | Action | Getting back |
 |---|---|---|
@@ -483,7 +486,7 @@ Only finished and running change.
 Failed, stopped, skipped, waiting, superseded and not-yet-run keep their colours and words in both looks, and pre-merge, which has no doer, keeps its own.
 A branch catching up with main runs its band in the colour of the box it is at, so round GITHUB CI the band and `for old version` are pink, while `merging in main` on the head line stays purple.
 
-GITHUB CI's border by state, `by-status` / `by-role`, from `tests/fm-flow-tui.test.sh`: no PR dim / dim, not read 95 / 95, failed 94 / 94, running green band / pink band, running with its worker gone 95 / 95, superseded 93 / 93, no checks without authority 95 / 95, passed 92 / 95.
+GITHUB CI's border by state, `by-status` / `by-role`, from `tests/fm-crowsnest-tui.test.sh`: no PR dim / dim, not read 95 / 95, failed 94 / 94, running green band / pink band, running with its worker gone 95 / 95, superseded 93 / 93, no checks without authority 95 / 95, passed 92 / 95.
 A failed GITHUB CI (94, #83A598) never wears the passed colour in either look.
 In `by-role` a passed or running GITHUB CI shares slot 95 with the cells that could not be read, so those are told apart by their words - `8/8 passed` against `not read`, `no checks` or `so far` - and by the band, which only a running cell carries.
 
@@ -508,7 +511,7 @@ In `by-role` both boxes are an LLM's steps, so both bands are purple.
 ### Who, model and effort
 
 Every stage names who is doing it, not only the active one, and once a stage has finished its name, model and effort STAY under it for the rest of the run, whether it passed, failed or stopped.
-The names are the captain's where he named them, filled in to match for the rest (`stageWho()` in `bin/fm-flow-tui.mjs` owns the table):
+The names are the captain's where he named them, filled in to match for the rest (`stageWho()` in `bin/fm-crowsnest-tui.mjs` owns the table):
 
 | stage | who | model and effort |
 |---|---|---|
@@ -537,13 +540,13 @@ Only a name too long even for that takes its shorter spelling (`council`, `docs-
 
 ## Wire format
 
-Schema id `fm-flow-snapshot.v2`, emitted by `bin/fm-flow-snapshot.sh --json`.
+Schema id `crowsnest-snapshot.v2`, emitted by `bin/fm-crowsnest-snapshot.sh --json`.
 Exact fields, flags, and environment knobs are owned by that script's header and `--help`; this section owns the shape and the guarantees.
 
 The bump from `v1` is a genuine break in both directions, which is why it is a bump rather than an additive change.
 `agents` changed meaning - it was the live SHIP tasks and is now every live worker - so a `v1` consumer reading a `v2` document would draw pipeline boxes for workers that have none.
 `out_of_scope` is gone: it existed to name the live workers `agents` excluded, and `agents` now excludes none, so an empty array left in place would be a field whose emptiness meant the opposite of what it used to.
-`bin/fm-flow-tui.mjs` refuses any other schema id outright, so the two ship together or neither runs.
+`bin/fm-crowsnest-tui.mjs` refuses any other schema id outright, so the two ship together or neither runs.
 
 `run.waiting_on` is `"answers"` while the run is parked on questions its own reviewer asked, and `null` otherwise; `run.open_questions` counts them.
 That park is neither running nor wedged - the reviewer has said everything it can and is waiting on the captain - so it is a field of its own rather than something a reader infers from the step status, which cannot tell the two parks apart.
@@ -551,7 +554,7 @@ Both are additive `v2` fields: a consumer that ignores them reads exactly the do
 
 ```json
 {
-  "schema": "fm-flow-snapshot.v2",
+  "schema": "crowsnest-snapshot.v2",
   "generated": "2026-08-08T16:30:00Z",
   "generated_epoch": 1786000000,
   "fm_home": "/home/kiran/projects/gits/firstmate",
@@ -672,7 +675,7 @@ Both are additive `v2` fields: a consumer that ignores them reads exactly the do
 }
 ```
 
-`github_targets` and `ci.read` are additive `v2` fields, written when the collector reads GitHub from `bin/fm-pr-facts.sh`'s saved answer (`FM_FLOW_SNAPSHOT_PR_FACTS`, which `bin/fm-flow.sh` sets).
+`github_targets` and `ci.read` are additive `v2` fields, written when the collector reads GitHub from `bin/fm-pr-facts.sh`'s saved answer (`FM_CROWSNEST_SNAPSHOT_PR_FACTS`, which `bin/fm-crowsnest.sh` sets).
 `github_targets` lists every PR and every branch lookup the rows would have asked GitHub about, each once, so the shared reader asks exactly what is drawn.
 `ci.read` is `{key, epoch, hash, error}`: which answer the row was drawn from, when GitHub gave it, its content hash, and why the last round could not refresh it, when it could not.
 A PR the saved answer does not hold yet is `collection.ok:false` with reason `GitHub not read yet`, never an absent PR.
@@ -725,7 +728,7 @@ Guarantees the renderer is entitled to rely on:
   Present and empty means the collector looked and got nothing back: under `--no-ci`, for a link the PR parser refuses, for a failed or timed-out read, and for a reply that carried no such field.
   Present and empty is never read as open, because a merged PR's checks stay green forever and a check tally alone cannot tell a landed PR from one still waiting.
   The key being ABSENT is a different fact and makes no claim either way: it comes from a document whose collector never asked the question, and the renderer then falls through to the checks rather than reporting a read that never happened as a failed one.
-  The collector always writes the key, so only a hand-written document can carry an absent one: `bin/fm-flow-snapshot.sh` has exactly two constructors of the `ci` object, and `CI_EMPTY` bakes in `pr_state:""` for every unread reason while `ci_json` passes it explicitly.
+  The collector always writes the key, so only a hand-written document can carry an absent one: `bin/fm-crowsnest-snapshot.sh` has exactly two constructors of the `ci` object, and `CI_EMPTY` bakes in `pr_state:""` for every unread reason while `ci_json` passes it explicitly.
   See "A merged or closed PR is not the captain's decision" below for what is drawn from it.
 - `ci.zero_checks_ok` names the authority that makes a PR reporting nothing that verified it - no checks at all, or only the excused one - absent CI by decision: `no PR CI` for the project's `data/no-pr-ci/<project>` marker, `CI waived` for this task's signed CI skip, and empty for neither.
   They are the two authorities `bin/fm-pr-merge.sh`'s zero-checks gate accepts, asked in its order through the same owners (`fm_signed_ci_skip` for the signature), so a bare `ci_skip=on` line is never one; it is resolved only for such a PR, and `CI_EMPTY` carries it empty.
@@ -917,7 +920,7 @@ A link that parser refuses is reported as an unread CI cell carrying the reason,
 The run id scopes which run inside that repository; it does not say which repository.
 
 So the command inherited whatever directory the captain opened the view from, and from anywhere outside a git repository it failed on every task that had a run at all.
-The captain ran `bin/fm-flow.sh` from the home directory and every row at once read `unreadable: axi status failed (exit 1)`.
+The captain ran `bin/fm-crowsnest.sh` from the home directory and every row at once read `unreadable: axi status failed (exit 1)`.
 
 Verified on this host, 2026-09-07, against a real completed run:
 
@@ -974,7 +977,7 @@ The source is never silent.
 On 2026-09-16 the view drew PR 92 - merged at 23:17:58Z the night before - as `GITHUB CI 11/12 passed` beside `pre-merge your word`, and the header counted `1 ready to merge`.
 A merged PR's checks stay green forever, so nothing in a check tally can tell a landed PR from one still waiting; the collector had never asked for the PR's own state, only for its rollup and its head.
 
-The PR's state now rides that same read (`ci.pr_state`), and ONE function decides whether the PR is still the captain's to decide: `premergeVerdict` in `bin/fm-flow-tui.mjs`.
+The PR's state now rides that same read (`ci.pr_state`), and ONE function decides whether the PR is still the captain's to decide: `premergeVerdict` in `bin/fm-crowsnest-tui.mjs`.
 The pre-merge cell and the header's ready-to-merge count both read it, so a row cannot park on a decision the line above it has not counted, or the other way round.
 
 | PR state | pre-merge cell | counted ready | why |
@@ -1123,7 +1126,7 @@ Building, push+PR (`by hand`, `crewmate`), GITHUB CI and pre-merge are drawn as 
 A run created after the grant is drawn as a normal run.
 With no readable grant time, a run still going is drawn as today and a finished one counts as history.
 A local-skip task that never ran no-mistakes draws the short line, building to pre-merge, and a direct-PR project is unchanged.
-`tests/fm-flow-snapshot.test.sh` holds the captain's approved picture of Bureaucrat's case as one end-to-end test.
+`tests/fm-crowsnest-snapshot.test.sh` holds the captain's approved picture of Bureaucrat's case as one end-to-end test.
 
 ## The `rebase` box is labelled `merge`
 
@@ -1203,13 +1206,13 @@ A read that FAILED is excluded on the same test: it observed nothing, so it refu
 
 Every other assertion about this renderer calls `render()` directly, which is the right boundary for what it draws and no boundary at all for what happens when a key is pressed.
 The keyboard only exists in watch mode: it opens `/dev/tty`, puts it in raw mode, and runs a command with the selected agent in its environment, none of which is reachable without a controlling terminal.
-So `tests/fm-flow-tui-pty.test.sh` drives the viewer on a pseudo-terminal from python3's own `pty`, sends the arrow keys that move the stage cursor and then enter, and asserts which command ran and what it was told about the row.
+So `tests/fm-crowsnest-tui-pty.test.sh` drives the viewer on a pseudo-terminal from python3's own `pty`, sends the arrow keys that move the stage cursor and then enter, and asserts which command ran and what it was told about the row.
 `node-pty` is deliberately not introduced: a dependency for one test file is a worse trade than twenty lines of stdlib.
 
 The child's stdin is reopened onto the snapshot FILE after the fork, which is the two-channel design above holding: the document arrives on stdin and the keys come from `/dev/tty`, which the fork has already made the slave side of that pty.
 
 One hazard is worth naming because it cost a silent hang.
-`bin/fm-flow-tui.mjs` decides it was invoked directly by comparing `import.meta.url` with `process.argv[1]`, and under `node -e '<script>' <path>` the path IS `argv[1]`, so a test that imports the module to read a constant out of it runs its `main()` - which waits on stdin for a snapshot.
+`bin/fm-crowsnest-tui.mjs` decides it was invoked directly by comparing `import.meta.url` with `process.argv[1]`, and under `node -e '<script>' <path>` the path IS `argv[1]`, so a test that imports the module to read a constant out of it runs its `main()` - which waits on stdin for a snapshot.
 With stdin an open pipe rather than a terminal or a closed descriptor, that wait never ends and the whole suite hangs on its first line with no output at all.
 Every such probe therefore reads from `/dev/null`.
 
@@ -1223,7 +1226,7 @@ Measured 2026-08-08 on this host, no-mistakes v1.37.0.
 | run-index query against `state.sqlite` | under 10ms | local, fast cadence |
 | `gh pr view --json statusCheckRollup` | 500 to 630ms | network, slow cadence |
 | `bin/fm-fleet-snapshot.sh --json`, one-task home | 664ms | slow cadence |
-| `bin/fm-crew-state.sh <id>`, once per pipeline-less worker | local, bounded by `FM_FLOW_SNAPSHOT_STATE_TIMEOUT` | local, fast cadence |
+| `bin/fm-crew-state.sh <id>`, once per pipeline-less worker | local, bounded by `FM_CROWSNEST_SNAPSHOT_STATE_TIMEOUT` | local, fast cadence |
 
 The state read is paid only by workers that have no pipeline, and a pipeline agent pays none of it: a ship task's row is already the run it is on, so a second reconciliation would buy nothing.
 
@@ -1264,13 +1267,13 @@ What remains of the record read is one `tmux` resolution and one `jq` per record
 
 The captain reported the view refreshing unacceptably slowly for the third time.
 Measured on the captain's home at `f65e283aa`: 25 task records, 10 live workers, load average 16 to 30 on 16 cores.
-The viewer was run exactly as `bin/fm-flow.sh` runs it, in a private tmux server so its screen could be read every 0.2 s with `capture-pane`, with keys sent by `send-keys`.
+The viewer was run exactly as `bin/fm-crowsnest.sh` runs it, in a private tmux server so its screen could be read every 0.2 s with `capture-pane`, with keys sent by `send-keys`.
 
 | From | To | Before | After |
 |---|---|---|---|
-| `bin/fm-flow.sh` started | first frame | 25.5 s | 2.0 to 2.1 s |
+| `bin/fm-crowsnest.sh` started | first frame | 25.5 s | 2.0 to 2.1 s |
 | `r` | the new frame | 28.9 s and 27.9 s | 1.4 to 1.7 s at load 16 to 20 |
-| `r`, with every GitHub read taking 10 s (`tests/fm-flow-github.test.sh`) | the new local frame | the whole wait | 0.014 s |
+| `r`, with every GitHub read taking 10 s (`tests/fm-crowsnest-github.test.sh`) | the new local frame | the whole wait | 0.014 s |
 | GitHub's saved answer changes | that change on screen | not separable | 1.3 to 2.9 s |
 
 A frame that landed before this said `updated 28s ago` the moment it appeared, because its age runs from the collector's start.
@@ -1294,7 +1297,7 @@ Every GitHub read waited 10 to 15 s for the machine's name lookup, not for GitHu
 GitHub publishes no IPv6 address for that name, and the resolver at `10.255.255.254` never answers the IPv6 question, so every lookup waits out its timeout; `GODEBUG=netdns=go` and `=cgo` both still took 10.7 s.
 On 2026-12-02 the same reads took 0.5 to 0.6 s, so this started after that and is a property of the machine.
 The captain repaired the machine's name lookup later on 2026-12-29, so the 10 to 15 s wait is gone.
-Nothing below depends on that repair: the view never waits for a GitHub read however long it takes, which `tests/fm-flow-github.test.sh` proves with every read taking 10 s, and the reader connects over IPv4 only so that a lookup failing the same way again cannot slow its rounds either.
+Nothing below depends on that repair: the view never waits for a GitHub read however long it takes, which `tests/fm-crowsnest-github.test.sh` proves with every read taking 10 s, and the reader connects over IPv4 only so that a lookup failing the same way again cannot slow its rounds either.
 
 What each other explanation was ruled out by:
 
@@ -1318,7 +1321,7 @@ A round whose answer differs from the one on screen queues one more local refres
 
 The reader is one batched GraphQL request for every PR recorded in the home and every branch lookup the view registers, one alias each, so the cost of a round does not grow with the fleet.
 `bin/fm-pr-facts.sh` owns the contract its other callers use, and `bin/fm-pr-facts.mjs` owns the format, the lock, the rate rule and the IPv4-only connection.
-Two open views share each round: an answer counts as fresh for the view while the round behind it started under 3 s ago, whoever asked, and `tests/fm-flow-github.test.sh` holds two views to four requests in 10 s.
+Two open views share each round: an answer counts as fresh for the view while the round behind it started under 3 s ago, whoever asked, and `tests/fm-crowsnest-github.test.sh` holds two views to four requests in 10 s.
 
 Nothing GitHub said is ever blanked or shown as fresher than it is.
 A PR the answer does not hold yet is drawn as not read; a PR GitHub could not answer keeps its last answer, and its row says `GitHub answer Ns old` with the reason once that is more than 10 s older than the newest round.
@@ -1354,7 +1357,7 @@ Two facts came out of that run rather than out of reading the code, and both are
 
 ### The two-row timer, 2026-09-06
 
-Verified against this host's live fleet with `bin/fm-flow-snapshot.sh --json --no-ci` collected twice, each document rendered at 150 columns through the shipped viewer and the changed one in turn.
+Verified against this host's live fleet with `bin/fm-crowsnest-snapshot.sh --json --no-ci` collected twice, each document rendered at 150 columns through the shipped viewer and the changed one in turn.
 
 The running case, on task `eln-ui-validation-v8` whose `review` step was `fixing`:
 

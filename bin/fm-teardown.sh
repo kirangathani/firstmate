@@ -1499,7 +1499,7 @@ check_worktree_safety || exit 1
 
 # Every refusal gate the captain can still read in the worker's window has
 # passed. When the teardown was started from that window
-# (bin/fm-crewmate-teardown.sh), put each terminal the pipeline view sent there
+# (bin/fm-crewmate-teardown.sh), put each terminal the crowsnest sent there
 # back on the view before stop_task_processes below closes the window. Earlier
 # would move the captain away from a refusal he needs to read; later and the
 # window is already gone, so the clients it held can no longer be found. The
@@ -1509,7 +1509,7 @@ check_worktree_safety || exit 1
 # here costs only the convenience.
 if [ -n "${FM_TEARDOWN_RETURN_VIEWERS_FROM:-}" ] && [ "$BACKEND" = tmux ] && [ "$KIND" != secondmate ]; then
   "$SCRIPT_DIR/fm-crewmate-teardown.sh" --return-viewers "$ID" "$FM_TEARDOWN_RETURN_VIEWERS_FROM" \
-    || echo "teardown: could not return the pipeline view for $ID; cleanup continues" >&2
+    || echo "teardown: could not return the crowsnest for $ID; cleanup continues" >&2
 fi
 
 # The worker is stopped only now that the work is known safe to discard, and

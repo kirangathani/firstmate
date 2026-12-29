@@ -321,7 +321,7 @@
 # captain's next merge.
 #
 # The name, and the resolution of the two authorities below, are IMPLEMENTED in
-# bin/fm-attestation-lib.sh rather than here, so the read-only fleet pipeline
+# bin/fm-attestation-lib.sh rather than here, so the read-only crowsnest
 # view can show the captain the same verdict this gate will reach without a
 # second copy of either. This header remains the policy's owner.
 #
@@ -421,7 +421,7 @@
 # remaining gates and again on the line before the merge.
 #
 # WHY IT IS NOT IN bin/fm-attestation-lib.sh with the other one: that file exists
-# so the read-only fleet pipeline view can reach the same verdict this gate does
+# so the read-only crowsnest can reach the same verdict this gate does
 # without a second copy. This verdict cannot be reached without running the
 # base's own test files, which is the dominant cost of landing a PR, and a view
 # redrawn on a timer must never pay it. So this one is merge-time only, and the
@@ -715,7 +715,7 @@ waiver_banner "before gates"
 
 # --- the attestation exemption (contract in this script's header) -------------
 # The name and the two authorities are implemented once, in
-# bin/fm-attestation-lib.sh, so the read-only fleet pipeline view that shows the
+# bin/fm-attestation-lib.sh, so the read-only crowsnest that shows the
 # captain which red check this gate will excuse reads them through the same
 # owner rather than a second copy that could drift from it. The POLICY stays
 # documented in this script's header; that file is only its implementation.

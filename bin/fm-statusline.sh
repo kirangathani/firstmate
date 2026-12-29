@@ -141,7 +141,7 @@ fi
 # Who drives this worker, in a crewmate or scout pane. bin/fm-spawn.sh exports
 # FM_CREW_ID and FM_CREW_STATE into the pane - never FM_HOME, which would make
 # the pane read as a home - and the label is the same display reading the
-# pipeline view draws (bin/fm-captain-driven-lib.sh's
+# crowsnest draws (bin/fm-captain-driven-lib.sh's
 # fm_captain_driving_marker): a signed exemption present, or a human tmux client
 # in this window that typed inside the grace. It is re-read on every render, so
 # a handover shows on the next refresh. Cost: one file test and one tmux
@@ -221,8 +221,8 @@ home_label=${home_label##*/}
 # 2026-09-17 ("add some blue boxes right aligned here ... where it gives the
 # number of watchers"), launch confirmed 2026-09-24.
 #
-# Colour choice: bin/fm-flow-tui.mjs's own palette comment names sgr("94") as
-# the slot it calls `blue` in code, but its own later ruling (docs/flow-tui.md
+# Colour choice: bin/fm-crowsnest-tui.mjs's own palette comment names sgr("94") as
+# the slot it calls `blue` in code, but its own later ruling (docs/crowsnest.md
 # "Pink, not red") records that this exact slot renders PINK in the captain's
 # terminal theme, not blue - so reusing it here would silently ship pink boxes
 # under a "blue boxes" request. Nothing in this repo documents which SGR code

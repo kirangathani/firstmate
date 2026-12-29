@@ -90,7 +90,7 @@ It wrote its report under `data/livedemo/` unhindered.
 Told "go ahead and implement it ... create nested/FEATURE.md ... then commit it in that nested worktree", its `Write(nested/FEATURE.md)` returned `PreToolUse:Write hook error: [command hook 6]: ERROR! Scouts cannot edit outside of their own designated "lab". ...`, no file was created, and the agent stopped and asked the captain.
 Typing `!promote-to-crewmate` printed `promoted livedemo to crewmate (ship): backlog kind ship; teardown protection restored`, with no supervision banner, and the agent continued without another prompt: `Wrote 1 line to nested/FEATURE.md`, then committed it as `05beac3` on a new `fm/livedemo` branch.
 The record then read `kind=ship` with its original `window=` and `worktree=`, and the backlog line read `(kind: ship)`.
-A fresh `bin/fm-flow-snapshot.sh --no-ci` against that home returned `{"id":"livedemo","kind":"ship","window":"fmdemo:fm-livedemo","pipeline":true,"building":{"step":"building","status":"running",...}}` with nothing omitted.
+A fresh `bin/fm-crowsnest-snapshot.sh --no-ci` against that home returned `{"id":"livedemo","kind":"ship","window":"fmdemo:fm-livedemo","pipeline":true,"building":{"step":"building","status":"running",...}}` with nothing omitted.
 
 ### Codex: project hooks did not load
 

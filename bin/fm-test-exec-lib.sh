@@ -756,7 +756,7 @@ fm_py_pythonpath() {
 #
 # The damage is not hypothetical. Under LC_ALL=C, awk's length() counts BYTES,
 # and a box-drawing glyph is three of them in UTF-8, so firstmate's own
-# tests/fm-flow-tui.test.sh reported its 40-column frame as five over-wide
+# tests/fm-crowsnest-tui.test.sh reported its 40-column frame as five over-wide
 # lines. Its baseline therefore "failed on the base itself", all 29 of its
 # assertions came back `unexecuted:`, and the required re-verification check
 # refused a branch that was in fact clean (PR 56, 2026-08-09). Only a PR that

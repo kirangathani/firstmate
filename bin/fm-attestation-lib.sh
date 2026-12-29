@@ -16,8 +16,8 @@
 # matched by exact string equality - is owned and documented by
 # bin/fm-pr-merge.sh's header. This file is its single implementation, extracted
 # for the same reason bin/fm-supersession-lib.sh was: bin/fm-pr-merge.sh decides
-# whether a merge proceeds, and the read-only fleet pipeline view
-# (bin/fm-flow-snapshot.sh) only classifies the same check for display. Both
+# whether a merge proceeds, and the read-only crowsnest
+# (bin/fm-crowsnest-snapshot.sh) only classifies the same check for display. Both
 # must answer "is this check excused here?" identically.
 #
 # They previously did not, and the cost was the whole point of that view. Every
@@ -50,7 +50,7 @@
 #   Both re-read the record through bin/fm-testing-skip-lib.sh, so they leave
 #   FM_TESTING_SKIP_LOCAL/FM_TESTING_SKIP_CI holding THAT file's flags; a caller
 #   that needs those globals for a different record must copy them out first, as
-#   bin/fm-flow-snapshot.sh's agent_json already does.
+#   bin/fm-crowsnest-snapshot.sh's agent_json already does.
 #
 # THE REGISTRY IS THE SOURCE FOR THE DELIVERY-MODE AUTHORITY, AND THE TASK'S OWN
 # RECORD MAY ONLY WITHDRAW IT. bin/fm-pr-merge.sh's header owns why that authority

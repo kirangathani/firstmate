@@ -622,7 +622,7 @@ test_a_planted_temp_root_symlink_is_refused() {
 
 # The drift guard between the flags' WRITER and their READERS. bin/fm-spawn.sh
 # is the only thing that records them; bin/fm-pr-merge.sh's waiver banner and
-# the fleet pipeline view's skipped-stage rendering both read them back, through
+# the crowsnest's skipped-stage rendering both read them back, through
 # bin/fm-testing-skip-lib.sh. A change to what spawn writes that this owner does
 # not follow would leave the merge log and the captain's view quietly claiming a
 # task runs stages it does not - which is exactly what the view used to do.

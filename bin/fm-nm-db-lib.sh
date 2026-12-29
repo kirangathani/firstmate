@@ -11,7 +11,7 @@
 # CLI failure the `exit $rc` reason describes, and it is the one this fallback
 # answers.
 #
-# WHY TOON RATHER THAN A NEW SHAPE. bin/fm-flow-snapshot.sh and
+# WHY TOON RATHER THAN A NEW SHAPE. bin/fm-crowsnest-snapshot.sh and
 # bin/fm-crew-state.sh each already parse that TOON, with parsers built for the
 # real tool's bytes. Emitting the same bytes here keeps both of those parsers
 # the single owner of their own reading and leaves this file owning one thing:

@@ -18,8 +18,8 @@ set -u
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-SNAPSHOT="$ROOT/bin/fm-flow-snapshot.sh"
-TMP_ROOT=$(fm_test_tmproot fm-flow-snapshot)
+SNAPSHOT="$ROOT/bin/fm-crowsnest-snapshot.sh"
+TMP_ROOT=$(fm_test_tmproot fm-crowsnest-snapshot)
 # fm_test_tmproot registers its cleanup trap inside the command substitution's
 # own subshell, so the directory is already gone by the time the path is
 # returned. Siblings survive this only because they mkdir their subdirectories
@@ -260,9 +260,9 @@ run_snapshot() {  # <extra args...>
   PATH="$FAKEBIN:$PATH" \
   FM_HOME="${FM_HOME:-$LIVE_HOME}" \
   FM_FAKE_BUSY=1 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     "$SNAPSHOT" "$@"
 }
 
@@ -274,8 +274,26 @@ expect_code 0 $? "snapshot exits clean"
 # --- schema -----------------------------------------------------------------
 
 got=$(jq -r '.schema' "$OUT")
-[ "$got" = "fm-flow-snapshot.v2" ] || fail "wrong schema id: $got"
-pass "emits the fm-flow-snapshot.v2 schema id"
+[ "$got" = "crowsnest-snapshot.v2" ] || fail "wrong schema id: $got"
+pass "emits the crowsnest-snapshot.v2 schema id"
+
+# The names from before the crowsnest rename (bin/fm-crowsnest-legacy-lib.sh):
+# a view opened before it refreshes through bin/fm-flow-snapshot.sh and reads
+# only the old id, and a home's FM_FLOW_SNAPSHOT_* settings still count, the new
+# name winning when both are set.
+old=$(PATH="$FAKEBIN:$PATH" FM_HOME="${FM_HOME:-$LIVE_HOME}" FM_FAKE_BUSY=1 \
+  FM_FLOW_SNAPSHOT_DB="$NM_DB" FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 "$ROOT/bin/fm-flow-snapshot.sh" --no-ci 2>/dev/null)
+[ "$(printf '%s' "$old" | jq -r .schema)" = fm-flow-snapshot.v2 ] ||
+  fail "the old collector path did not give an open old view its schema id"
+[ "$(printf '%s' "$old" | jq -c '.agents | map(.id)')" = "$(jq -c '.agents | map(.id)' "$OUT")" ] ||
+  fail "the old collector path and its old settings drew a different fleet"
+both=$(PATH="$FAKEBIN:$PATH" FM_HOME="${FM_HOME:-$LIVE_HOME}" FM_FAKE_BUSY=1 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON=/nonexistent FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci 2>/dev/null | jq -r .schema)
+[ "$both" = crowsnest-snapshot.v2 ] || fail "an old setting overrode the new one it shares a name with"
+pass "the old collector path still gives an open old view its schema id, and old settings count unless a new one is set"
 
 # --- an agent is a task with a LIVE worker behind it, of ANY kind ------------
 #
@@ -349,7 +367,7 @@ got=$(jq -r '[.agents[].pipeline] | join(",")' "$OUT")
 [ "$got" = "true,true,true,false,false" ] || fail "agents not ordered pipeline-first: $got"
 pass "pipeline agents are emitted before the compact ones"
 
-# Rows are collected concurrently (docs/flow-tui.md "Cost"), so the order on the
+# Rows are collected concurrently (docs/crowsnest.md "Cost"), so the order on the
 # wire must come from the fleet, never from which row happened to finish first.
 # The first pipeline row is made the slowest here; it must still come first.
 want=$(jq -r '[.agents[].id] | join(",")' "$OUT")
@@ -367,8 +385,8 @@ pass "agent order is the fleet order however long each row takes, and no scratch
 # run must end, and leave nothing behind.
 if command -v python3 >/dev/null 2>&1; then
   rc=$(FM_FAKE_NM_SLOW_RUN=01KZETHEHPT5RQFB14A83FMZCK FM_FAKE_NM_SLOW_SECS=20 TMPDIR="$SCRATCH" \
-    PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     python3 -c '
 import os, signal, subprocess, sys, time
 p = subprocess.Popen([sys.argv[1], "--no-ci"], start_new_session=True,
@@ -606,8 +624,8 @@ pass "reading a compact worker's current state writes nothing"
 # in flight", which is a false and much more dangerous claim than an error.
 
 printf 'not json\n' > "$TMP_ROOT/broken.json"
-out=$(PATH="$FAKEBIN:$PATH" FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/broken.json" "$SNAPSHOT" 2>&1)
+out=$(PATH="$FAKEBIN:$PATH" FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/broken.json" "$SNAPSHOT" 2>&1)
 rc=$?
 expect_code 1 $rc "unreadable fleet document must fail loudly"
 assert_contains "$out" "refusing to emit an empty fleet" "no explanation for the refusal"
@@ -683,8 +701,8 @@ att_hash() { find "$ATT_HOME" -type f -exec cksum {} \; | LC_ALL=C sort; }
 att_before=$(att_hash)
 PATH="$FAKEBIN:$PATH" FM_HOME="$ATT_HOME" \
   FM_TEST_ROLLUP="$TMP_ROOT/att-rollup.json" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
   "$SNAPSHOT" --json > "$ATTOUT" 2>/dev/null
 expect_code 0 $? "the attestation snapshot exits clean"
 [ "$att_before" = "$(att_hash)" ] ||
@@ -717,8 +735,8 @@ sed "s/$ATT_NAME/PR must be raised via the pipeline/" "$TMP_ROOT/att-rollup.json
   > "$TMP_ROOT/att-renamed.json"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$ATT_HOME" \
   FM_TEST_ROLLUP="$TMP_ROOT/att-renamed.json" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
   "$SNAPSHOT" --json 2>/dev/null |
   jq -r '.agents[] | select(.id=="shipped-a1") | "\(.ci.failed)/\(.ci.excused)"')
 [ "$got" = "1/0" ] || fail "a differently-named red check was excused (failed/excused: $got)"
@@ -734,8 +752,8 @@ pass "only the exact excused name is excused; a renamed check stays a failure"
 printf 'local_skip=on\nci_skip=on\n' >> "$ATT_HOME/state/shipped-a1.meta"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$ATT_HOME" \
   FM_TEST_ROLLUP="$TMP_ROOT/att-rollup.json" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/att-fleet.json" \
   "$SNAPSHOT" --json 2>/dev/null |
   jq -r '.agents[] | "\(.id):\(.skips.local)/\(.skips.ci)"' | sort | tr '\n' ' ')
 [ "$got" = "gated-b2:false/false shipped-a1:true/true " ] ||
@@ -766,8 +784,8 @@ jq -n --arg h "$ZC_HOME" '{tasks:[
 zero_read() {
   PATH="$FAKEBIN:$PATH" FM_HOME="$ZC_HOME" \
     FM_TEST_ROLLUP="$TMP_ROOT/zero-rollup.json" \
-    FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/zero-fleet.json" \
+    FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/zero-fleet.json" \
     "$SNAPSHOT" --json 2>/dev/null |
     jq -r '.agents[] | select(.id=="quiet-z1")
       | "\(.ci.collection.ok)/\(.ci.total)/\(.ci.pr_state)/\(.ci.zero_checks_ok)"'
@@ -806,9 +824,9 @@ jq -n --arg h "$NT_HOME" '{tasks:[
 ]}' > "$TMP_ROOT/no-time-fleet.json"
 nt_read() {
   PATH="$FAKEBIN:$PATH" FM_HOME="$NT_HOME" \
-    FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/no-time-fleet.json" \
-    FM_FLOW_SNAPSHOT_NOW_EPOCH=1780008000 \
+    FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/no-time-fleet.json" \
+    FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=1780008000 \
     "$SNAPSHOT" --json --no-ci 2>/dev/null |
     jq -r '.agents[] | select(.id=="late-t1")
       | "\([.steps[] | select(.step=="building")][0] | "\(.status)/\(.duration_ms)")|\([.active_steps[] | select(.step=="building")] | length)|\(.rework)"'
@@ -850,8 +868,8 @@ jq -n --arg h "$ATT_HOME" '{tasks:[
 REPOOUT="$TMP_ROOT/repo-out.json"
 : > "$TMP_ROOT/gh-args.txt"
 PATH="$FAKEBIN:$PATH" FM_HOME="$ATT_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/repo-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/repo-fleet.json" \
   "$SNAPSHOT" --json > "$REPOOUT" 2>/dev/null
 expect_code 0 $? "the cross-repository snapshot exits clean"
 got=$(cat "$TMP_ROOT/gh-args.txt")
@@ -876,8 +894,8 @@ jq -n --arg h "$ATT_HOME" '{tasks:[
 BADOUT="$TMP_ROOT/badlink-out.json"
 : > "$TMP_ROOT/gh-args.txt"
 PATH="$FAKEBIN:$PATH" FM_HOME="$ATT_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/badlink-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/badlink-fleet.json" \
   "$SNAPSHOT" --json > "$BADOUT" 2>/dev/null
 expect_code 0 $? "the unparseable-link snapshot exits clean"
 got=$(jq -r '.agents[] | select(.id=="shipped-a1")
@@ -907,13 +925,13 @@ printf '[t=1795041479] done: PR %s open\n' "$R_URL" > "$R_STATUS"
 jq --arg id "$R_ID" --arg wt "$R_WT" --arg meta "$R_META" \
   '.tasks[0] |= (.id=$id | .project=$wt | .paths.worktree.path=$wt | .paths.meta.path=$meta | .pr.url=null)' \
   "$TMP_ROOT/repo-fleet.json" > "$R_HOME/fleet.json"
-jq --arg sha "$r_head" '.headRefOid=$sha' "$ROOT/tests/fixtures/flow-snapshot/gh-pr-138-open.json" > "$R_HOME/open.json"
+jq --arg sha "$r_head" '.headRefOid=$sha' "$ROOT/tests/fixtures/crowsnest-snapshot/gh-pr-138-open.json" > "$R_HOME/open.json"
 reported_read() {
   local rollup=$1
   shift
   PATH="$FAKEBIN:$PATH" FM_HOME="$R_HOME" FM_STATE_OVERRIDE="$R_HOME/state" \
-    FM_TEST_ROLLUP="$rollup" FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$R_HOME/fleet.json" "$SNAPSHOT" "$@" > "$R_HOME/out.json"
+    FM_TEST_ROLLUP="$rollup" FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$R_HOME/fleet.json" "$SNAPSHOT" "$@" > "$R_HOME/out.json"
 }
 reported_read "$R_HOME/open.json"
 jq -e '.agents[0] | .pr.number == 138 and .pr.source == "github" and .ci.pr_state == "OPEN"
@@ -981,7 +999,7 @@ N_ID=nm-behavior-review-replay
 N_URL=https://github.com/kirangathani/no-mistakes/pull/10
 N_META="$N_HOME/state/$N_ID.meta"
 N_STATUS="$N_HOME/state/$N_ID.status"
-N_FIX="$ROOT/tests/fixtures/flow-snapshot"
+N_FIX="$ROOT/tests/fixtures/crowsnest-snapshot"
 mkdir -p "$N_HOME/state" "$N_HOME/views"
 fm_git_init_commit "$N_WT"
 git -C "$N_WT" checkout -qb "fm/$N_ID"
@@ -1025,8 +1043,8 @@ n_read() {  # <view-json> [snapshot args...]
   shift
   : > "$TMP_ROOT/gh-args.txt"
   PATH="$FAKEBIN:$PATH" FM_HOME="$N_HOME" FM_STATE_OVERRIDE="$N_HOME/state" \
-    FM_TEST_ROLLUP="$view" FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$N_HOME/fleet.json" "$SNAPSHOT" "$@" > "$N_HOME/out.json"
+    FM_TEST_ROLLUP="$view" FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$N_HOME/fleet.json" "$SNAPSHOT" "$@" > "$N_HOME/out.json"
 }
 
 n_fleet
@@ -1188,10 +1206,10 @@ touch -d @1200 "$MODEL_HOME/state/no-run-yet-n1.meta"
 
 MODELOUT="$TMP_ROOT/model-out.json"
 PATH="$FAKEBIN:$PATH" FM_HOME="$MODEL_HOME" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
   "$SNAPSHOT" --json --no-ci > "$MODELOUT" 2>/dev/null
 expect_code 0 $? "the model-label snapshot exits clean"
 
@@ -1260,10 +1278,10 @@ mkdir -p "$TMP_ROOT/fake-nm-config"
 printf 'model: claude-haiku-4-5-20251001\n' > "$TMP_ROOT/fake-nm-config/config.yaml"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$MODEL_HOME" \
   HOME="$TMP_ROOT/fake-nm-config-home" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
   "$SNAPSHOT" --json --no-ci 2>/dev/null |
   jq -r '.agents[] | select(.id=="eager-dispatch-e2") | .active_steps[]
     | select(.step=="document") | .model')
@@ -1355,10 +1373,10 @@ NOTAREPO="$TMP_ROOT/not-a-repo"
 mkdir -p "$NOTAREPO"
 CWDOUT="$TMP_ROOT/cwd-out.json"
 ( cd "$NOTAREPO" && PATH="$CWDBIN:$PATH" FM_HOME="$MODEL_HOME" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
   "$SNAPSHOT" --json --no-ci ) > "$CWDOUT" 2>/dev/null
 expect_code 0 $? "the snapshot run from a non-repo directory exits clean"
 
@@ -1395,10 +1413,10 @@ jq --arg p "$TMP_ROOT/project-that-was-removed" \
 sqlite3 "$NM_DB" \
   "UPDATE repos SET working_path='$TMP_ROOT/project-that-was-removed' WHERE id='repo1';"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$GONE_HOME" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-gone.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-gone.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
   "$SNAPSHOT" --json --no-ci 2>/dev/null |
   jq -r '.agents[] | select(.id=="eager-dispatch-e2") | "\(.collection.ok)/\(.steps|length)"')
 [ "$got" = "true/10" ] ||
@@ -1480,10 +1498,10 @@ jq -n --arg p "$WL_PROJECT" '{tasks:[
 
 WLOUT="$WL_ROOT/out.json"
 ( cd "$WL_PROJECT" && PATH="$WLBIN:$PATH" FM_HOME="$WL_HOME" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$WL_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$WL_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$WL_ROOT/no-transcripts" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$WL_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$WL_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$WL_ROOT/no-transcripts" \
   "$SNAPSHOT" --json --no-ci ) > "$WLOUT" 2>/dev/null
 expect_code 0 $? "the upstream-port snapshot exits clean"
 
@@ -1523,10 +1541,10 @@ SH
 chmod 755 "$ERRBIN/no-mistakes"
 
 reason=$( ( cd "$NOTAREPO" && PATH="$ERRBIN:$PATH" FM_HOME="$MODEL_HOME" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TRANSCRIPTS" \
   "$SNAPSHOT" --json --no-ci ) 2>/dev/null |
   jq -r '.agents[] | select(.id=="eager-dispatch-e2") | .collection.reason')
 assert_contains "$reason" "the daemon refused the connection" \
@@ -1610,9 +1628,9 @@ jq -n --arg p "$PROJECT" '{tasks:[
 
 SILENTOUT="$TMP_ROOT/out-silent.json"
 PATH="$SILENTBIN:$PATH" FM_HOME="$SILENT_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-silent.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-silent.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --json --no-ci > "$SILENTOUT" 2>/dev/null
 
 ok=$(jq -r '.agents[] | select(.id=="silent-axi-s5") | .collection.ok' "$SILENTOUT")
@@ -1702,9 +1720,9 @@ jq -n --arg p "$PROJECT" --arg h "$DPR_HOME" '{tasks:[
 
 DPROUT="$TMP_ROOT/out-directpr.json"
 PATH="$FAKEBIN:$PATH" FM_HOME="$DPR_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-directpr.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH="$DPR_NOW" \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-directpr.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH="$DPR_NOW" \
   "$SNAPSHOT" --json --no-ci > "$DPROUT" 2>/dev/null
 
 got=$(jq -r '.agents[] | select(.id=="shipped-d1")
@@ -1745,9 +1763,9 @@ jq -n --arg p "$PROJECT" --arg h "$DPR_HOME" '{tasks:[
    pr:{url:"https://github.com/kirangathani/firstmate/pull/25"}}
 ]}' > "$TMP_ROOT/fleet-directpr-dead.json"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$DPR_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$NM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-directpr-dead.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH="$DPR_NOW" \
+  FM_CROWSNEST_SNAPSHOT_DB="$NM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-directpr-dead.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH="$DPR_NOW" \
   "$SNAPSHOT" --json --no-ci --include-dead 2>/dev/null |
   jq -r '.agents[] | select(.id=="shipped-d1") | .rework')
 [ "$got" = "null" ] || fail "a gone worker was reported as reworking: $got"
@@ -1804,9 +1822,9 @@ rc_run_number() {  # <project-path>
      paths:{worktree:{path:"/wt/20"}},endpoint:{target:"fm:20",exists:true},pr:{url:null}}
   ]}' > "$TMP_ROOT/fleet-runcount.json"
   PATH="$FAKEBIN:$PATH" FM_HOME="$RC_HOME" \
-    FM_FLOW_SNAPSHOT_DB="$RC_DB" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount.json" \
-    FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    FM_CROWSNEST_SNAPSHOT_DB="$RC_DB" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount.json" \
+    FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     "$SNAPSHOT" --json --no-ci 2>/dev/null |
     jq -r '.agents[] | select(.id=="run-count-r3") | .run_number'
 }
@@ -1834,18 +1852,18 @@ jq -n --arg p "$RC_P1" '{tasks:[
    paths:{worktree:{path:"/wt/21"}},endpoint:{target:"fm:21",exists:true},pr:{url:null}}
 ]}' > "$TMP_ROOT/fleet-runcount-none.json"
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$RC_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$RC_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount-none.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$RC_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount-none.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --json --no-ci 2>/dev/null |
   jq -r '.agents[] | select(.id=="never-validated-n0") | .run_number')
 [ "$got" = "null" ] || fail "a branch with no run was given a run number: $got"
 
 # An unreadable database is the same answer, for the same reason.
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$RC_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-runcount.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --json --no-ci 2>/dev/null |
   jq -r '.agents[] | select(.id=="run-count-r3") | .run_number')
 [ "$got" = "null" ] || fail "an unreadable database still produced a run number: $got"
@@ -2037,10 +2055,10 @@ jq -n --arg p "$TERM_PROJECT" '{tasks:[
 run_terminal() {  # <extra args...>
   PATH="$TERM_BIN:$PATH" \
   FM_HOME="$TERM_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TERM_DB" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TERM_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
-  FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT="$TERM_ROOT/no-transcripts" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TERM_DB" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TERM_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
+  FM_CROWSNEST_SNAPSHOT_TRANSCRIPT_ROOT="$TERM_ROOT/no-transcripts" \
     "$SNAPSHOT" "$@"
 }
 TERM_OUT="$TERM_ROOT/out.json"
@@ -2148,7 +2166,7 @@ pass "captain_driving is equally true for a worker the captain is merely sitting
 # The fixture is that exact PR, exact bytes, captured with
 #   gh pr view 92 --repo kirangathani/firstmate \
 #     --json state,headRefOid,statusCheckRollup
-# on 2026-09-16 into tests/fixtures/flow-snapshot/gh-pr-92-merged.json. Its
+# on 2026-09-16 into tests/fixtures/crowsnest-snapshot/gh-pr-92-merged.json. Its
 # twelve checks are the eleven that passed plus the one attestation failure
 # firstmate's direct-PR registration excuses, which is what made the captain's
 # row read as a clean green one.
@@ -2173,9 +2191,9 @@ jq -n --arg p "$FM_PROJECT" --arg h "$MERGED_HOME" '{tasks:[
 
 MERGEDOUT="$TMP_ROOT/merged-out.json"
 PATH="$FAKEBIN:$PATH" FM_HOME="$MERGED_HOME" \
-  FM_TEST_ROLLUP="$ROOT/tests/fixtures/flow-snapshot/gh-pr-92-merged.json" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
+  FM_TEST_ROLLUP="$ROOT/tests/fixtures/crowsnest-snapshot/gh-pr-92-merged.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
   "$SNAPSHOT" --json > "$MERGEDOUT" 2>/dev/null
 expect_code 0 $? "the merged-PR snapshot exits clean"
 
@@ -2194,8 +2212,8 @@ pass "a PR's own merged state reaches the wire beside its checks"
 # "OPEN" would be a guess.
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$MERGED_HOME" \
   FM_TEST_ROLLUP="$TMP_ROOT/ci-rollup.json" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
   "$SNAPSHOT" --json 2>/dev/null |
   jq -r '.agents[] | select(.id=="landed-l8") | .ci.pr_state')
 [ "$got" = "" ] || fail "a reply carrying no state was given one: $got"
@@ -2204,8 +2222,8 @@ pass "a reply that carries no PR state leaves it unread rather than assuming ope
 # Under --no-ci there is no GitHub read at all, so the field is unread for the
 # same reason every other check fact is.
 got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$MERGED_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/merged-fleet.json" \
   "$SNAPSHOT" --json --no-ci 2>/dev/null |
   jq -r '.agents[] | select(.id=="landed-l8") | "\(.ci.collection.ok)/\(.ci.pr_state)"')
 [ "$got" = "false/" ] || fail "the local-only snapshot claimed a PR state: $got"
@@ -2236,9 +2254,9 @@ jq -n --arg p "$PROJECT" --arg h "$NOPR_HOME" '{tasks:[
 
 NOPROUT="$TMP_ROOT/nopr-out.json"
 PATH="$FAKEBIN:$PATH" FM_HOME="$NOPR_HOME" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/nopr-fleet.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=1780008000 \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/absent.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/nopr-fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=1780008000 \
   "$SNAPSHOT" --json > "$NOPROUT" 2>/dev/null
 expect_code 0 $? "the no-PR snapshot exits clean"
 got=$(jq -r '.agents[] | select(.id=="respawned-r9")
@@ -2338,9 +2356,9 @@ jq -n --arg a "$PROJ_A" --arg c "$PROJ_C" '{tasks:[
 
 plan_snapshot() {  # <installed-version-line-or-empty>
   PATH="$PLANBIN:$FAKEBIN:$PATH" FM_HOME="$PLAN_HOME" FM_FAKE_NM_VERSION="$1" \
-    FM_FLOW_SNAPSHOT_DB="$PLAN_DB" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-plan.json" \
-    FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    FM_CROWSNEST_SNAPSHOT_DB="$PLAN_DB" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet-plan.json" \
+    FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     "$SNAPSHOT" --json --no-ci 2>/dev/null
 }
 PLANOUT="$TMP_ROOT/plan-out.json"
@@ -2430,8 +2448,8 @@ jq -n --arg p "$CU_PROJECT" --arg cu "$CU" '{tasks: [
     endpoint: {target: ("fm:" + .value), exists: true},
     pr: {url: ("https://github.com/x/y/pull/" + ((.key + 1) | tostring))}})}' > "$CU/fleet.json"
 CU_BEFORE=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
-PATH="$FAKEBIN:$PATH" FM_HOME="$CU_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$CU/none.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$CU/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+PATH="$FAKEBIN:$PATH" FM_HOME="$CU_HOME" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$CU/none.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$CU/fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --no-ci > "$TMP_ROOT/cu-out.json" 2>"$TMP_ROOT/cu-err.txt" || fail "the catch-up snapshot failed: $(cat "$TMP_ROOT/cu-err.txt")"
 CU_AFTER=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
 cu_state() { jq -r --arg id "$1" '.agents[] | select(.id == $id) | .catch_up | "\(.state)|\(.ahead)"' "$TMP_ROOT/cu-out.json"; }
@@ -2480,8 +2498,8 @@ sa_read() {  # <db> -> the row's stage_agents
   jq -n --arg p "$PROJECT" '{tasks: [{id: "sa-task", kind: "ship", mode: "no-mistakes", project: $p,
     paths: {worktree: {path: "/wt/sa"}}, endpoint: {target: "fm:sa", exists: true}, pr: {url: null}}]}' \
     > "$TMP_ROOT/sa-fleet.json"
-  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$1" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$1" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     "$SNAPSHOT" --no-ci 2>/dev/null | jq -c '.agents[0].stage_agents'
 }
 INV="INSERT INTO agent_invocations VALUES
@@ -2526,8 +2544,8 @@ PT_TABLE="CREATE TABLE run_pr_texts (run_id TEXT PRIMARY KEY, repo_id TEXT NOT N
   accepted_at INTEGER NOT NULL DEFAULT 0, reused_from TEXT NOT NULL DEFAULT '');"
 pt_read() {  # <db> -> the row's pr_text
   sa_read "$1" >/dev/null
-  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$1" \
-    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$1" \
+    FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
     "$SNAPSHOT" --no-ci 2>/dev/null | jq -c '.agents[0].pr_text'
 }
 sa_db "$TMP_ROOT/pt0.sqlite" 0 0 ""
@@ -2553,8 +2571,8 @@ sa_db "$TMP_ROOT/pt5.sqlite" 0 0 "$PT_TABLE
 UPDATE runs SET error = 'a|b' WHERE id = 'RUN1';
 INSERT INTO run_pr_texts (run_id, repo_id, branch, described_head, code_digest, requested_at) VALUES ('RUN1','r1','fm/sa-task','h','d',2100);"
 sa_read "$TMP_ROOT/pt5.sqlite" >/dev/null
-got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/pt5.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/pt5.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --no-ci 2>/dev/null | jq -r '.agents[0].run.error')
 [ "$got" = 'a|b' ] || fail "the run's error text was cut by the PR text column: $got"
 pass "the PR text record is read from run_pr_texts when present, and a missing table or row reads as none"
@@ -2598,8 +2616,8 @@ jq -n --arg p "$PROJECT" --arg h "$LS/home" '{tasks: ["ls-never", "ls-history", 
   | map({id: ., kind: "ship", mode: "no-mistakes", project: $p, paths: {worktree: {path: "/wt/ls"},
          meta: {path: ($h + "/state/" + . + ".meta"), present: true}},
          endpoint: {target: ("fm:" + .), exists: true}, pr: {url: null}})}' > "$LS/fleet.json"
-PATH="$FAKEBIN:$PATH" FM_HOME="$LS/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$LS/db.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$LS/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+PATH="$FAKEBIN:$PATH" FM_HOME="$LS/home" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$LS/db.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$LS/fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" --no-ci > "$LS/out.json" 2>/dev/null || fail "the local-skip snapshot failed"
 ls_row() { jq -r --arg id "$1" '.agents[] | select(.id == $id)
   | "\(.run.present)|\(.run_number)|\(.plan | join(" "))"' "$LS/out.json"; }
@@ -2665,8 +2683,8 @@ jq -n --arg head "$BC_HEAD" --arg id "$BC_ID" '{
   > "$BC/rollup.json"
 printf '#!/usr/bin/env bash\ncat %q\n' "$BC/rollup.json" > "$BC/bin/gh"
 chmod +x "$BC/bin/gh"
-PATH="$BC/bin:$FAKEBIN:$PATH" FM_HOME="$BC/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$BC/db.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$BC/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+PATH="$BC/bin:$FAKEBIN:$PATH" FM_HOME="$BC/home" FM_FAKE_BUSY=1 FM_CROWSNEST_SNAPSHOT_DB="$BC/db.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$BC/fleet.json" FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=10000 \
   "$SNAPSHOT" > "$BC/out.json" 2>"$BC/err.txt" || fail "the Bureaucrat snapshot failed: $(cat "$BC/err.txt")"
 cat > "$BC/picture.mjs" <<'JS'
 const m = await import(process.argv[2]);
@@ -2719,7 +2737,7 @@ if (bad) process.exit(1);
 console.log([frame[0], ...frame.slice(head, head + 11)].map((l) => l.replace(/[ \t]+$/, "")).join("\n"));
 console.log(spans.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
 JS
-node "$BC/picture.mjs" "$ROOT/bin/fm-flow-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
+node "$BC/picture.mjs" "$ROOT/bin/fm-crowsnest-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
   fail "the Bureaucrat picture is not the one the captain approved:
 $(cat "$BC/picture.txt")"
 [ -z "${FM_BUREAUCRAT_PICTURE:-}" ] || cp "$BC/picture.txt" "$FM_BUREAUCRAT_PICTURE"

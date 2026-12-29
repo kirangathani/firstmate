@@ -661,7 +661,7 @@ test_snapshot_survives_payload_past_arg_max() {
 # absent, to a grep over the crewmate's free-text status log for the first PR
 # link in it - so on 2026-09-16 a respawned task, whose fresh metadata carried
 # no `pr=`, resolved to the oldest PR its worker had ever mentioned: PR 92,
-# merged the night before, which the pipeline view then drew as open and
+# merged the night before, which the crowsnest then drew as open and
 # awaiting the captain's word.
 #
 # The status log below is the real one captured from

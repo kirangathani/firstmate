@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavior tests for the fleet pipeline renderer.
+# Behavior tests for the crowsnest renderer.
 #
 # The renderer reads JSON on stdin and shells out to nothing, so a recorded
 # snapshot with a fixed --tick and fixed dimensions yields a byte-identical
@@ -16,7 +16,7 @@ set -u
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TUI="$ROOT/bin/fm-flow-tui.mjs"
+TUI="$ROOT/bin/fm-crowsnest-tui.mjs"
 # How many cells the row has, read from the renderer's own layout rather than
 # written down here: a cell added to STEPS changes what a narrowed frame must
 # say it is showing, and a number copied into this file would go on asserting
@@ -37,7 +37,7 @@ NCELLS=$(node --input-type=module -e \
 PRBOX=$(node --input-type=module -e \
   'const c = { run: { present: true }, steps: ["intent","rebase","review","test","document","lint","push","pr","ci"].map((step) => ({ step })) }; const m = await import(process.argv[1]); process.stdout.write(String(m.rowSteps(c).findIndex((s) => s.key === "pr") + 1))' \
   "$TUI" 2>/dev/null </dev/null)
-TMP_ROOT=$(fm_test_tmproot fm-flow-tui)
+TMP_ROOT=$(fm_test_tmproot fm-crowsnest-tui)
 mkdir -p "$TMP_ROOT"
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -50,7 +50,7 @@ pass "renderer passes node --check"
 
 snap() {  # <agents-json>
   jq -n --argjson agents "$1" '{
-    schema:"fm-flow-snapshot.v2",
+    schema:"crowsnest-snapshot.v2",
     generated:"2026-08-08T16:00:00Z",
     generated_epoch:1786000000,
     fm_home:"/home/x/firstmate",
@@ -64,7 +64,7 @@ steps_all() {  # <status>
   ] | map({step:., status:$s, findings:0, duration_ms:1000})'
 }
 
-# A CI rollup result in the shape bin/fm-flow-snapshot.sh emits, with a PR to
+# A CI rollup result in the shape bin/fm-crowsnest-snapshot.sh emits, with a PR to
 # hang it on. Every class is named so a case can never accidentally leave one
 # undefined and assert against a default.
 #
@@ -212,7 +212,7 @@ assert_contains "$out" "not valid JSON" "no explanation for invalid input"
 
 out=$(printf '{"schema":"something.else"}' | node "$TUI" 2>&1); rc=$?
 expect_code 1 $rc "wrong schema must exit 1"
-assert_contains "$out" "fm-flow-snapshot.v2" "the expected schema was not named"
+assert_contains "$out" "crowsnest-snapshot.v2" "the expected schema was not named"
 # v1 defined `agents` as the live SHIP tasks only, so a v1 document fed to this
 # renderer would put pipeline boxes over workers that have none. The refusal is
 # what makes the two ship together or not at all.
@@ -1590,7 +1590,7 @@ pass "a worker with no pipeline carries its own label on its facts row"
 # --- the PR number rides the connector leaving push+PR -----------------------
 #
 # The number comes from the snapshot's `pr.number`, which
-# bin/fm-flow-snapshot.sh derives from the recorded link through the one owner
+# bin/fm-crowsnest-snapshot.sh derives from the recorded link through the one owner
 # of that grammar. A task with no PR recorded gets a dash there, never blank:
 # not evaluated and absent are different answers and blank says neither.
 
@@ -2293,7 +2293,7 @@ pass "a no-mistakes restart is drawn stopped, never FAIL, and says nothing once 
 # is waiting for it to be marked ready-for-pr before starting the PR build". A
 # scout draws no stage boxes, so its wait rides the facts row beside the state
 # word, in the same colour and with the same sentence a pipeline row's head
-# carries. tests/fm-flow-tui-pty.test.sh drives the pipeline row through a real
+# carries. tests/fm-crowsnest-tui-pty.test.sh drives the pipeline row through a real
 # terminal and owns the FAIL invariant; this is the compact half and the pure
 # state function beneath both.
 
@@ -2318,7 +2318,7 @@ const scout = {
   upstream_wait: { waiting: true, action: "issue 900 to be labelled ready-for-pr" },
 };
 const snap = {
-  schema: "fm-flow-snapshot.v2", generated_epoch: 1790000000,
+  schema: "crowsnest-snapshot.v2", generated_epoch: 1790000000,
   fm_home: "/home/x/firstmate", agents: [scout],
 };
 const frame = render(snap, { rows: 60, cols: 200, sel: 0, cell: -1 });
@@ -2364,7 +2364,7 @@ pass "a row with no pipeline carries its upstream wait beside its own caption, a
 
 # A failed GitHub branch lookup is not a confirmed absence: GitHub could not be
 # read, so the CI caption says the PR is unknown, and only an answered lookup
-# with no PR may say "no PR" (bin/fm-flow-snapshot.sh lookup_branch_pr).
+# with no PR may say "no PR" (bin/fm-crowsnest-snapshot.sh lookup_branch_pr).
 # shellcheck disable=SC2016  # the script is JavaScript; bash expands nothing in it.
 lookup_captions=$(node --input-type=module -e '
   const m = await import(process.argv[2]);
@@ -2414,7 +2414,7 @@ const agents = [
   agent("pre-a2", "/p/alpha", [st("building", "running")], { plan: NEW }),
   agent("pre-b2", "/p/beta", [st("building", "running")]),
 ];
-const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents };
+const snap = { schema: "crowsnest-snapshot.v2", generated_epoch: 1, agents };
 const draw = (o = {}) => render(snap, { rows: 120, cols: 230, sel: 0, cell: -1, ...o });
 const frame = draw().map(plain);
 
@@ -2498,7 +2498,7 @@ const agent = (id, project) => ({
   ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 },
 });
 let agents = [agent("e1", "/p/eln"), agent("e2", "/p/eln"), agent("e3", "/p/eln"), agent("f1", "/p/fm")];
-const draw = (colours) => render({ schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents },
+const draw = (colours) => render({ schema: "crowsnest-snapshot.v2", generated_epoch: 1, agents },
   { rows: 200, cols: 160, sel: 0, cell: -1, colours });
 // Each agent's bar colour code, read off the frame: the SGR of the first ▌
 // between its head line and the next head or section line.
@@ -2619,7 +2619,7 @@ const agent = (id, project, names, extra = {}) => ({
 const LONG = "intent rebase lint test review screenshots document push pr ci".split(" ");
 const SHORT = "intent rebase review test document lint push pr ci".split(" ");
 const a1 = agent("long-a1", "/p/eln", LONG), a2 = agent("short-a2", "/p/fm", SHORT);
-const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
+const snap = { schema: "crowsnest-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
 const boxRows = (f, id) => { const h = f.findIndex((l) => l.includes(` ${id}`)); return f.slice(h + 1, h + 6); };
 for (const cols of [80, 120, 143, 200, 255, 300]) {
   const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
@@ -2700,7 +2700,7 @@ const agent = (id, statuses = {}, extra = {}) => ({
   ...extra,
 });
 const draw = (a, style, o = {}) => {
-  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a] };
+  const snap = { schema: "crowsnest-snapshot.v2", generated_epoch: 1, agents: [a] };
   const raw = render(snap, { rows: 60, cols: 160, sel: -1, cell: -1, crowsnest: style, ...o });
   const frame = raw.map(plain);
   const head = frame.findIndex((l) => l.includes(` ${a.id}`));
@@ -2900,7 +2900,7 @@ const WRITING = { requested_at: 910, accepted_at: null, reused_from: null };
 const READY = { requested_at: 910, accepted_at: 980, reused_from: null };
 const REUSED = { requested_at: 910, accepted_at: null, reused_from: "01J" };
 const cellsOf = (a, style, cols = 200) => {
-  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1000, agents: [a] };
+  const snap = { schema: "crowsnest-snapshot.v2", generated_epoch: 1000, agents: [a] };
   const raw = render(snap, { rows: 40, cols, sel: -1, cell: -1, anim: 3, crowsnest: style });
   const f = raw.map(plain);
   const h = f.findIndex((l) => l.includes(` ${a.id}`));

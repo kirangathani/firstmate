@@ -149,7 +149,7 @@ fm_pr_url_parse() {
 # only `done:`. The state word says nothing about readiness here; this only
 # names which PR the task opened.
 # The one reading of that line, shared by bin/fm-watch.sh, which hands it to
-# bin/fm-pr-check.sh to record, and by bin/fm-flow-snapshot.sh, which may draw it
+# bin/fm-pr-check.sh to record, and by bin/fm-crowsnest-snapshot.sh, which may draw it
 # only once GitHub verifies it belongs to the task. It is a HINT about which PR
 # to ask after, never the recorded fact: the last line rather than the first,
 # because a task opening several PRs in sequence names the newest last, and the

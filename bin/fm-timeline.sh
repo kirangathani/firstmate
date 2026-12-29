@@ -44,7 +44,7 @@
 # way its seconds cell is EMPTY rather than 0, because the pipeline records a
 # skipped step with no started_at, so it can never enter a wall-time sum.
 #
-# WHICH STAGES EACH AUTHORITY REMOVES is not decided here. bin/fm-flow-tui.mjs's
+# WHICH STAGES EACH AUTHORITY REMOVES is not decided here. bin/fm-crowsnest-tui.mjs's
 # LOCAL_SKIP_STAGES is the one owner of that mapping, derived there from
 # bin/fm-spawn.sh's flag contract and bin/fm-brief.sh's definitions of done, and
 # FM_TIMELINE_LOCAL_SKIP_STAGES below mirrors it. The mirror is not trusted to
@@ -119,7 +119,7 @@ GH="${FM_TIMELINE_GH:-gh}"
 STEPS="intent rebase review test document lint push pr ci"
 
 # The stages a `direct-PR` delivery mode and a captain's `--local-skip` each
-# remove. This MIRRORS bin/fm-flow-tui.mjs's LOCAL_SKIP_STAGES, which owns the
+# remove. This MIRRORS bin/fm-crowsnest-tui.mjs's LOCAL_SKIP_STAGES, which owns the
 # rule; the header says why the mirror is safe and which test enforces it.
 FM_TIMELINE_LOCAL_SKIP_STAGES="intent rebase review test document lint"
 
