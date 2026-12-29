@@ -211,9 +211,14 @@ export function rowSteps(agent) {
 }
 // The stage boxes plus GITHUB CI and pre-merge.
 export const cellCount = (agent) => rowSteps(agent).length + 2;
-const W = 9;
-const CIW = 13;
-const MW = 9;
+// The narrowest each box is ever drawn: a stage box, GITHUB CI, pre-merge.
+// A frame with columns to spare widens them, one width per kind for the whole
+// frame so the columns stay lined up (frameSizes below); between frames they
+// are always these.
+export const BASE_W = 9, BASE_CIW = 13, BASE_MW = 9;
+let W = BASE_W;
+let CIW = BASE_CIW;
+let MW = BASE_MW;
 // One PIPELINE block: the head, the three box rows, the TWO timer rows, the
 // TWO model rows, one further detail row, a blank, and the facts row. One
 // COMPACT block: the head, the state row, and one blank. scrollWindow() below derives the frame from these two numbers, so a
@@ -590,6 +595,11 @@ function box(label, state, width, opts = {}) {
     dashed = false, badge = false, timer = "", timer2 = "",
     who = "", model = "", effort = "", anim = 0, band = null,
   } = opts;
+  if (needs) {
+    const k = label === "GITHUB CI" ? "ci" : label === "pre-merge" ? "pre" : "step";
+    needs[k] = Math.max(needs[k], String(label).length,
+      String(timer).length - 2, String(timer2).length - 2);
+  }
   const base = PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
     ? ["+", "+", "+", "+", "-", ":"]
@@ -640,6 +650,57 @@ function box(label, state, width, opts = {}) {
 // Either way every cell that is drawn is drawn whole. There is no third option
 // where a box is cut in half.
 const GAPS = [5, 3, 1];
+// The longest an arrow grows on a wide terminal, and the widest a box grows to
+// fit its own text. Past them the spare columns stay empty: a row spread
+// across a 400-column window is harder to read than one that stops.
+export const MAX_GAP = 12;
+export const MAX_BOX = 24;
+
+// While set, box() records the width each kind of box needs to show its label
+// and timers whole; frameSizes() sets it for one measuring pass.
+let needs = null;
+
+// The box widths and arrow length for one frame, using the width the terminal
+// has, in the captain's order (2026-12-29): first every box grows until no
+// label or timer under it is cut, then the arrows lengthen evenly toward the
+// right edge, up to MAX_GAP. A terminal with no room to spare at today's
+// widest spacing gets today's sizes exactly, so a narrow frame is unchanged.
+export function frameSizes(agents, cols, build) {
+  const base = { W: BASE_W, CIW: BASE_CIW, MW: BASE_MW, gap: GAPS[0] };
+  const pipes = agents.filter(hasPipeline);
+  if (pipes.length === 0) return base;
+  const need = { step: 0, ci: 0, pre: 0 };
+  needs = need;
+  try { for (const a of pipes) build(a); } finally { needs = null; }
+  const steps = Math.max(...pipes.map((a) => rowSteps(a).length));
+  const avail = Math.floor(cols) - INDENT;
+  // Every row is at most `steps` stage boxes plus GITHUB CI and pre-merge, and
+  // the PR's gutter is never narrower than its label.
+  const total = (z) => steps * (z.W + 2) + z.CIW + 2 + z.MW + 2 +
+    (steps + 1) * z.gap + Math.max(0, PR_LABEL_W - z.gap);
+  const z = { ...base };
+  if (total(z) > avail) return base;
+  const want = {
+    W: Math.min(MAX_BOX, need.step), CIW: Math.min(MAX_BOX, need.ci), MW: Math.min(MAX_BOX, need.pre),
+  };
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const k of ["W", "CIW", "MW"]) {
+      if (z[k] >= want[k]) continue;
+      z[k]++;
+      if (total(z) > avail) z[k]--; else grew = true;
+    }
+  }
+  while (z.gap < MAX_GAP && total({ ...z, gap: z.gap + 1 }) <= avail) z.gap++;
+  return z;
+}
+
+// Draws with a frame's sizes in force and puts the base widths back after,
+// so nothing outside render() ever sees a frame's widths.
+function withSizes(z, fn) {
+  [W, CIW, MW] = [z.W, z.CIW, z.MW];
+  try { return fn(); } finally { [W, CIW, MW] = [BASE_W, BASE_CIW, BASE_MW]; }
+}
 // A row's SHAPE: the width of every cell, left to right, and which gutter the
 // PR number rides. It comes from the row's own stages, so two rows from two
 // builds each lay out their own cells. Exported so a test addresses a cell by
@@ -685,7 +746,7 @@ export function layout(cols, focus = 0, shape = rowShape({}), maxGap = GAPS[0]) 
   const avail = Math.max(1, Math.floor(cols) - INDENT);
   const n = shape.widths.length;
 
-  for (const gap of GAPS) {
+  for (const gap of maxGap > GAPS[0] ? [maxGap, ...GAPS] : GAPS) {
     if (gap > maxGap) continue;
     const total = span(shape, 0, n, gap);
     if (total <= avail) return { gap, first: 0, count: n, width: INDENT + total, n };
@@ -2018,16 +2079,27 @@ const startsSection = (agents, i) => i === 0 || repoKey(agents[i]) !== repoKey(a
 export const frameHeights = (agents) =>
   agents.map((a, i) => blockRows(a) + (startsSection(agents, i) ? 1 : 0));
 
-function sectionLabel(agents, i, width) {
-  const key = repoKey(agents[i]);
+// A section's name on screen, and in the flash that confirms its colour.
+function sectionName(agents, key) {
   const short = shortProject(key);
   // Two repositories sharing a last path segment are told apart by full path.
   const clash = agents.some((a) => repoKey(a) !== key && shortProject(repoKey(a)) === short);
-  const name = key === "" ? "no repository recorded" : clash ? key : short;
+  return key === "" ? "no repository recorded" : clash ? key : short;
+}
+
+function sectionLabel(agents, i, width, colours = {}) {
+  const key = repoKey(agents[i]);
+  const name = sectionName(agents, key);
   const n = agents.filter((a) => repoKey(a) === key).length;
   const text = `── ${name} `;
   const tail = `${n} agent${n === 1 ? "" : "s"} `;
-  return white(text) + dim(tail + "─".repeat(Math.max(2, width - text.length - tail.length)));
+  const line = "─".repeat(Math.max(2, width - text.length - tail.length));
+  // The repository's own colour paints its title and its line; the count keeps
+  // its dim colour either way.
+  const code = BAR_SGR.get(colours[repoColourKey(key)]);
+  if (!code) return white(text) + dim(tail + line);
+  const paint = sgr(code);
+  return paint(text) + dim(tail) + paint(line);
 }
 
 // --- the captain's bar colour per agent -----------------------------------------
@@ -2043,6 +2115,24 @@ export const BAR_COLOURS = [
   ["magenta", "35"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
+// A repository's colour, chosen with `C`, is saved in the same file under
+// `repo:<project>`. A task id cannot contain `:` (fm_task_id_path_safe in
+// bin/fm-pr-lib.sh), so the two kinds of key can never clash, and a file from
+// before repository colours is read unchanged.
+export const repoColourKey = (project) => `repo:${project}`;
+// The bar an agent wears: its own colour, else its repository's.
+export const barColourOf = (colours, a) => colours[a.id] ?? colours[repoColourKey(repoKey(a))];
+// `C` on any agent: the whole section moves to the colour after the
+// repository's own, and the single-agent colours in it are cleared, so a mixed
+// section becomes one colour at once. "" means none.
+export function cycleRepoColour(colours, agents, project) {
+  const key = repoColourKey(project);
+  const next = nextBarColour(colours[key] ?? "");
+  const updated = { ...colours };
+  for (const a of agents) if (repoKey(a) === project) delete updated[a.id];
+  if (next) updated[key] = next; else delete updated[key];
+  return { colours: updated, next };
+}
 // The colour after `cur` in the cycle; after the last one, back to none.
 export function nextBarColour(cur) {
   const i = BAR_COLOURS.findIndex(([n]) => n === cur);
@@ -2082,7 +2172,45 @@ export function saveColours(file, colours) {
   fs.renameSync(tmp, file);
 }
 
+// Measures what every box on the frame needs to show whole, picks the frame's
+// sizes from it (frameSizes), and draws with them.
+const sizesFor = (snap, cols) => frameSizes(groupByRepo(snap.agents ?? []), cols, (a) => {
+  for (const s of rowSteps(a)) stepBox(a, s, 0);
+  ciBox(a, 0);
+  premergeBox(a);
+});
+
 export function render(snap, opts) {
+  const z = sizesFor(snap, opts.cols);
+  return withSizes(z, () => drawFrame(snap, { ...opts, maxGap: z.gap }));
+}
+
+// Where each of an agent's cells sits on this frame, as [start column, width]
+// for every cell index, so a test reads a cell exactly where render() put it.
+// A cell outside the frame's stage window is null.
+export function cellSpans(snap, cols, agent, focus = 0) {
+  const { shape, lay } = frameRow(snap, cols, agent, focus);
+  let x = INDENT;
+  return shape.widths.map((w, i) => {
+    if (i < lay.first || i >= lay.first + lay.count) return null;
+    if (i > lay.first) x += gutterWidth(i, lay.gap, shape);
+    const at = x;
+    x += w;
+    return [at, w];
+  });
+}
+
+// One agent's row shape and layout as render() draws it on this frame, so a
+// test addresses a cell by the frame's own widths rather than the base ones.
+export function frameRow(snap, cols, agent, focus = 0) {
+  const z = sizesFor(snap, cols);
+  return withSizes(z, () => {
+    const shape = rowShape(agent);
+    return { shape, lay: layout(cols, focus, shape, z.gap) };
+  });
+}
+
+function drawFrame(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
     flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
@@ -2094,7 +2222,7 @@ export function render(snap, opts) {
   const pipes = agents.filter(hasPipeline);
   const widest = pipes.reduce((m, a) => (cellCount(a) > cellCount(m) ? a : m), pipes[0] ?? {});
   const widestShape = rowShape(widest);
-  const gapCap = layout(cols, 0, widestShape).gap;
+  const gapCap = layout(cols, 0, widestShape, opts.maxGap).gap;
   const selAgent = agents[sel];
   const selCell = selAgent && hasPipeline(selAgent) ? Math.min(cell, cellCount(selAgent) - 1) : cell;
   const focus = selCell < 0 ? 0 : selCell;
@@ -2166,7 +2294,7 @@ export function render(snap, opts) {
   shown.forEach((a, i) => {
     const n = win.top + i;
     const selected = n === sel;
-    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW));
+    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW, colours));
     // The sentence is resolved per ROW and per CELL rather than handed down as
     // one string, because enter no longer does one thing.
     const c = selected ? selCell : cell;
@@ -2174,7 +2302,7 @@ export function render(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
+    out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
   });
 
   out.push(rule);
@@ -2187,7 +2315,7 @@ export function render(snap, opts) {
         // cell, so this line says only that there are two rather than spelling
         // out cell names a row's own hint states more precisely.
         "up/down agent   left/right stage   enter open worker or PR   " +
-          "c bar colour   r/R refresh   q quit",
+          "c bar colour   C repo colour   r/R refresh   q quit",
       ),
   );
   if (flash) out.push(yellow(flash));
@@ -2262,7 +2390,7 @@ async function main() {
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
         "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
-        "       selected agent's colour and saves it there.\n" +
+        "       selected agent's colour and C its whole repository's, saved there.\n" +
         "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
     );
     return 0;
@@ -2379,6 +2507,7 @@ const KEY = {
   refresh: new Set(["r", "R"]),
   first: new Set(["g", "\x1b[H"]),
   colour: new Set(["c"]),
+  repoColour: new Set(["C"]),
   last: new Set(["G", "\x1b[F"]),
 };
 
@@ -2698,23 +2827,31 @@ function watch(snap0, cols0, rows0, opts) {
     } else setFlash(said || `${a.id}: open command exited 0 without saying what it did`);
   };
 
+  // Applies the change on screen first, then saves it, and says which.
+  const commitColours = (updated, said) => {
+    colours = updated;
+    if (!opts.coloursFile) { setFlash(`${said} (not saved: no --colours-file)`); return; }
+    try {
+      saveColours(opts.coloursFile, colours);
+      setFlash(said);
+    } catch (e) {
+      setFlash(`${said} (not saved: ${e.message})`);
+    }
+  };
   const cycleColour = () => {
     const a = ordered()[sel];
     if (!a?.id) return;
     const next = nextBarColour(colours[a.id] ?? "");
     const updated = { ...colours };
     if (next) updated[a.id] = next; else delete updated[a.id];
-    colours = updated;
-    if (!opts.coloursFile) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: no --colours-file)`);
-      return;
-    }
-    try {
-      saveColours(opts.coloursFile, colours);
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"}`);
-    } catch (e) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: ${e.message})`);
-    }
+    commitColours(updated, `bar colour for ${a.name || a.id}: ${next || "none"}`);
+  };
+  const cycleRepo = () => {
+    const a = ordered()[sel];
+    if (!a) return;
+    const project = repoKey(a);
+    const { colours: updated, next } = cycleRepoColour(colours, snap.agents ?? [], project);
+    commitColours(updated, `repo colour for ${sectionName(ordered(), project)}: ${next || "none"}`);
   };
 
   keyboard.setRawMode(true);
@@ -2732,6 +2869,7 @@ function watch(snap0, cols0, rows0, opts) {
       else if (KEY.right.has(k)) cell = Math.min(lastCell(), cell + 1);
       else if (KEY.left.has(k)) cell = Math.max(-1, Math.min(lastCell(), cell) - 1);
       else if (KEY.colour.has(k)) cycleColour();
+      else if (KEY.repoColour.has(k)) cycleRepo();
       else if (KEY.first.has(k)) sel = 0;
       else if (KEY.last.has(k)) sel = Math.max(0, count() - 1);
       else if (KEY.refresh.has(k)) refresh(true);
