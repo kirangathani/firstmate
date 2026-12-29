@@ -2579,6 +2579,75 @@ node "$TMP_ROOT/repo-colour.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
   fail "C did not colour a repository section as the captain asked"
 pass "C colours a whole section, title and line, clears its single colours, and a later agent wears it"
 
+# --- a wide terminal: boxes grow, then arrows ----------------------------------
+#
+# The captain's 2026-12-29 ask, for a terminal zoomed out with ctrl and minus:
+# first no text is cut, then the arrows lengthen evenly toward the right edge,
+# within a stated limit; a terminal without columns to spare is drawn as today.
+cat >"$TMP_ROOT/wide.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const { render, cellSpans, rowShape, layout, MAX_GAP, MAX_BOX } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status, d = 70000) => ({ step, status, findings: 0, duration_ms: d });
+const agent = (id, project, names, extra = {}) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: "https://github.com/o/r/pull/173", number: 173 }, collection: { ok: true, reason: "" },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...names.map((s) => st(s, s === "review" ? "running" : "completed"))],
+  active_steps: [{ step: "review", status: "running", active_ms: 179000, active_for: "2m59s" }], plan: [],
+  ci: { collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 5, failed: 0, pending: 3, skipped: 0, excused: 0 },
+  ...extra,
+});
+const LONG = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const SHORT = "intent rebase review test document lint push pr ci".split(" ");
+const a1 = agent("long-a1", "/p/eln", LONG), a2 = agent("short-a2", "/p/fm", SHORT);
+const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
+const boxRows = (f, id) => { const h = f.findIndex((l) => l.includes(` ${id}`)); return f.slice(h + 1, h + 6); };
+for (const cols of [80, 120, 143, 200, 300]) {
+  const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
+  const f = raw.map(plain);
+  if (f.some((l) => l.length > cols)) say(`${cols}: a line is wider than the terminal`);
+  const sz = T.frameRow(snap, cols, a1);
+  // The two rows' boxes sit in the same columns, the short row's ending early.
+  const s1 = cellSpans(snap, cols, a1).filter(Boolean), s2 = cellSpans(snap, cols, a2).filter(Boolean);
+  const firstSteps = s2.slice(0, Math.min(s1.length, s2.length) - 2);
+  firstSteps.forEach(([x], i) => { if (s1[i][0] !== x) say(`${cols}: box ${i} is in column ${x} on one row and ${s1[i][0]} on the other`); });
+  if (cols <= 143) {
+    // No room to spare at full spacing: today's widths and today's spacing.
+    const today = layout(cols, 0, rowShape(a1));
+    if (JSON.stringify(sz.shape.widths) !== JSON.stringify(rowShape(a1).widths)) say(`${cols}: the boxes changed width`);
+    if (sz.lay.gap !== today.gap || sz.lay.first !== today.first || sz.lay.count !== today.count) say(`${cols}: the spacing or stage window changed`);
+  } else {
+    // Room to spare: every box label is whole, then the arrows are longer.
+    for (const id of [a1.id, a2.id]) {
+      const rows = boxRows(f, id);
+      if (rows.some((l) => l.includes("…"))) say(`${cols}: ${id} still cuts text in its boxes: ${rows.find((l) => l.includes("…"))}`);
+    }
+    if (!f.some((l) => l.includes("│screenshots│"))) say(`${cols}: screenshots is not whole`);
+    if (sz.lay.gap > MAX_GAP) say(`${cols}: an arrow passed its limit: ${sz.lay.gap}`);
+    if (Math.max(...sz.shape.widths) > MAX_BOX + 2) say(`${cols}: a box passed its limit`);
+    // The PR number still rides its arrow, and the running stage keeps its band.
+    if (!f.some((l) => /#173/.test(l))) say(`${cols}: the PR number left its arrow`);
+    if (!raw.some((l) => l.includes("▶"))) say(`${cols}: the running stage lost its band`);
+  }
+  if (cols === 200) {
+    // The arrows lengthen until the row reaches the right edge: within one
+    // column per arrow of it, since every arrow grows by the same amount.
+    const end = Math.max(...s1.map(([x, w]) => x + w));
+    if (cols - end > s1.length) say(`200: the long row stops ${cols - end} columns short of the edge`);
+  }
+  // Boxes first: at 200 they take the spare columns; at 300 the arrows have
+  // grown to their limit and the rest of the width is left empty.
+  if (cols === 300 && sz.lay.gap !== MAX_GAP) say(`300: the arrows stopped short of their limit: ${sz.lay.gap}`);
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/wide.mjs" "$TUI" </dev/null || fail "a wide terminal did not grow the boxes and then the arrows"
+pass "a wide terminal grows each box until its text is whole, then lengthens the arrows to a limit, and a narrow one is unchanged"
+
 # --- catching up with main, and who runs each stage --------------------------
 #
 # The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its

@@ -112,6 +112,15 @@ Width is recovered without ever cutting a box in half, in this order:
 1. tighten the arrow gutter, 5 to 3 to 1 columns, until all the cells fit - this alone fits the whole pipeline into 125 columns;
 2. only if the tightest spacing still overflows, draw a contiguous window of whole cells and name it in the header (`stages 1-6 of 10`), with left/right moving the window.
 
+A terminal wider than the full spacing needs, typically one the captain has zoomed out with ctrl and minus, spends its spare columns in the opposite order, as he asked on 2026-12-29:
+
+1. each kind of box (stage, GITHUB CI, pre-merge) grows, one width per kind for the whole frame so every agent's boxes stay in the same columns, until no label or detail line in it is cut - `screenshots` rather than `screensh…`;
+2. then every arrow lengthens by the same amount toward the right edge, which also gives the who and model names under the boxes the room they flow into.
+
+A box grows to at most `MAX_BOX` (24) columns and an arrow to at most `MAX_GAP` (12), both in `bin/fm-flow-tui.mjs`, so a very wide window leaves its last columns empty rather than spreading a row too thin to follow.
+`frameSizes()` measures the text every box on the frame holds at today's widths and picks the sizes from it, so a terminal with no columns to spare at full spacing draws exactly the frame it always did.
+The watch loop reads the terminal's size on every repaint, so a zoom or resize takes effect within one animation tick, with no key press; `tests/fm-flow-tui-pty.test.sh` resizes a live viewer from 120 to 250 columns and back.
+
 The header itself drops segments by stated priority rather than being clipped from the right, because the rightmost segment is the data age and that is the one fact the view exists to keep honest.
 
 ### Text that does not fit says so

@@ -617,3 +617,82 @@ assert_contains "$(printf '%s\n' "$out" | strip)" "repo colour for alpha: red (n
 assert_contains "$out" $'\x1b[31m── alpha ' "the colour did not change on screen when it could not be saved"
 [ "$(jq -c . "$CF")" = '{}' ] || fail "an unwritable file was changed: $(cat "$CF")"
 pass "a colours file that cannot be written leaves the colour on screen and says it was not saved"
+
+# --- a zoom or resize redraws at the new width at once -------------------------
+#
+# The captain zooms the terminal out (ctrl and minus) to see more: the frame
+# must follow the new size with no key press. At 120 columns an eleven-stage
+# row has no room to spare and is drawn as it always was, `screensh…` cut; at
+# 250 the box grows to its whole label and the arrows lengthen; back at 120 it
+# is cut again.
+cat >"$TMP_ROOT/resize.py" <<'PY'
+"""Run the viewer on a pty, resize it twice, print each size's screen.
+
+argv: <snapshot-file> <tui>. No key is sent between sizes.
+"""
+import fcntl, os, pty, re, select, struct, sys, termios, time
+
+snap, tui = sys.argv[1:3]
+pid, fd = pty.fork()
+if pid == 0:
+    os.dup2(os.open(snap, os.O_RDONLY), 0)
+    os.environ["TERM"] = "xterm-256color"
+    os.execvp("node", ["node", tui, "--watch", "--tick", "0"])
+def size(cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 60, cols, 0, 0))
+seen = b""
+def pump(secs):
+    global seen
+    end = time.time() + secs
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            seen += chunk
+size(120)
+pump(3)
+marks = []
+for cols in (250, 120):
+    marks.append(len(seen))
+    size(cols)
+    pump(1.5)
+marks.append(len(seen))
+os.write(fd, b"q")
+pump(0.5)
+try:
+    os.kill(pid, 9)
+except ProcessLookupError:
+    pass
+os.waitpid(pid, 0)
+for i, b in enumerate(marks):
+    # The screen as each size left it: the last write to each row wins. The
+    # marks are byte offsets, so the bytes are cut before they are decoded.
+    text = seen[:b].decode("utf8", "replace")
+    screen = {}
+    for m in re.finditer(r"\x1b\[(\d+);1H(.*?)(?=\x1b\[K)", text, re.S):
+        screen[int(m.group(1))] = m.group(2)
+    rows = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", screen[r]) for r in sorted(screen)]
+    print(f"=== size {i}")
+    print("\n".join(rows))
+PY
+st() { jq -n --arg s "$1" --arg st "$2" '{step:$s,status:$st,findings:0,duration_ms:70000}'; }
+WIDE_STEPS=$(for s in intent rebase lint test review screenshots document push pr ci; do st "$s" completed; done | jq -s '[{step:"building",status:"completed",findings:0,duration_ms:60000}] + .')
+WIDE=$(snapshot "[$(jq -n --argjson steps "$WIDE_STEPS" '{
+  id:"wide-a1", branch:"fm/wide-a1", project:"/p/eln", worktree:"/wt", window:"eln:fm-wide-a1",
+  kind:"ship", mode:"no-mistakes", pipeline:true, endpoint_alive:true, agent_alive:"alive",
+  pr:{url:null,number:null}, collection:{ok:true,reason:""},
+  run:{present:true,id:"01K",status:"running"}, steps:$steps, active_steps:[], plan:[],
+  ci:{collection:{ok:false,reason:"skipped"},checks:[],total:0,passed:0,failed:0,pending:0}}')]")
+out=$(python3 "$TMP_ROOT/resize.py" "$WIDE" "$TUI" 2>/dev/null)
+part() { printf '%s\n' "$out" | awk -v n="=== size $1" '$0 == n {on = 1; next} /^=== size/ {on = 0} on'; }
+assert_contains "$(part 0)" "screensh…" "at 120 columns the frame was not drawn as it always was"
+assert_contains "$(part 1)" "│screenshots│" "a resize to 250 columns did not grow the box to its whole label"
+assert_not_contains "$(part 1)" "screensh…" "a resize to 250 columns left the label cut"
+assert_contains "$(part 1)" "─────────→" "a resize to 250 columns did not lengthen the arrows"
+assert_contains "$(part 2)" "screensh…" "a resize back to 120 columns did not return to the narrow frame"
+pass "a resize redraws at the new width with no key press, wide and back again"
