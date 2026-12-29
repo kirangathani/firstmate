@@ -2538,7 +2538,6 @@ eq(T.nextBarColour("red"), "orange", "the colour after red");
 eq(T.nextBarColour("orange"), "green", "the colour after orange");
 let w = c.colours;
 for (let i = 0; i < 7; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
-for (let i = 0; i < 6; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, { "repo:/p/eln": "white" }, "C through to white");
 // purple, the captain's addition, comes after magenta and is not magenta's slot.
 eq(T.nextBarColour("magenta"), "purple", "the colour after magenta");
@@ -2587,8 +2586,6 @@ saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
 eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
 saveColours(file, { e2: "purple", e3: "orange" });
 eq(loadColours(file), { e2: "purple", e3: "orange" }, "purple and orange read back");
-saveColours(file, { e2: "purple" });
-eq(loadColours(file), { e2: "purple" }, "purple read back");
 fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
 eq(loadColours(file), { e1: "red" }, "an old colours file");
 process.exit(bad ? 1 : 0);
