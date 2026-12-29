@@ -101,3 +101,38 @@ It is composed because no run on this machine has stopped that way: the outcome 
 | the test row's file and name | [F] the override example in `33677d6d:docs/src/content/docs/concepts/main-tests.md` |
 
 The handling under test copies the `old_main_tests` and `help` blocks verbatim, so it does not depend on the quoting inside them.
+
+## A merge conflict with main, and the Merge step's merge commit
+
+[F] Every fixture in this section is real stdout, captured 2026-12-29 from no-mistakes built from `kirangathani/no-mistakes@458dff5b`, the commit the installed `no-mistakes version v1.85.2-30-g458dff5b (458dff5b)` reports.
+[F] It ran in that revision's own e2e harness (`internal/e2e`, build tag `e2e`), which gives every case its own temporary `NM_HOME`, daemon, bare upstream and the repository's fake agent, so the shared daemon was never contacted.
+[F] Each command was `no-mistakes axi run --intent capture --wait 90s` or `no-mistakes axi status`, run in a worktree on branch `fm/captask`; only stdout was kept.
+[F] Two substitutions were made and nothing else: the branch `fm/captask` became this suite's `fm/eln-drop-variables-w7`, and the harness's random upstream path became `/tmp/nm-e2e-UPSTREAM/upstream.git`.
+
+| Fixture | Case |
+| --- | --- |
+| `axi-drive-base-merge-conflict.toon` | the drive (exit 1) of a branch and a moved `main` that both changed the same line of `shared.txt` |
+| `axi-status-base-merge-conflict.toon` | the status read after it: `outcome: BASE_MERGE_CONFLICT`, `base_merge_conflicts`, `help[4]` |
+| `axi-status-base-merge-conflict-again.toon` | the status after the worker merged and resolved that conflict, the next run passed, `main` changed the same line again and a new commit was run: a second conflict on a new run |
+| `axi-drive-merge-commit-not-taken.toon` | the drive (exit 0) of a run whose Merge step merged a moved `main` cleanly and parked at a review gate, with the worktree made dirty while the review ran: `merge_commit: status: not_taken` with its `reason` and `next` |
+| `axi-status-merge-commit-gate.toon` | the status read after it; it carries no `merge_commit` field |
+| `axi-drive-merge-commit-taken.toon` | the same case with a clean worktree: `merge_commit: status: taken`, the worktree's head now that merge commit |
+| `axi-status-merge-commit-taken-gate.toon` | the status read after it |
+
+## The PR text
+
+[F] Every fixture in this section is real stdout, captured 2026-12-29 the same way and from the same build as the section above.
+[F] The case is that revision's Gitea e2e journey (`internal/e2e/gitea_provider_test.go`'s setup: a git URL rewrite and the fake `tea`), so the PR step really runs; every `axi run` passed `--pr-text-author coding-agent`, the global config adds only `gate_reconcile_interval: "3s"`, and the fake agent's Document turn is delayed 3 s so the request is seen while Document runs.
+[F] The same two substitutions as above were made and nothing else; `gitea.example.com` is the harness's own placeholder host.
+
+| Fixture | Case |
+| --- | --- |
+| `axi-drive-pr-text-request.toon` | the drive (exit 0) returning as Document starts: `status: running`, `document,running`, `pr_text_request` and `help[3]` |
+| `axi-status-pr-text-request.toon` | the status read right after it, carrying the same request |
+| `axi-status-pr-text-wait.toon` | the status 8 s later with no text sent: the PR step parked on a gate whose one finding is `pr-text` |
+| `axi-drive-pr-text-wait.toon` | a drive at that point: the same gate, with `pr_text_request` |
+| `axi-pr-text-refused.toon` | `axi pr-text` (exit 1) with a body lacking `## What Changed` |
+| `axi-pr-text-accepted.toon` | `axi pr-text` (exit 0) with a valid title and body |
+| `axi-status-pr-text-passed.toon` | the status 15 s after acceptance: the run passed with its PR |
+| `axi-drive-pr-text-passed.toon` | a drive after that; it started a new run on the same head, so it is kept as evidence only |
+| `axi-drive-pr-text-author-conflict.toon` | the drive (exit 2) of `axi run --pr-text-author coding-agent` against an active run started without the flag, in the review-gate case of the section above |

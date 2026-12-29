@@ -913,6 +913,10 @@ if [ "$HAVE_RUN" = 1 ]; then
         checks-passed) RUN_STATE="done"; RUN_DETAIL="checks green: PR ready for review" ;;
         failed)        RUN_STATE=failed; RUN_DETAIL="run failed" ;;
         cancelled)     RUN_STATE=failed; RUN_DETAIL="run cancelled" ;;
+        # The run handed its last step to the worker (bin/fm-nm-attach.sh's
+        # header): nothing is broken, the worker owes the next attach.
+        BASE_MERGE_CONFLICT|OLD_MAIN_TESTS_ONLY)
+                       RUN_STATE=parked; RUN_DETAIL="stopped with $outcome: the worker's to settle and re-attach" ;;
         *)             RUN_STATE=unknown; RUN_DETAIL="outcome: $outcome" ;;
       esac
     elif [ -n "$awaiting" ] || [ "$status" = awaiting_approval ] || [ "$status" = fix_review ] || [ -n "$gate_status" ] || [ "$has_gate" = 1 ]; then
@@ -927,8 +931,18 @@ if [ "$HAVE_RUN" = 1 ]; then
       RUN_DETAIL="parked at $gate"
       fcount=$(nm_gate_findings_count)
       [ -n "$fcount" ] && RUN_DETAIL="$RUN_DETAIL: $fcount finding(s)"
+      # A PR step parked only on the worker's PR text (bin/fm-nm-attach.sh's
+      # THE PR TEXT) owes nobody a decision and has no timeout, so it reads as
+      # working: that is what lets the stalled-run alarm see a worker that never
+      # answers.
+      if [ "$fcount" = 1 ] && printf '%s\n' "$RUN_OUT" | grep -q '^    pr-text,'; then
+        RUN_STATE=working
+        RUN_DETAIL="waiting for the worker's PR text (PR_TEXT_REQUESTED)"
+      fi
       qcount=$(nm_review_question_count)
-      if [ -n "$qcount" ]; then
+      if [ "$RUN_STATE" = working ]; then
+        :
+      elif [ -n "$qcount" ]; then
         RUN_DETAIL="$RUN_DETAIL (waiting on answers: $qcount review question(s) for the captain)"
       elif printf '%s\n' "$RUN_OUT" | grep -q 'ask-user'; then
         RUN_DETAIL="$RUN_DETAIL (ask-user: captain decision)"
