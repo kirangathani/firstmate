@@ -1239,6 +1239,7 @@ The viewer was run exactly as `bin/fm-flow.sh` runs it, in a private tmux server
 | GitHub's saved answer changes | that change on screen | not separable | 1.3 to 2.9 s |
 
 A frame that landed before this said `updated 28s ago` the moment it appeared, because its age runs from the collector's start.
+Re-measured the same way after #173, whose `frameSizes` draws every box twice: 7 workers at load 13, first frame 1.3 s, `r` to the new frame 1.4 and 1.7 s, the collector 1.1 to 1.7 s, and one frame 4.7 ms to draw at 200 or 300 columns.
 
 One refresh, with `gh` and `no-mistakes` timed by wrappers on `PATH`:
 

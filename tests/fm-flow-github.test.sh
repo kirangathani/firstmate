@@ -154,7 +154,7 @@ if pid == 0:
 t0 = time.time()
 keys = sorted((float(p.split(":")[0]), p.split(":")[1]) for p in plan.split(",") if p)
 seen, events, sent = b"", {}, []
-watch = [b"fleet pipeline", b"localrun2", b"GitHub not read yet"]
+watch = [b"crowsnest", b"localrun2", b"GitHub not read yet"]
 while time.time() - t0 < float(secs):
     while keys and time.time() - t0 >= keys[0][0]:
         os.write(fd, keys[0][1].encode()); sent.append([keys[0][1], time.time() - t0]); keys.pop(0)
@@ -197,7 +197,7 @@ test_the_screen_never_waits_for_a_10s_github_read() {
   python3 "$TMP_ROOT/drive.py" "$TMP_ROOT/first.json" "$TUI" "$TMP_ROOT/r1.json" 6 "2.0:r" -- \
     --refresh-cmd "$TMP_ROOT/collector.sh" --refresh-ms 60000 --pr-facts "$VSTATE" 2>/dev/null
   res="$TMP_ROOT/r1.json"
-  jq -e '.events["fleet pipeline"] != null' "$res" >/dev/null || fail "the view never drew"
+  jq -e '.events["crowsnest"] != null' "$res" >/dev/null || fail "the view never drew"
   key_at=$(jq -r '.sent[0][1]' "$res")
   shown=$(jq -r '.events.localrun2 // empty' "$res")
   [ -n "$shown" ] || fail "the local refresh r asked for never reached the screen while GitHub was answering slowly"

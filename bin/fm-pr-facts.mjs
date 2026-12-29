@@ -363,6 +363,7 @@ export function registerTargets(stateDir, targets) {
 
 function takeLock(lock) {
   try {
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
     fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
     return true;
   } catch { /* held */ }
