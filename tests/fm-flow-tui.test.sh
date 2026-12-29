@@ -1252,14 +1252,15 @@ const rowsFor = (a) => {
 const { words, times } = rowsFor(agent);
 const at = (key) => STEPS.findIndex((s) => s.key === key);
 
-// The word line is unchanged: the elapsed is added BESIDE what the captain
-// already reads, never in place of it.
-if (words[at("test")] !== "running") say(`live step lost its word: "${words[at("test")]}"`);
+// A live step states its elapsed on the first line, where the word `running`
+// used to be (removed 2026-12-29: the moving band says it), and its second line
+// is empty. A parked step keeps its word, with the elapsed beneath it.
+if (words[at("test")] !== dur(RUNNING_MS)) {
+  say(`live step shows "${words[at("test")]}" on its first line, want "${dur(RUNNING_MS)}"`);
+}
+if (times[at("test")] !== "") say(`live step kept a second line: "${times[at("test")]}"`);
 if (words[at("review")] !== "6 find") say(`parked step lost its findings: "${words[at("review")]}"`);
 
-if (times[at("test")] !== dur(RUNNING_MS)) {
-  say(`live step shows "${times[at("test")]}" under running, want "${dur(RUNNING_MS)}"`);
-}
 if (times[at("review")] !== dur(PARKED_MS)) {
   say(`parked step shows "${times[at("review")]}" under its findings, want "${dur(PARKED_MS)}"`);
 }
@@ -1271,7 +1272,7 @@ if (times[at("intent")] !== "") say(`a finished step repeated its duration: "${t
 if (times[at("document")] !== "") say(`a pending step invented an elapsed: "${times[at("document")]}"`);
 
 // A live step whose run states no elapsed says nothing rather than guessing.
-const brow = rowsFor({ ...agent, active_steps: [] }).times[at("test")];
+const brow = rowsFor({ ...agent, active_steps: [] }).words[at("test")];
 if (brow !== "") say(`a live step with no stated elapsed invented one: "${brow}"`);
 
 // The GITHUB CI cell is the pipeline's LONGEST wait, so it counts up exactly
@@ -1293,9 +1294,8 @@ const ciAgent = (over) => ({
 });
 
 const running = rowsFor(ciAgent({}));
-if (running.words[CI] !== "3/11 running") say(`CI lost its word: "${running.words[CI]}"`);
-if (running.times[CI] !== dur(CI_MS)) {
-  say(`running CI shows "${running.times[CI]}" under its word, want "${dur(CI_MS)}"`);
+if (running.words[CI] !== `3/11  ${dur(CI_MS)}`) {
+  say(`running CI shows "${running.words[CI]}", want its count beside "${dur(CI_MS)}"`);
 }
 
 // A CI stage that is NOT running is not counting, and an elapsed under a state
@@ -1311,8 +1311,8 @@ if (parked.times[CI] !== "") say(`a CI stage that is not running invented an ela
 
 // Nor does a cell drawn `unknown` because the fleet no longer believes its
 // worker is alive: it looks live, but nothing is counting behind it.
-const dead = rowsFor(ciAgent({ endpoint_alive: false })).times[CI];
-if (dead !== "") say(`a CI cell whose worker is gone kept counting: "${dead}"`);
+const dead = rowsFor(ciAgent({ endpoint_alive: false })).words[CI];
+if (dead !== "3/11 so far") say(`a CI cell whose worker is gone kept counting: "${dead}"`);
 
 process.exit(bad ? 1 : 0);
 JS
@@ -1474,11 +1474,11 @@ const offsets = [];
   let x = 2;
   for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
 }
-// head, top, mid, bot, timer, timer2, model, effort, facts.
+// head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
 const cells = (row) => CELL_WIDTHS
   .slice(lay.first, lay.first + lay.count)
   .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
-console.log(JSON.stringify({ model: cells(6), effort: cells(7) }));
+console.log(JSON.stringify({ model: cells(7), effort: cells(8) }));
 JS
 
 labels() {  # <agents-json> [cols]
@@ -1527,18 +1527,21 @@ $out"
 pass "the building cell names the model the worker itself runs on"
 
 # A pipeline step's label is the model the RUN launched for it, never the
-# worker's. This agent's worker is on fable and its review agent on opus, and
-# the row must say both.
+# worker's. This agent's worker is on fable and its docs agent on opus, and the
+# row must say both. The finished building and intent cells keep theirs: the
+# worker's, and a dash for an intent agent nothing recorded.
 REVIEW=$(model_agent review-b2 \
   '{"harness":"claude","model":"claude-fable-5-1","effort":"xhigh"}' \
   "$(jq -n '[{step:"building",status:"completed",findings:0,duration_ms:60000},
              {step:"intent",status:"completed",findings:0,duration_ms:22},
              {step:"rebase",status:"completed",findings:0,duration_ms:4400},
-             {step:"review",status:"running",findings:0,duration_ms:0}]')" \
-  '[{"step":"review","status":"running","active_ms":600000,"model":"claude-opus-5","effort":"high"}]')
+             {step:"review",status:"completed",findings:0,duration_ms:500},
+             {step:"test",status:"completed",findings:0,duration_ms:500},
+             {step:"document",status:"running",findings:0,duration_ms:0}]')" \
+  '[{"step":"document","status":"running","active_ms":600000,"model":"claude-opus-5","effort":"high"}]')
 out=$(labels "[$REVIEW]")
-[ "$out" = "$(label_rows 3:'opus 5' -- 3:high)" ] ||
-  fail "a running review step did not carry the model the run launched for it:
+[ "$out" = "$(label_rows 0:'fable 5.1' 1:- 5:'opus 5' -- 0:xhigh 5:high)" ] ||
+  fail "a running docs step did not carry the model the run launched for it:
 $out"
 pass "a pipeline step names the model the run launched for that step, not the worker's"
 
@@ -1552,16 +1555,17 @@ out=$(labels "[$UNKNOWN]")
 $out"
 pass "an axis with no machine record behind it renders as a dash"
 
-# A finished cell carries no label at all: the question is about work in
-# progress, and a label on every finished box is six answers to a question
-# nobody is asking beside the one that matters.
+# A finished cell KEEPS its label for the rest of the run, by the captain's
+# order of 2026-12-29. Here nothing recorded the run's own agents, so each agent
+# stage shows a dash for its model rather than a guess, the review - whose kind
+# is not recorded either - names no model, and the code and merge stages none.
 DONE=$(model_agent done-d4 '{"harness":"claude","model":"claude-opus-5","effort":"high"}' \
   "$(steps_all completed | jq '[{step:"building",status:"completed",findings:0,duration_ms:60000}] + .')" '[]')
 out=$(labels "[$DONE]")
-[ "$out" = "$(label_rows -- )" ] ||
-  fail "a row with no active cell drew a label anyway:
+[ "$out" = "$(label_rows 0:'opus 5' 1:- 5:- 7:- -- 0:high)" ] ||
+  fail "a finished row did not keep each stage's label:
 $out"
-pass "a cell that is not the active one carries no model label"
+pass "a finished cell keeps its model label for the rest of the run"
 
 # The label rides the cells, so narrowing the frame moves it with the window
 # rather than cutting it: every drawn label is one whole token.
@@ -1995,10 +1999,15 @@ const rest = (from) => ["test", "document", "lint", "push", "pr", "ci"].slice(fr
 const T = base.agents[0];
 
 // --- case 1: eln-live-body-coedit-b2 at 08:55:50Z ---------------------------
+//
+// That run actually ended `daemon shutting down`, which is now drawn as a
+// restart rather than a failure (case 1b below). The error here is a real
+// failure's own text, the most common one in the captain's database on
+// 2026-12-29, so this case keeps testing what a FAILED run draws.
 const stale = {
   ...T, id: "stale-run", run_number: 1, endpoint_alive: true,
   run: { present: true, id: "01M2GY0VXE7ERKBFP3QACX6PDH", status: "failed",
-         error: "daemon shutting down", head: "ef1d5be5766ad8bb1df5c3b7163aad61e7922175",
+         error: "step review failed: agent review: claude exited: exit status 1: ", head: "ef1d5be5766ad8bb1df5c3b7163aad61e7922175",
          db_updated_epoch: 1789460925, db_age_seconds: 1625 },
   steps: [step("building", "running"), step("intent", "completed", 57), step("rebase", "completed", 5104),
           step("review", "failed", 12014770, 1), ...rest(0)],
@@ -2007,15 +2016,14 @@ const stale = {
 };
 {
   const r = rowsFor(stale);
-  if (r.words[at("building")] !== "running") say(`building is not running again: "${r.words[at("building")]}"`);
-  if (r.times[at("building")] !== dur(1625000)) say(`building does not count since the run ended: "${r.times[at("building")]}"`);
+  if (r.words[at("building")] !== dur(1625000)) say(`building does not count since the run ended: "${r.words[at("building")]}"`);
   if (!r.mid(at("building")).includes("1;92")) say(`no runner band on the building box: ${r.mid(at("building"))}`);
   if (r.words[at("review")] !== "FAIL") say(`the failed step lost its FAIL: "${r.words[at("review")]}"`);
   if (r.mid(at("review")) !== FAILED) say(`the failed box is not the failure colour alone: ${r.mid(at("review"))}`);
   if (r.mid(at("intent")) !== "92") say(`a finished box is not the runner's green: ${r.mid(at("intent"))}`);
   if (r.mid(at("test")) !== "2") say(`a pending box is not dim: ${r.mid(at("test"))}`);
-  if (!r.head.includes("run failed: daemon shutting down")) say(`the head line does not say how the run ended: ${JSON.stringify(r.head)}`);
-  if (!r.headRaw.includes(`\x1b[${FAILED}mrun failed: daemon shutting down`)) say("the run's end is not painted in the failure colour");
+  if (!r.head.includes("run failed: step review failed: agent review: claude exited: exit status 1:")) say(`the head line does not say how the run ended: ${JSON.stringify(r.head)}`);
+  if (!r.headRaw.includes(`\x1b[${FAILED}mrun failed: step review failed: agent review: claude exited: exit status 1:`)) say("the run's end is not painted in the failure colour");
   if (!r.header.includes("0 ready to merge")) say(`header: ${r.header}`);
 }
 // The same run with the worker gone: nothing is building, nothing moves, and
@@ -2026,7 +2034,7 @@ const stale = {
   for (let i = 0; i < CELL_WIDTHS.length; i++) {
     if (r.mid(i).includes("1;92")) say(`a runner band on cell ${i} of a gone worker`);
   }
-  if (!r.head.includes("worker gone") || !r.head.includes("run failed: daemon shutting down")) {
+  if (!r.head.includes("worker gone") || !r.head.includes("run failed: step review failed: agent review: claude exited: exit status 1:")) {
     say(`gone worker's head line lost a fact: ${JSON.stringify(r.head)}`);
   }
 }
@@ -2038,6 +2046,34 @@ const stale = {
   if (r.head.includes("cancelled: cancelled")) say(`the cancelled note repeats itself: ${JSON.stringify(r.head)}`);
   const bare = rowsFor({ ...stale, id: "bare-fail", run: { ...stale.run, error: "" } });
   if (!bare.head.includes("run failed") || bare.head.includes("run failed:")) say(`empty reason: ${JSON.stringify(bare.head)}`);
+}
+
+// --- case 1b: a no-mistakes restart is not a failure -----------------------
+//
+// Installing a new no-mistakes restarts its service, and every run in progress
+// is recorded failed with exactly `daemon shutting down` (59 runs in the
+// captain's database on 2026-12-29). The step it was on is drawn stopped, in no
+// verdict colour, and the head says so in plain words; nothing else changes.
+{
+  const restart = { ...stale, id: "restart-mid", run: { ...stale.run, error: "daemon shutting down" } };
+  const r = rowsFor(restart);
+  if (r.words[at("review")] !== "stopped") say(`a restart-stopped step reads "${r.words[at("review")]}"`);
+  if (r.mid(at("review")) !== "39") say(`a restart-stopped step wears a verdict colour: ${r.mid(at("review"))}`);
+  if (r.head.includes("FAIL") || r.head.includes("run failed")) say(`a restart reads as a failure: ${JSON.stringify(r.head)}`);
+  if (!r.headRaw.includes("\x1b[39mstopped: no-mistakes restarted")) say(`the restart note is not neutral: ${JSON.stringify(r.head)}`);
+  // Matched exactly: a different error that merely mentions the daemon is a
+  // real failure and keeps its FAIL.
+  const crash = rowsFor({ ...stale, id: "crash-run", run: { ...stale.run, error: "daemon crashed during execution" } });
+  if (crash.words[at("review")] !== "FAIL") say(`a crash lost its FAIL: "${crash.words[at("review")]}"`);
+  if (!crash.head.includes("run failed: daemon crashed during execution")) say(`a crash lost its message: ${JSON.stringify(crash.head)}`);
+  // Every step up to the PR finished and only the CI watching was cut off:
+  // GitHub's own checks are the truth from there, so there is no run message.
+  const ciOnly = { ...restart, id: "restart-ci-only",
+    steps: [step("building", "completed", 60000), ...["intent", "rebase", "review", "test", "document", "lint", "push", "pr"]
+      .map((k) => step(k, "completed", 1000)), step("ci", "failed")], active_steps: [] };
+  const rc = rowsFor(ciOnly);
+  if (rc.head.includes("stopped") || rc.head.includes("run failed")) say(`a restart that cut only CI watching carried a run message: ${JSON.stringify(rc.head)}`);
+  if (rc.facts.includes("FAIL")) say("a restart that cut only CI watching reported a failure");
 }
 
 // --- case 2: eln-location-no-project-l3 at 08:59:52Z ------------------------
@@ -2069,11 +2105,12 @@ const expectCI = (a, want, label) => {
   if (ciVerdict(a) !== "superseded") say(`${label}: verdict ${ciVerdict(a)}`);
   return r;
 };
-expectCI(sup({ main_moved: true, new_commits: false }), ["main moved,", "must retest", "", "", ""], "main moved");
-expectCI(sup({ main_moved: false, new_commits: true }), ["new branch", "commit, must", "retest", "", ""], "new commits");
-expectCI(sup({ main_moved: true, new_commits: true }), ["main moved,", "must retest", "new branch", "commit, must", "retest"], "both");
+// Two rows of words: the rows below them say who runs the cell (2026-12-29).
+expectCI(sup({ main_moved: true, new_commits: false }), ["main moved,", "must retest", "GitHub", "", ""], "main moved");
+expectCI(sup({ main_moved: false, new_commits: true }), ["new branch", "commit, retest", "GitHub", "", ""], "new commits");
+expectCI(sup({ main_moved: true, new_commits: true }), ["main moved, new", "commit, retest", "GitHub", "", ""], "both");
 expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy of the repository left to compare" }),
-  ["branch changed,", "must retest", "", "", ""], "unreadable reason");
+  ["branch changed,", "must retest", "GitHub", "", ""], "unreadable reason");
 // The five sentences' rows never spill into the blank row or the facts.
 {
   const r = rowsFor(sup({ main_moved: true, new_commits: true }));
@@ -2129,9 +2166,11 @@ expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy
   };
   const r = rowsFor(midrun);
   if (ciVerdict(midrun) !== "running-failed") say(`a failure beside pending checks read as ${ciVerdict(midrun)}`);
-  if (r.words[CI] !== "7/12 running") say(`the mid-run CI cell says "${r.words[CI]}"`);
-  if (r.times[CI] !== dur(501000)) say(`the mid-run CI cell stopped counting: "${r.times[CI]}"`);
-  if (r.r3[CI] !== "1 fail so far") say(`the failure already in is not stated: "${r.r3[CI]}"`);
+  // The elapsed rides the count, where the word `running` was (2026-12-29),
+  // and the failure already in takes the second row.
+  if (r.words[CI] !== `7/12  ${dur(501000)}`) say(`the mid-run CI cell stopped counting: "${r.words[CI]}"`);
+  if (r.times[CI] !== "1 fail so far") say(`the failure already in is not stated: "${r.times[CI]}"`);
+  if (r.r3[CI] !== "GitHub") say(`the mid-run CI cell does not say who runs it: "${r.r3[CI]}"`);
   if (!r.mid(CI).includes("1;92")) say(`the mid-run CI box lost its runner band: ${r.mid(CI)}`);
   if (r.mid(CI).includes(FAILED)) say(`the mid-run CI box is painted as a finished failure: ${r.mid(CI)}`);
   if (r.words[PRE] !== "") say(`pre-merge asked for the word mid-run: "${r.words[PRE]}"`);
@@ -2154,29 +2193,29 @@ expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy
   if (ciVerdict(finished) !== "failed") say(`a finished red run read as ${ciVerdict(finished)}`);
   if (rf.words[CI] !== "10/12 FAIL") say(`the finished CI cell says "${rf.words[CI]}"`);
   if (rf.mid(CI) !== FAILED) say(`the finished CI box is not the failure colour alone: ${rf.mid(CI)}`);
-  if (rf.r3[CI] !== "") say(`the finished CI cell still counts failures so far: "${rf.r3[CI]}"`);
+  if (rf.times[CI] !== "") say(`the finished CI cell still counts failures so far: "${rf.times[CI]}"`);
 
   // A clean run in progress is untouched: no failure row, and the same
   // counter and band it has always had.
   const clean = { ...midrun, id: "ci-clean", ci: { ...midrun.ci, failed: 0, passed: 8 } };
   const rc2 = rowsFor(clean);
   if (ciVerdict(clean) !== "running") say(`a clean run in progress read as ${ciVerdict(clean)}`);
-  if (rc2.words[CI] !== "8/12 running") say(`a clean mid-run CI cell says "${rc2.words[CI]}"`);
-  if (rc2.r3[CI] !== "") say(`a clean mid-run CI cell invented a failure row: "${rc2.r3[CI]}"`);
+  if (rc2.words[CI] !== `8/12  ${dur(501000)}`) say(`a clean mid-run CI cell says "${rc2.words[CI]}"`);
+  if (rc2.times[CI] !== "") say(`a clean mid-run CI cell invented a failure row: "${rc2.times[CI]}"`);
 
   // A worker that is gone is not counting, whatever the rollup still says, so
   // the mid-run cell loses its band and its elapsed exactly as the clean one
   // already does.
   const gone = rowsFor({ ...midrun, id: "ci-midrun-gone", endpoint_alive: false });
   if (gone.mid(CI).includes("1;92")) say(`a gone worker's mid-run CI box kept the band: ${gone.mid(CI)}`);
-  if (gone.times[CI] !== "") say(`a gone worker's mid-run CI box kept counting: "${gone.times[CI]}"`);
-  if (gone.r3[CI] !== "1 fail so far") say(`a gone worker's mid-run CI box dropped the failure: "${gone.r3[CI]}"`);
+  if (gone.words[CI] !== "7/12 so far") say(`a gone worker's mid-run CI box kept counting: "${gone.words[CI]}"`);
+  if (gone.times[CI] !== "1 fail so far") say(`a gone worker's mid-run CI box dropped the failure: "${gone.times[CI]}"`);
 
   // The widest count the field has to hold, so the row never needs shortening.
   const many = { ...midrun, id: "ci-many-fail",
     ci: { ...midrun.ci, total: 99, passed: 40, failed: 12, pending: 47 } };
   const rm2 = rowsFor(many);
-  if (rm2.r3[CI] !== "12 fail so far") say(`a two-digit failure count did not fit: "${rm2.r3[CI]}"`);
+  if (rm2.times[CI] !== "12 fail so far") say(`a two-digit failure count did not fit: "${rm2.times[CI]}"`);
 }
 
 // --- case 3: a PR that is no longer the captain's to decide -----------------
@@ -2259,6 +2298,7 @@ JS
 node "$TMP_ROOT/verdicts.mjs" "$TUI" "$(snap "[$(agent_with tmpl '[]' '{}')]")" ||
   fail "the ended-run and superseded-CI frames do not draw as the captain ruled"
 pass "an ended run rebuilds with the band and its reason, a superseded CI head is yellow with the captain's sentences, and green means passed on the head that will land"
+pass "a no-mistakes restart is drawn stopped, never FAIL, and says nothing once only CI watching was cut"
 
 # --- the standing upstream wait, on a row with no pipeline -------------------
 #
@@ -2398,9 +2438,9 @@ const labelsOf = (id) => {
   return [...frame[head + 2].matchAll(/[│:]([^│:]*)[│:]/g)].map((m) => m[1].trim()).join(" ");
 };
 const want = {
-  "old-a1": "building intent rebase review test docs lint push+PR GITHUB CI pre-merge",
-  "new-b1": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
-  "pre-a2": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
+  "new-b1": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
   "pre-b2": "building push+PR GITHUB CI pre-merge",
 };
 for (const [id, w] of Object.entries(want)) {
@@ -2410,7 +2450,7 @@ for (const [id, w] of Object.entries(want)) {
 // A skipped stage of a run reads skipped, and an unfamiliar live one runs.
 const nb = frame.findIndex((l) => l.includes(" new-b1"));
 if (!frame[nb + 4].includes("skipped")) say("new-b1's skipped screenshots stage does not read skipped");
-if (!frame[nb + 4].includes("running")) say("new-b1's unfamiliar running stage does not read running");
+if (!frame[nb + 1].includes("▶")) say("new-b1's unfamiliar running stage does not carry the band mark");
 
 // Sections: one label per repository, each agent under its own, wire order kept
 // inside a section.
