@@ -895,10 +895,15 @@ export function stageWho(agent, spec, state) {
 // LLM does the step, green when code does, and the same colour dimmed for a
 // stage that has not run yet. Only the name takes it; model and effort keep
 // cyan and dim, never one of this view's alarm slots.
-const CODE_ROLES = new Set(["deterministic", "GitHub"]);
+// GitHub is the exception, pink - this view's slot 94, which renders pink in
+// the captain's theme - by his ruling of the same day; the GITHUB CI box itself
+// keeps its status colours.
+const CODE_ROLES = new Set(["deterministic"]);
 const dimPurple = sgr(`2;${PURPLE_CODE}`);
 const dimGreen = sgr("2;92");
+const dimPink = sgr("2;94");
 export function rolePaint(name, later) {
+  if (name === "GitHub") return later ? dimPink : blue;
   const code = CODE_ROLES.has(name);
   if (later) return code ? dimGreen : dimPurple;
   return code ? green : purple;

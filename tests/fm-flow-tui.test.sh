@@ -2618,9 +2618,8 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   for (const name of ["crewmate", "intent-controller", "reviewing", "ui-checker", "docs-controller"]) {
     if (!w.raw.includes(`${PURPLE}${name}`)) say(`${name} is not purple`);
   }
-  for (const name of ["deterministic", "GitHub"]) {
-    if (!w.raw.includes(`\x1b[92m${name}`)) say(`${name} is not green`);
-  }
+  if (!w.raw.includes("\x1b[92mdeterministic")) say("deterministic is not green");
+  if (!w.raw.includes("\x1b[94mGitHub")) say("GitHub is not pink");
   if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
