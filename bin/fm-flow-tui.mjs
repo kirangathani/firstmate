@@ -834,7 +834,7 @@ function activeMs(agent, spec) {
 //   building     crewmate, on the worker's own recorded model and effort
 //   intent       intent-controller
 //   merge        crewmate, conflict or not, with no model under it
-//   lint, test   code
+//   lint, test   deterministic (the captain's word for code doing the step)
 //   review       reviewer when one agent reviews, reviewer-council when
 //                several do, as the run's own records say; reviewing, with
 //                no model, while they do not say which
@@ -844,7 +844,7 @@ function activeMs(agent, spec) {
 //                writes the PR text; pr-writer, on its own model, only for a
 //                run whose own records show no-mistakes' agent wrote it
 //   GITHUB CI    GitHub (drawn by ciBox)
-// A stage this view does not know is `agent`. `code`, `GitHub` and merge have
+// A stage this view does not know is `agent`. `deterministic`, `GitHub` and merge have
 // no model or effort. A no-mistakes agent's model, effort and review mode come
 // from the run's own records as the collector read them (`agent.stage_agents`:
 // its step_agents table, else its finished agent_invocations), else, for a
@@ -855,7 +855,7 @@ function activeMs(agent, spec) {
 // says `skipped`.
 const STAGE_WHO = new Map([
   ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "crewmate"],
-  ["lint", "code"], ["test", "code"], ["review", "reviewer"],
+  ["lint", "deterministic"], ["test", "deterministic"], ["review", "reviewer"],
   ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "crewmate"],
 ]);
 // The shorter spelling used ONLY where a cell and the gutter beside it are too
@@ -872,7 +872,7 @@ export function stageWho(agent, spec, state) {
   const keys = spec.folds ?? [spec.key];
   const who = STAGE_WHO.get(spec.key) ?? "agent";
   if (later) return { who, model: "", effort: "", later: true };
-  if (who === "code" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
+  if (who === "deterministic" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
   const byPRWriter = spec.key === "pr" && keys.some((k) => rec[k]);
   if (spec.key === "building" || (spec.key === "pr" && !byPRWriter)) {
     const w = agent?.worker ?? {};
@@ -891,13 +891,21 @@ export function stageWho(agent, spec, state) {
   return { who: named(rec.review?.mode), model: modelShort(model), effort, later: false };
 }
 
-// The three under-rows as [text, painter] pairs. Cyan for who and model and dim
-// for effort, never one of this view's alarm slots: who runs a stage is an
-// identity, never a fault. A name not yet earned - a stage that has not run, a
-// review whose kind is not recorded yet - is dimmed.
+// The role name's colour, by the captain's rule (2026-12-29): purple when an
+// LLM does the step, green when code does, and the same colour dimmed for a
+// stage that has not run yet. Only the name takes it; model and effort keep
+// cyan and dim, never one of this view's alarm slots.
+const CODE_ROLES = new Set(["deterministic", "GitHub"]);
+const dimPurple = sgr(`2;${PURPLE_CODE}`);
+const dimGreen = sgr("2;92");
+export function rolePaint(name, later) {
+  const code = CODE_ROLES.has(name);
+  if (later) return code ? dimGreen : dimPurple;
+  return code ? green : purple;
+}
 function underRows(w) {
   return {
-    who: [w.who, w.later ? dim : cyan],
+    who: [w.who, rolePaint(w.who, w.later)],
     model: [w.model, cyan],
     effort: [w.effort, dim],
   };
@@ -1070,7 +1078,7 @@ export function ciCommit(agent) {
 // cell has is on its two timer rows.
 function ciBox(agent, anim, band = null) {
   const c = ciCell(agent, anim, band);
-  return { ...c, who: ["GitHub", ciVerdict(agent) === "none" ? dim : cyan], model: ["", cyan], effort: ["", dim] };
+  return { model: ["", cyan], ...c, who: ["GitHub", rolePaint("GitHub", ciVerdict(agent) === "none")], effort: ["", dim] };
 }
 
 function ciCell(agent, anim, band = null) {
@@ -1092,9 +1100,12 @@ function ciCell(agent, anim, band = null) {
   // own count on the row below the sentence: this cell is saying who the ball
   // is with, not replacing what it knows about the PR.
   if (upstreamWaitState(agent) === "waiting") {
+    // The sentence takes both timer rows, so the tally it keeps rides the row
+    // under GitHub, which no model ever fills for this cell.
     const [l1 = "", l2 = ""] = wrapWords("action needed from upstream", CIW + 2);
+    const tally = total ? `${passed}/${total} passed` : "";
     const b = box("GITHUB CI", "upstream", CIW, {
-      dashed: true, timer: l1, timer2: l2,
+      dashed: true, timer: l1, timer2: l2, model: [tally, green],
     });
     return {
       ...b,

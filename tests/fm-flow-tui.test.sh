@@ -2611,8 +2611,15 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
 // The rest of the names, and what each carries under it.
 {
   const w = who(rec({ intent: { model: "claude-opus-5", mode: null, effort: null } }));
-  for (const name of ["crewmate", "intent-controller", "code", "ui-checker", "docs-controller", "GitHub"]) {
+  for (const name of ["crewmate", "intent-controller", "deterministic", "ui-checker", "docs-controller", "GitHub"]) {
     if (!w.who.includes(name)) say(`the who row lacks ${name}: ${w.who}`);
+  }
+  // Purple when an LLM does the step, green when code does (2026-12-29).
+  for (const name of ["crewmate", "intent-controller", "reviewing", "ui-checker", "docs-controller"]) {
+    if (!w.raw.includes(`${PURPLE}${name}`)) say(`${name} is not purple`);
+  }
+  for (const name of ["deterministic", "GitHub"]) {
+    if (!w.raw.includes(`\x1b[92m${name}`)) say(`${name} is not green`);
   }
   if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
@@ -2630,7 +2637,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
-  if (!w.raw.includes("\x1b[2mdocs-controller")) say("a stage not yet run is not dimmed");
+  if (!w.raw.includes("\x1b[2;38;5;135mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
 process.exit(bad ? 1 : 0);
