@@ -2658,10 +2658,9 @@ async function watch(snap0, cols0, rows0, opts) {
     if (ghBusy) { ghForce ||= force; return; }
     ghBusy = true;
     try {
-      // At most a second old: a round answered for another caller that
-      // recently is this view's too, and anything older is asked again, so
-      // rounds run every GH_EVERY_MS rather than every two periods.
-      const { facts: f } = await facts.readFacts(opts.prFacts, { maxAge: 1, force });
+      // Fresh while its round started under GH_EVERY_MS ago, whoever asked,
+      // so a second open view shares this round instead of adding its own.
+      const { facts: f } = await facts.readFacts(opts.prFacts, { periodMs: GH_EVERY_MS, force });
       github = f;
       const h = facts.contentHash(f);
       if (h !== ghSeen) { ghSeen = h; refresh(false, true); }

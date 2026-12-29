@@ -407,7 +407,7 @@ async function askGitHub(stateDir, facts, { force, extra, transport }) {
   facts.min_interval_s = rule.s;
   facts.slowed = rule.slowed;
   facts.round = {
-    started: Math.floor(started / 1000), answered: Math.floor(answered / 1000), ok: !!result.ok,
+    started: Math.floor(started / 1000), started_ms: started, answered: Math.floor(answered / 1000), ok: !!result.ok,
     partial: (result.failed ?? 0) > 0, error: result.ok ? "" : result.error, ms: answered - started, aliases: n,
     asked: result.idle ? 0 : 1,
   };
@@ -418,13 +418,19 @@ async function askGitHub(stateDir, facts, { force, extra, transport }) {
 // status is 0 for an answer at most maxAge old from a complete round, 3 for
 // an answer that is older than asked or partial (its round says why), and 4
 // when nothing has ever been read.
+//
+// periodMs is for a caller that reads on a cadence, the fleet view: the answer
+// counts as fresh while the round that produced it started less than about
+// periodMs ago, whoever asked. Two views reading every 3 s therefore share
+// each round rather than each asking on its own phase.
 export async function readFacts(stateDir, { maxAge = 30, force = false, extra = null, transport = null,
-  waitMs = ROUND_TIMEOUT_MS + 2000 } = {}) {
+  waitMs = ROUND_TIMEOUT_MS + 2000, periodMs = 0 } = {}) {
   const { file, lock } = factsPaths(stateDir);
   const stale = (f) => {
-    const age = nowEpoch() - (f.read_epoch || 0);
-    const floor = Math.max(maxAge, f.min_interval_s || 0);
-    return force || !f.read_epoch || age > floor;
+    if (force || !f.read_epoch) return true;
+    if (nowEpoch() - f.read_epoch < (f.min_interval_s || 0)) return false;
+    if (periodMs && f.round?.started_ms) return Date.now() - f.round.started_ms >= periodMs - 250;
+    return nowEpoch() - f.read_epoch > maxAge;
   };
   let facts = loadFacts(file);
   if (stale(facts)) {

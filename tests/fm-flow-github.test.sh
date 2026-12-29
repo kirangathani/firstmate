@@ -234,5 +234,25 @@ test_github_requests_stay_one_per_round() {
   pass "the view asks GitHub once per 3s round, one question per PR, however many PRs there are"
 }
 
+test_two_open_views_share_each_round() {
+  local reqs p1 p2
+  : >"$REQ_LOG"
+  find "$VSTATE" -name '.pr-facts.json' -delete
+  python3 "$TMP_ROOT/drive.py" "$TMP_ROOT/first.json" "$TUI" "$TMP_ROOT/v1.json" 10 "" -- \
+    --refresh-cmd "$TMP_ROOT/collector.sh" --refresh-ms 60000 --pr-facts "$VSTATE" 2>/dev/null &
+  p1=$!
+  sleep 1.5
+  python3 "$TMP_ROOT/drive.py" "$TMP_ROOT/first.json" "$TUI" "$TMP_ROOT/v2.json" 8 "" -- \
+    --refresh-cmd "$TMP_ROOT/collector.sh" --refresh-ms 60000 --pr-facts "$VSTATE" 2>/dev/null &
+  p2=$!
+  wait "$p1" "$p2"
+  reqs=$(wc -l <"$REQ_LOG" | tr -d ' ')
+  printf 'requests in 10s from two views: %s\n' "$reqs"
+  [ "$reqs" -le $((4 * MAX_REQUESTS_PER_ROUND)) ] \
+    || fail "two open views made $reqs GitHub requests in 10s; they did not share the rounds"
+  pass "a second open view shares the first view's rounds instead of adding its own"
+}
+
 test_the_screen_never_waits_for_a_10s_github_read
 test_github_requests_stay_one_per_round
+test_two_open_views_share_each_round
