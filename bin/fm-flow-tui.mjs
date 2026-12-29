@@ -119,7 +119,6 @@ const blue = sgr("94");
 const lilac = sgr("38;5;147");
 // PURPLE, the captain's colour for a branch catching up with main outside a
 // pipeline run (2026-12-29), and the second 256-colour exception for the same
-// reason as lilac: every palette slot already carries a meaning. It is a deeper
 // reason as lilac: every palette slot already carries a meaning. 140 (#af87d7)
 // rather than the neon 135 it started as, by his correction of the same day:
 // his palette is Gruvbox Dark, and a softened purple still reads as purple

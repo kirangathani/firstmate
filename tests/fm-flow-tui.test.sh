@@ -2806,7 +2806,6 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
   if (!w.raw.includes("\x1b[2;38;5;140mdocs-controller")) say("a stage not yet run is not its colour dimmed");
-  if (!w.raw.includes("\x1b[2;38;5;135mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
 process.exit(bad ? 1 : 0);
@@ -2821,7 +2820,6 @@ pass "every stage names who runs it, and the model the run's own records give"
 # pink, separated like every other item.
 HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
 assert_contains "$HDR" $'\x1b[38;5;140mllm' "the colour key lacks llm in purple"
-assert_contains "$HDR" $'\x1b[38;5;135mllm' "the colour key lacks llm in purple"
 assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
 assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"
 assert_not_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key draws github-ci in the skipped blue"
