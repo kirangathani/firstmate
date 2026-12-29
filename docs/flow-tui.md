@@ -351,7 +351,7 @@ The `GITHUB CI` cell turns the same colour with `action needed from upstream` wr
 
 The colour is lilac, `38;5;147`, and it is the ONE value in this view that is not a terminal palette slot - the exception to the colour policy stated at the top of this document.
 Every slot is carrying a meaning already: 94 is failure, skipped and scouting, 95 is unreadable, 96 is identity, 93 is waiting on the captain.
-A second 256-colour value, purple `38;5;140` (#af87d7, softened from a neon `135` to sit with the captain's Gruvbox Dark palette), carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
+Purple, which carries a branch catching up with main and a step an LLM does, is the theme's own slot 35 (#B16286 in the captain's Gruvbox Dark) by his ruling of 2026-12-29, replacing the fixed `38;5;140` (and before it `135`); `config/crowsnest-colours.json` may name a `#RRGGBB` shade instead.
 A sixteen-colour view cannot grow a seventh meaning without one of those becoming ambiguous.
 The exception is narrow on purpose: the token is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change rather than a hue spread through the frame.
 
@@ -461,10 +461,26 @@ A finished step prints its duration.
 A parked step prints its word - `6 find`, `parked`, `2 ask` - on the first row and how long it has been parked on the second, from its own `duration_ms`, which the tool freezes when the step produced its findings.
 A running step prints its elapsed on the FIRST row, where the word `running` used to be: the captain removed that word because the moving band already says it, and the line it freed is the one WHO now takes.
 Its elapsed is `active_ms`, the collector's parse of the tool's own `active_for`, and a running step the run states no elapsed for shows nothing.
-So a frame read without colour or movement still shows which box is under way, a box carrying a moving band - the green one, or the purple catch-up band below - also carries a `▶` mark in its own top border.
+So a frame read without colour or movement still shows which box is under way, a box carrying a moving band - the running one, or the catch-up band below - also carries a `▶` mark in its own top border.
 
 The GITHUB CI cell counts the same way off the same `active_ms`, read through the one function that owns that lookup: `3/11  18h32m` while its checks run, the count beside the elapsed, and `3/11 so far` when no elapsed is stated or the worker is gone.
 It counts only while CI is actually running AND the fleet still believes the worker is alive: an elapsed under a state that is not counting would be the same lie the five check classes exist to prevent.
+
+### Colours by who does the step
+
+`config/crowsnest-colours.json` (docs/configuration.md "Fleet view box colours") chooses between two looks, and with no file the view draws `by-status`, today's look.
+In `by-role`, the captain's rule of 2026-12-29, a finished box and a running one take the colour of who does the step, which is the role name's own colour, so the box and the name under it never disagree: purple for an LLM (building, intent, merge, review, screenshots, docs, push+PR, and a step the run's records show an agent doing), green for code (lint, test), pink for GITHUB CI.
+Only finished and running change.
+Failed, stopped, skipped, waiting, superseded and not-yet-run keep their colours and words in both looks, and pre-merge, which has no doer, keeps its own.
+A branch catching up with main runs its band in the colour of the box it is at, so round GITHUB CI the band and `for old version` are pink, while `merging in main` on the head line stays purple; a captain-chosen bar wears the band's colour while that lasts.
+
+GITHUB CI's border by state, `by-status` / `by-role`, from `tests/fm-flow-tui.test.sh`: no PR dim / dim, not read 95 / 95, failed 94 / 94, running green band / pink band, running with its worker gone 95 / 95, superseded 93 / 93, no checks without authority 95 / 95, passed 92 / 95.
+A failed GITHUB CI (94, #83A598) never wears the passed colour in either look.
+In `by-role` a passed or running GITHUB CI shares slot 95 with the cells that could not be read, so those are told apart by their words - `8/8 passed` against `not read`, `no checks` or `so far` - and by the band, which only a running cell carries.
+
+The band runs round every solid box as a snake, the way it looks round the dashed GITHUB CI box: its first two cells are drawn in heavy line characters (`━ ┃ ┏ ┓ ┗ ┛`) and the rest of its length in light dashes (`╌ ┆`), keeping its speed, direction, length and `▶` mark.
+Only the cells the band covers change, so a box at rest draws today's border, and GITHUB CI keeps its own dashed box.
+The rule that no cell of the trail is darker than its border holds in both looks.
 
 ### Who, model and effort
 
@@ -487,7 +503,7 @@ A stage that has not run yet names who will run it, dimmed, with no model.
 A skipped stage names nobody, because its time line already says `skipped`.
 A stage this view does not know is `agent`.
 
-The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours.
+The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours in `by-status`.
 Only the role name takes these colours: model is cyan and effort dim, never one of this view's alarm slots, because who runs a stage is an identity, never a fault.
 The header line carries the key, `llm`, `deterministic` and `github-ci` in those three colours, in the place the `N unreadable` and `N hidden, worker gone` counts used to be: the captain replaced them on 2026-12-29.
 Those counts stay in the snapshot's own data (`collection`, `omitted`), and an agent that cannot be read still says so on its own block.

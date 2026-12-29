@@ -2651,6 +2651,207 @@ JS
 node "$TMP_ROOT/wide.mjs" "$TUI" </dev/null || fail "a wide terminal did not grow the boxes and then the arrows"
 pass "a wide terminal grows each box until its text is whole, then lengthens the arrows to a limit, and a narrow one is unchanged"
 
+# --- crowsnest colours: by status or by who does the step, and the snake --------
+#
+# The captain's 2026-12-29 order: behind config/crowsnest-colours.json, a
+# finished or running box takes the colour of who does its step - the theme
+# purple (slot 35) for an LLM, green for code, pink (95) for GitHub - while every
+# other state keeps its colour; by-status is today's look; and the band runs
+# round every solid box as a snake, a heavy head and a dashed tail.
+cat >"$TMP_ROOT/crowsnest.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const fs = await import("node:fs");
+const { render, crowsnestStyle, loadCrowsnest, cellSpans, rowSteps, HEAVY, DASHED, SNAKE_HEAD } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const ROLE = crowsnestStyle({ boxes: "by-role" });
+const STATUS = crowsnestStyle({ boxes: "by-status" });
+const st = (step, status) => ({ step, status, findings: status === "fix_review" ? 2 : 0, duration_ms: 70000 });
+const ci = (o = {}) => ({ collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 8, failed: 0,
+  pending: 0, skipped: 0, excused: 0, excused_authority: [], head: "ffdd5353", pr_state: "OPEN", superseded: null, ...o });
+const NAMES = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const agent = (id, statuses = {}, extra = {}) => ({
+  id, branch: `fm/${id}`, project: "/p/eln", worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: "https://github.com/o/r/pull/9", number: 9 }, collection: { ok: true, reason: "" },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...NAMES.map((s) => st(s, statuses[s] ?? "completed"))],
+  active_steps: [], plan: [], ci: ci(), catch_up: { state: "level", reason: "", ahead: 0 },
+  ...extra,
+});
+const draw = (a, style, o = {}) => {
+  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a] };
+  const raw = render(snap, { rows: 60, cols: 160, sel: -1, cell: -1, crowsnest: style, ...o });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(` ${a.id}`));
+  return { raw, frame, head, spans: cellSpans(snap, 160, a) };
+};
+// The SGR codes painting the visible glyphs of one cell on one raw row.
+const paints = (line, [x, w]) => {
+  const out = new Set();
+  let cur = "", col = 0;
+  for (let k = 0; k < line.length;) {
+    const m = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
+    if (m) { cur = m[1] === "0" ? "" : m[1]; k += m[0].length; continue; }
+    const ch = line[k++];
+    if (col >= x && col < x + w && ch !== " " && cur) out.add(cur);
+    col++;
+  }
+  return [...out].sort().join(" ");
+};
+const at = (a, key) => rowSteps(a).findIndex((s) => s.key === key);
+const CI_AT = (a) => rowSteps(a).length;
+// The colour of cell i's label row (its sides and label), which is its border
+// colour when nothing runs round it.
+const mid = (d, i) => paints(d.raw[d.head + 2], d.spans[i]);
+
+// The config: defaults, a hex shade, and every kind of bad value, each of which
+// draws by-status in the theme purple and says why on screen.
+const eq = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) say(`${what}: ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
+eq(crowsnestStyle(undefined), { boxes: "by-status", purple: "35", error: "" }, "no file");
+eq(crowsnestStyle({}), { boxes: "by-status", purple: "35", error: "" }, "an empty object");
+eq(ROLE, { boxes: "by-role", purple: "35", error: "" }, "by-role");
+eq(crowsnestStyle({ boxes: "by-role", llm: "theme" }).purple, "35", "llm theme");
+eq(crowsnestStyle({ llm: "#9A7FB0" }).purple, "38;2;154;127;176", "an llm hex shade");
+for (const [doc, word] of [[{ boxes: "rainbow" }, "rainbow"], [{ boxes: "by-role", llm: "purple" }, "purple"],
+  [{ llm: "#12345" }, "#12345"], [[], "not a JSON object"], [null, "not a JSON object"], [{ boxes: 3 }, "3"]]) {
+  const got = crowsnestStyle(doc);
+  if (got.boxes !== "by-status" || got.purple !== "35" || !got.error.includes(word)) say(`a bad config ${JSON.stringify(doc)} gave ${JSON.stringify(got)}`);
+}
+const dir = fs.mkdtempSync(process.argv[3] + "/cn-");
+eq(loadCrowsnest(dir + "/absent.json"), crowsnestStyle(undefined), "an absent file");
+fs.writeFileSync(dir + "/broken.json", "{not json");
+if (!loadCrowsnest(dir + "/broken.json").error.includes("is not JSON")) say("a broken file did not say so");
+if (!loadCrowsnest(dir).error.includes("could not be read")) say("an unreadable path did not say so");
+fs.writeFileSync(dir + "/role.json", '{"boxes":"by-role"}');
+eq(loadCrowsnest(dir + "/role.json"), ROLE, "a by-role file");
+const shown = draw(agent("cfg-a1"), crowsnestStyle({ boxes: "rainbow" })).frame[0];
+if (!shown.includes('crowsnest colours: unknown boxes "rainbow"; drawing by-status')) say(`the bad value is not named on screen: ${shown}`);
+// by-status with no file is exactly by-status from a file, so today's look.
+const quiet = agent("cfg-a2");
+if (draw(quiet, undefined).raw.join("\n") !== draw(quiet, STATUS).raw.join("\n")) say("no file is not exactly by-status");
+
+// Finished boxes: by-status all green; by-role the doer's colour.
+{
+  const a = agent("done-a1");
+  const s = draw(a, STATUS), r = draw(a, ROLE);
+  for (const k of ["building", "intent", "rebase", "review", "screenshots", "document", "pr"]) {
+    if (mid(s, at(a, k)) !== "92") say(`by-status: finished ${k} is ${mid(s, at(a, k))}, want green`);
+    if (mid(r, at(a, k)) !== "35") say(`by-role: finished ${k} (an LLM's) is ${mid(r, at(a, k))}, want purple`);
+  }
+  for (const k of ["lint", "test"]) if (mid(r, at(a, k)) !== "92") say(`by-role: finished ${k} is ${mid(r, at(a, k))}, want green`);
+  if (mid(s, CI_AT(a)) !== "92") say(`by-status: passed GITHUB CI is ${mid(s, CI_AT(a))}`);
+  if (mid(r, CI_AT(a)) !== "95") say(`by-role: passed GITHUB CI is ${mid(r, CI_AT(a))}, want pink`);
+  // pre-merge has no doer and keeps its colour.
+  if (mid(r, CI_AT(a) + 1) !== mid(s, CI_AT(a) + 1)) say("by-role changed pre-merge");
+}
+// A running box: its band and border take the doer's colour in by-role.
+for (const [key, base, head] of [["review", "35", "1;35"], ["lint", "92", "1;92"]]) {
+  const a = agent(`live-${key}`, { [key]: "running" });
+  const r = draw(a, ROLE), s = draw(a, STATUS);
+  const top = (d) => paints(d.raw[d.head + 1], d.spans[at(a, key)]);
+  if (!top(r).split(" ").includes(head)) say(`by-role: running ${key}'s band lacks ${head}: ${top(r)}`);
+  if (!mid(r, at(a, key)).split(" ").includes(base)) say(`by-role: running ${key} is not ${base}: ${mid(r, at(a, key))}`);
+  if (!top(s).split(" ").includes("1;92")) say(`by-status: running ${key}'s band is not green: ${top(s)}`);
+}
+// Every other state keeps its colour in both modes.
+for (const [status, code] of [["failed", "94"], ["fix_review", "93"], ["skipped", "94"], ["pending", "2"]]) {
+  const a = agent(`keep-${status}`, { review: status });
+  for (const style of [STATUS, ROLE]) {
+    const got = mid(draw(a, style), at(a, "review"));
+    if (got !== code) say(`${style.boxes}: a ${status} review is ${got}, want ${code}`);
+  }
+}
+
+// Every GITHUB CI state, in both modes: the border colour of each, and failed
+// never the colour of passed.
+const CI_STATES = {
+  "no PR": agent("ci-none", {}, { pr: { url: null, number: null }, ci: ci({ total: 0, passed: 0 }) }),
+  "not read": agent("ci-unread", {}, { ci: ci({ collection: { ok: false, reason: "x" } }) }),
+  "failed": agent("ci-failed", {}, { ci: ci({ passed: 7, failed: 1 }) }),
+  "running": agent("ci-running", {}, { ci: ci({ passed: 5, pending: 3 }) }),
+  "running, worker gone": agent("ci-gone", {}, { endpoint_alive: false, ci: ci({ passed: 5, pending: 3 }) }),
+  "superseded": agent("ci-super", {}, { ci: ci({ superseded: { main_moved: true } }) }),
+  "no checks": agent("ci-nochecks", {}, { ci: ci({ total: 0, passed: 0 }) }),
+  "passed": agent("ci-passed"),
+};
+const table = [];
+for (const [name, a] of Object.entries(CI_STATES)) {
+  const s = mid(draw(a, STATUS), CI_AT(a)), r = mid(draw(a, ROLE), CI_AT(a));
+  table.push([name, s, r]);
+}
+console.log("GITHUB CI border by state (by-status / by-role):");
+for (const [n, s, r] of table) console.log(`  ${n}: ${s} / ${r}`);
+const of = (n) => table.find((t) => t[0] === n);
+for (const i of [1, 2]) if (of("failed")[i] === of("passed")[i]) say(`a failed GITHUB CI looks passed in mode ${i}`);
+for (const n of ["no PR", "not read", "failed", "superseded", "no checks", "running, worker gone"]) {
+  if (of(n)[1] !== of(n)[2]) say(`by-role changed the ${n} GITHUB CI: ${of(n)[1]} -> ${of(n)[2]}`);
+}
+if (of("passed")[2] !== "95" || !of("running")[2].split(" ").includes("95")) say("by-role: passed or running GITHUB CI is not pink");
+
+// Catching up with main, by-role: the band takes the colour of its box, the
+// words under GITHUB CI are pink, `merging in main` stays purple, and a chosen
+// bar wears the band's colour.
+{
+  const a = agent("cu-a1", {}, { catch_up: { state: "merging", reason: "", ahead: 0 } });
+  const r = draw(a, ROLE, { colours: { [a.id]: "red" } }), s = draw(a, STATUS, { colours: { [a.id]: "red" } });
+  const top = (d) => paints(d.raw[d.head + 1], d.spans[CI_AT(a)]);
+  if (!top(r).split(" ").includes("1;95")) say(`by-role: the catch-up band round GITHUB CI is not pink: ${top(r)}`);
+  if (!top(s).split(" ").includes("1;35")) say(`by-status: the catch-up band is not purple: ${top(s)}`);
+  if (!r.raw[r.head + 4].includes("\x1b[95mfor old version")) say("by-role: `for old version` is not pink");
+  if (!s.raw[s.head + 4].includes("\x1b[35mfor old version")) say("by-status: `for old version` is not purple");
+  if (!r.raw[r.head].includes("\x1b[35mmerging in main")) say("`merging in main` is not purple in by-role");
+  if (!r.raw[r.head + 1].startsWith("\x1b[95m▌")) say("by-role: the bar does not wear the pink of the band's box");
+  if (!s.raw[s.head + 1].startsWith("\x1b[35m▌")) say("by-status: the bar is not purple while catching up");
+  // Round an unfinished step the band takes that step's doer's colour.
+  for (const [key, want] of [["review", "1;35"], ["lint", "1;92"]]) {
+    const b = agent(`cu-${key}`, { [key]: "pending" }, { catch_up: { state: "merging", reason: "", ahead: 0 } });
+    const d = draw(b, ROLE);
+    const got = paints(d.raw[d.head + 1], d.spans[at(b, key)]);
+    if (!got.split(" ").includes(want)) say(`by-role: the catch-up band round ${key} lacks ${want}: ${got}`);
+  }
+}
+
+// The snake: on a solid box the head is heavy and the tail dashed, every glyph
+// one column wide; at rest the border is today's; the dashed box keeps its own.
+{
+  const a = agent("snake-a1", { review: "running" });
+  const SNAKE = new Set([...HEAVY.values(), ...DASHED.values()]);
+  for (const g of SNAKE) if ([...g].length !== 1 || g.codePointAt(0) < 0x2500 || g.codePointAt(0) > 0x257f) say(`${g} is not a one-column box-drawing glyph`);
+  let heavy = 0, dashed = 0;
+  for (let anim = 0; anim < 30; anim++) {
+    const d = draw(a, STATUS, { anim });
+    const [x, w] = d.spans[at(a, "review")];
+    const box = [1, 2, 3].map((r) => d.frame[d.head + r].slice(x, x + w)).join("");
+    for (const ch of box) { if ([...HEAVY.values()].includes(ch)) heavy++; if ([...DASHED.values()].includes(ch)) dashed++; }
+    const heads = [...box].filter((ch) => [...HEAVY.values()].includes(ch)).length;
+    if (heads > SNAKE_HEAD) say(`frame ${anim}: the head is ${heads} cells, longer than ${SNAKE_HEAD}`);
+    if (!box.includes("▶")) say(`frame ${anim}: the band mark is gone`);
+    // Every other box on the frame is at rest and keeps today's border.
+    d.spans.forEach(([bx, bw], i) => {
+      if (i === at(a, "review")) return;
+      const other = [1, 2, 3].map((r) => d.frame[d.head + r].slice(bx, bx + bw)).join("");
+      if ([...other].some((ch) => SNAKE.has(ch))) say(`frame ${anim}: box ${i} at rest drew a snake glyph`);
+    });
+  }
+  if (!heavy || !dashed) say(`the snake never drew both halves: ${heavy} heavy, ${dashed} dashed`);
+  const c = agent("snake-ci", {}, { ci: ci({ passed: 5, pending: 3 }) });
+  for (let anim = 0; anim < 30; anim++) {
+    const d = draw(c, ROLE, { anim });
+    const [x, w] = d.spans[CI_AT(c)];
+    const box = [1, 2, 3].map((r) => d.frame[d.head + r].slice(x, x + w)).join("");
+    if ([...box].some((ch) => SNAKE.has(ch))) say(`frame ${anim}: the dashed GITHUB CI box drew solid-box snake glyphs`);
+  }
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/crowsnest.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
+  fail "crowsnest colours or the snake drew wrong"
+pass "by-role colours finished and running boxes by who does the step, every other state and by-status keep today's colours"
+pass "a bad crowsnest colours file draws by-status and names the bad value on screen"
+pass "the band runs round a solid box as a snake with a heavy head and a dashed tail, and a box at rest keeps its border"
+
 # --- catching up with main, and who runs each stage --------------------------
 #
 # The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
