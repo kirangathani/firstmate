@@ -15,7 +15,7 @@
 # Non-zero means the branch does not contain the current base, so any CI result
 # on it was measured against a base that no longer exists.
 #
-# WHERE IT RUNS (two places, one predicate - this file owns the predicate):
+# WHERE IT RUNS (three places, one predicate - this file owns the predicate):
 #   IMMEDIATE - bin/fm-fleet-sync.sh, per project, right after that clone's
 #               refresh. That is the exact instant the base MOVES locally, and
 #               the first instant the new base exists here at all, so the answer
@@ -25,6 +25,9 @@
 #               sibling unaddressed is blocked the same way, so the immediate
 #               trigger being missed (an absorbed wake, a skipped refresh)
 #               cannot let the condition survive a whole turn.
+#   VIEW      - bin/fm-flow-snapshot.sh, through --records below, which draws
+#               "behind main" on the fleet view from this answer rather than
+#               asking the question a second time.
 #
 # NO NETWORK, NO WRITES TO ANY CLONE. Every read is a local ref lookup, so the
 # sweep cannot hang a turn end and cannot cross firstmate's project-write
