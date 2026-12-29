@@ -1,0 +1,131 @@
+{
+  "schema": "fm-pr-facts.v1",
+  "read_epoch": 1798514576,
+  "round": {
+    "started": 1798514575,
+    "answered": 1798514576,
+    "ok": true,
+    "partial": false,
+    "error": "",
+    "ms": 1024,
+    "aliases": 1,
+    "asked": 1
+  },
+  "rate": {
+    "limit": 5000,
+    "remaining": 4590,
+    "used": 410,
+    "cost": 1,
+    "reset_epoch": 1798515156
+  },
+  "min_interval_s": 0,
+  "slowed": "",
+  "prs": {
+    "kirangathani/eln#141": {
+      "read_epoch": 1798514576,
+      "hash": "84f989f1fc7b1d58",
+      "error": "",
+      "data": {
+        "number": 141,
+        "statusCheckRollup": [
+          {
+            "__typename": "CheckRun",
+            "name": "parser-path-guard",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:14Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201023862"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "ci-waiver",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:13Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201023456"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "browser (shard 1/2)",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:14Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201023886"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "browser (shard 2/2)",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:14Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201023826"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "ci",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:37Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201148955"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "review-gate",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:35:31Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162201148933"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "browser-report",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:41:50Z",
+            "workflowName": "ci",
+            "detailsUrl": "https://github.com/kirangathani/eln/actions/runs/52434199016/job/162203929414"
+          },
+          {
+            "__typename": "StatusContext",
+            "context": "Vercel",
+            "state": "SUCCESS",
+            "startedAt": "2026-12-29T02:36:19Z",
+            "targetUrl": "https://vercel.com/kirangathanis-projects/eln/EduqsXgay3jWgDh9nuFyMkLo4yJq"
+          },
+          {
+            "__typename": "CheckRun",
+            "name": "Vercel Preview Comments",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-12-29T02:36:19Z",
+            "workflowName": "",
+            "detailsUrl": "https://vercel.com/github"
+          }
+        ],
+        "headRefOid": "23a8d9edc1bcfc4895ea77605e878202b991202d",
+        "headRefName": "fm/eln-bureaucrat-integration",
+        "headRepository": {
+          "name": "eln",
+          "nameWithOwner": "kirangathani/eln"
+        },
+        "headRepositoryOwner": {
+          "login": "kirangathani"
+        },
+        "baseRefName": "main",
+        "baseRefTip": "c03c87869cd922e0fedeb1398c22c7bbddb2049c",
+        "createdAt": "2026-12-28T14:46:19Z",
+        "state": "MERGED",
+        "isDraft": false,
+        "merged": true,
+        "mergeable": "UNKNOWN"
+      }
+    }
+  },
+  "heads": {}
+}
