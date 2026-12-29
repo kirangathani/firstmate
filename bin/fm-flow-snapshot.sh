@@ -213,7 +213,7 @@ run_bounded() {  # <seconds> <command...>
 RUN_INDEX_COLS=''
 run_index_has() {  # <column> -> 0 when the runs table has it
   if [ -z "$RUN_INDEX_COLS" ]; then
-    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" 'PRAGMA table_info(runs);' 2>/dev/null |
+    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|agent_invocations' FROM sqlite_master WHERE type = 'table' AND name = 'agent_invocations';" 2>/dev/null |
       cut -d'|' -f2 | tr '\n' ' ') "
   fi
   case "$RUN_INDEX_COLS" in
@@ -222,7 +222,12 @@ run_index_has() {  # <column> -> 0 when the runs table has it
   return 1
 }
 
-run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<error>" or empty
+# Whether the database has the agent_invocations table, which an older daemon's
+# does not. The column probe above answers it in the same read: it lists the
+# table as a token beside the runs columns.
+run_index_has_invocations() { run_index_has agent_invocations; }
+
+run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<invocations>|<error>" or empty
   [ -f "$NM_DB" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
   # created_at is read as well as updated_at because it is the one machine
@@ -250,6 +255,22 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
   if run_index_has worktree_dir; then
     wt_col="COALESCE(r.worktree_dir, '')"
   fi
+  # Which model each of the run's own agents ran on, and how many reviewers it
+  # used, from its agent_invocations records, in this same statement so the
+  # refresh starts no new process: `<step>=<model>=<reviewers>` per step,
+  # `;`-separated. The model is the step's latest invocation's (SQLite takes a
+  # bare column from the row MAX() picked). Reviewers are the first round's
+  # review-assignment agents when the run used a council, else 1 for a single
+  # review agent, else empty.
+  local inv_col="''"
+  if run_index_has_invocations; then
+    inv_col="COALESCE((SELECT group_concat(step_name || '=' || COALESCE(model, '') || '=' || reviewers, ';') FROM (
+        SELECT a.step_name, a.model, MAX(a.started_at),
+               CASE WHEN SUM(a.purpose = 'review-assignment' AND a.round = 1) > 0
+                      THEN SUM(a.purpose = 'review-assignment' AND a.round = 1)
+                    WHEN SUM(a.purpose = 'review') > 0 THEN 1 ELSE '' END AS reviewers
+          FROM agent_invocations a WHERE a.run_id = r.id GROUP BY a.step_name)), '')"
+  fi
   sqlite3 "file:$NM_DB?mode=ro" \
     "SELECT r.id, r.status, r.updated_at, r.created_at,
             (SELECT COUNT(*) FROM runs c WHERE c.branch = r.branch),
@@ -257,7 +278,7 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
                        WHERE c.branch = r.branch AND c.created_at < r.created_at
                        ORDER BY c.created_at DESC LIMIT 1), 0),
             COALESCE(r.head_sha, ''), $wt_col,
-            COALESCE(p.default_branch, 'main'), COALESCE(r.error, '')
+            COALESCE(p.default_branch, 'main'), $inv_col, COALESCE(r.error, '')
        FROM runs r JOIN repos p ON p.id = r.repo_id
       WHERE r.branch = '$(printf '%s' "$1" | sed "s/'/''/g")'
       ORDER BY r.created_at DESC LIMIT 1;" 2>/dev/null | head -1
@@ -723,6 +744,73 @@ superseded_json() {  # <run-worktree> <ci-head> <run-head> <default-branch> -> j
     '{main_moved:$m, new_commits:$n, reason:""}'
 }
 
+# Whether this task's branch is catching up with main OUTSIDE a pipeline run,
+# and how far it has got. docs/flow-tui.md "Catching up with main" owns the
+# states and what each one draws. Every input is git or firstmate's own record:
+# bin/fm-stale-base.sh --records, the one owner of "is this branch behind main",
+# answers whether the pushed branch and the worker's own copy contain main and
+# whether firstmate has already told the worker to merge it (its
+# acknowledgement). This adds only the two facts that question does not cover,
+# read from the worker's copy without writing to it: whether a merge is in
+# progress there, and whether that copy holds commits the PR does not. The PR's
+# head is GitHub's when the CI read already brought it and the commit is in the
+# local store, otherwise the pushed branch.
+#
+# Asked only of a task with an open PR and no live run; null otherwise. Anything
+# that cannot be read is `unknown` with its reason, never an all-clear.
+catch_up_json() {  # <stale-ok> <stale-file> <id> <worktree> <pr-url> <live-run> <ci-json>
+  local ok=$1 file=$2 id=$3 wt=$4 pr=$5 live=$6 ci=$7 rec status acked pushed head lhb reason
+  local pr_head merging=0 ahead='' state
+  if [ -z "$pr" ] || [ "$live" = 1 ]; then printf 'null'; return; fi
+  case "$(printf '%s' "$ci" | jq -r '.pr_state // ""')" in
+    MERGED|CLOSED|merged|closed) printf 'null'; return ;;
+  esac
+  if [ "$ok" != true ]; then catch_up_unknown "the behind-main check could not run"; return; fi
+  rec=$(awk -F'\t' -v id="$id" '$2 == id { print; exit }' "$file" 2>/dev/null)
+  if [ -z "$rec" ]; then catch_up_unknown "the behind-main check has no answer for this task"; return; fi
+  # bin/fm-stale-base.sh --records never leaves a field empty (a dash is none),
+  # because read collapses consecutive tabs.
+  IFS=$'\t' read -r status _ acked _ pushed head lhb reason <<< "$rec"
+  [ "$pushed" != - ] || pushed=
+  [ "$head" != - ] || head=
+  case "$status" in
+    unknown) catch_up_unknown "$reason"; return ;;
+    unpushed) catch_up_unknown "the PR's branch is not in the local copy"; return ;;
+    behind|level) ;;
+    *) catch_up_unknown "the behind-main check gave an answer this view does not know"; return ;;
+  esac
+  if [ -z "$head" ] || [ -z "$pushed" ] || [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    catch_up_unknown "the worker's copy cannot be read"; return
+  fi
+  git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && merging=1
+  pr_head=$(printf '%s' "$ci" | jq -r '.head // ""')
+  if [ -z "$pr_head" ] || ! git -C "$wt" cat-file -e "$pr_head^{commit}" 2>/dev/null; then
+    pr_head=$pushed
+  fi
+  if [ "$head" = "$pr_head" ] || git -C "$wt" merge-base --is-ancestor "$head" "$pr_head" 2>/dev/null; then
+    ahead=0
+  else
+    ahead=$(git -C "$wt" rev-list --count "$pr_head..$head" 2>/dev/null) || ahead=
+  fi
+  case "$ahead" in ''|*[!0-9]*) catch_up_unknown "the worker's copy could not be compared with the PR"; return ;; esac
+  if [ "$status" = behind ]; then
+    if [ "$merging" = 1 ]; then state=merging
+    elif [ "$lhb" = 1 ]; then state=merged
+    elif [ "$lhb" != 0 ]; then catch_up_unknown "the worker's copy could not be compared with main"; return
+    elif [ "$acked" = 1 ]; then state=merging
+    else state=behind
+    fi
+  elif [ "$merging" = 1 ]; then state=merging
+  elif [ "$ahead" -gt 0 ]; then state=unpushed
+  else state=level
+  fi
+  jq -cn --arg s "$state" --argjson a "$ahead" '{state:$s, reason:"", ahead:$a}'
+}
+
+catch_up_unknown() {  # <reason>
+  jq -cn --arg r "${1:-the behind-main check could not tell}" '{state:"unknown", reason:$r, ahead:null}'
+}
+
 # Which model is pushing ONE PIPELINE STEP through, which is a different
 # question from which model the task worker runs: the pipeline launches its own
 # review, test, document and fix agents, and nothing in the task's own record
@@ -1008,10 +1096,15 @@ row_common() {  # <task-json>
 agent_json() {  # <task-json>
   local task=$1 id kind mode project worktree window branch endpoint_alive agent_alive pr_url
   local idx run_id run_status run_updated run_created run_number axi rc steps actives ci meta skip_local skip_ci
-  local run_count prev_ended run_head run_worktree run_error default_branch
+  local run_count prev_ended run_head run_worktree run_error default_branch run_inv=
 
   row_common "$task"
   id=$FM_ROW_ID
+  # The behind-main read, started now and joined after the GitHub read below,
+  # so its git work hides behind a network wait rather than adding to the row.
+  local stale_file="$ROWS_DIR/stale.$id" stale_pid
+  "$SCRIPT_DIR/fm-stale-base.sh" --records "$id" > "$stale_file" 2>/dev/null &
+  stale_pid=$!
   kind=$FM_ROW_KIND
   mode=$FM_ROW_MODE
   project=$FM_ROW_PROJECT
@@ -1068,7 +1161,7 @@ agent_json() {  # <task-json>
     # The error text is the last field on purpose: `read` hands the remainder
     # of the line to the last name, so a separator inside the text stays in it.
     IFS='|' read -r run_id run_status run_updated run_created run_count \
-      prev_ended run_head run_worktree default_branch run_error <<<"$idx"
+      prev_ended run_head run_worktree default_branch run_inv run_error <<<"$idx"
     # Never 0: a branch with a run always has at least one, so a zero here would
     # mean the read went wrong, and blank is the honest answer for that.
     case ${run_count:-} in
@@ -1332,6 +1425,13 @@ agent_json() {  # <task-json>
     actives='[]'
   fi
 
+  # A live no-mistakes run brings main in itself, through its own rebase step,
+  # so the catch-up read below is not asked of it.
+  local run_present_live=0
+  if [ -n "$run_id" ]; then
+    case $run_status in completed|failed|cancelled) ;; *) run_present_live=1 ;; esac
+  fi
+
   ci=$(ci_unread "skipped")
   if [ "$WANT_CI" = 1 ] && [ -n "$pr_url" ]; then
     if [ -n "$ci_pre" ]; then ci=$ci_pre; else ci=$(ci_json "$pr_url" "$id" "$meta"); fi
@@ -1355,6 +1455,17 @@ agent_json() {  # <task-json>
     fi
     ci=$(printf '%s' "$ci" | jq -c --argjson s "$sup" '.superseded = $s')
   fi
+
+  # The run's own agents, by step: `{<step>: {model, count}}`, count being the
+  # number of reviewers and null for every other step.
+  local invocations
+  invocations=$(printf '%s' "$run_inv" | jq -Rc 'split(";") | map(select(. != "") | split("=")
+    | {key: .[0], value: {model: (if (.[1] // "") == "" then null else .[1] end),
+                           count: ((.[2] // "") | tonumber? // null)}}) | from_entries')
+  [ -n "$invocations" ] || invocations='{}'
+  local stale_ok=true catch_up
+  wait "$stale_pid" || stale_ok=false
+  catch_up=$(catch_up_json "$stale_ok" "$stale_file" "$id" "$worktree" "$pr_url" "$run_present_live" "$ci")
 
   # The number the view labels the PR with comes from the same parser the CI
   # read used, so a link one of them refuses cannot be numbered by the other.
@@ -1407,10 +1518,14 @@ agent_json() {  # <task-json>
     --argjson actives "$actives" \
     --argjson plan "$plan" \
     --argjson ci "$ci" \
+    --argjson catch_up "$catch_up" \
+    --argjson invocations "$invocations" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
       window:$window, kind:$kind, mode:$mode,
       pipeline:true,
+      catch_up:$catch_up,
+      invocations:$invocations,
       state:null,
       run_number:$run_number,
       endpoint_alive:$endpoint_alive,
