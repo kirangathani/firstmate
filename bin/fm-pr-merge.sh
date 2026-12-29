@@ -510,6 +510,39 @@
 #     as before.
 #   - A signed CI skip skips the gate and so reads no record.
 #
+# GitHub's own base re-verification as evidence. The `Base assertions
+# re-verified` check (see the base-re-verification exemption above) runs this
+# same bin/fm-assert-tests-kept.sh on a runner, against the base as it was when
+# its job ran. When it passed on the PR's exact current head AND ran against the
+# exact current base tip, it already answered what the test-keep gate asks, so
+# the gate is not run here at all. Measured on PR 170 (2026-12-29): that local
+# re-run of three of main's test files took over 9 minutes after the check had
+# passed on the same head.
+#   - Order of evidence: no-mistakes' record first, then this check, then a
+#     local run. The check is asked only when no record is in play, so a
+#     no-mistakes project keeps PR 170's behaviour, and the merge prints one
+#     `main's old tests:` line naming which was used, or why neither was.
+#   - Proof, every link of which must hold: exactly one check run of that name
+#     created by GitHub Actions on the head, completed with success; the
+#     Actions job of that same id, of that name, on that head, passed; its
+#     workflow run is this repository's own .github/workflows/reverify-base.yml
+#     on a pull_request for that head; and the job's log names exactly one
+#     `base <sha>` line, printed by its fetch step, equal to the base tip the
+#     up-to-date gate just fetched, plus a `reverify: verified` or `reverify:
+#     nothing-to-verify` verdict. A commit status, a check run another app or a
+#     workflow's API call posted under the name, or one from any other workflow
+#     fails a link.
+#   - A red, pending, older-head, older-base, or unprovable check, a `waived`
+#     or `superseded` verdict, and any read that fails all leave the verdict to
+#     the local run, exactly as before. A failed check therefore keeps the
+#     base-re-verification exemption above working: the local run reads the
+#     captain's supersession records and decides.
+#   - It is not asked when the local run would re-run every base test file (an
+#     unsigned ci_skip, or a no-pr-ci project), because the check's own verdict
+#     leans on the branch's green suite exactly as that skip does.
+#   - The up-to-date gate runs first, so a moved base refuses before any of
+#     this is read, and a signed CI skip skips the whole gate as before.
+#
 # Machine-readable refusal code: every gate refusal above prints, as its LAST
 # stderr line, `fm-pr-merge-refusal: <code>` with one of these codes:
 #   attribution       the AI-attribution gate
