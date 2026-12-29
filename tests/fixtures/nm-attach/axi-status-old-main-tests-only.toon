@@ -1,0 +1,21 @@
+run:
+  id: "01KZRQJJ2JX66ECFBTNPKPSKGH"
+  branch: fm/eln-drop-variables-w7
+  status: failed
+  head: a316b52d
+  findings: 1 error
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,12
+    rebase,completed,0,2596
+    review,completed,0,500603
+    test,failed,1,84211
+    document,pending,0,0
+    lint,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+outcome: OLD_MAIN_TESTS_ONLY
+error: "step test failed: OLD_MAIN_TESTS_ONLY: ..."
+old_main_tests[1]{file,name,status,main_blob}:
+  src/lib/strains/model.test.ts,strain > holds one construct,failing,1111111111111111111111111111111111111111
+help[5]: "OLD_MAIN_TESTS_ONLY: your branch's own tests all passed. Each test in old_main_tests is main's version of a test file your branch changed, moved or deleted, run against your branch's code: it passes on main and fails against your branch (failing), or your branch's version of the file no longer has it (missing).","Decide each one. If your code broke behaviour that should survive, fix the code (and its tests), commit, and run `no-mistakes axi run` again as usual. If the task text or a recorded decision made the test outdated, propose an override for it. Never both for one test.","An override is one JSON line per test in a file kept outside the repository, no wildcards, file, name, status and main_blob copied exactly from old_main_tests: {\"file\":\"<file>\",\"name\":\"<name>\",\"status\":\"failing|missing\",\"main_blob\":\"<main_blob>\",\"reason\":\"<why the task or decision makes it outdated>\",\"decision\":\"<decision key>\"} - or \"task\":\"<words quoted verbatim from --intent>\" in place of \"decision\".","Then run: no-mistakes axi run --intent \"<the same intent>\" --decisions <your decisions file, if any> --main-test-overrides <overrides file>","With no code change and an override for every listed test, that run goes straight to Review: no test runs again, and the reviewer approves, rejects or sends to the captain each override. A code change runs Test again under the usual rules: pass the overrides file again then too. An override for a test this run did not list is refused."

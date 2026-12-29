@@ -2498,6 +2498,158 @@ test_every_assertion_label_in_the_suite_is_a_constant_string() {
   pass "every assertion label in firstmate's own suite is a constant string the merge gate can compare"
 }
 
+
+# --- (hh) --main-test-record: no-mistakes' own record of main's old tests -----
+# The record is the JSON Lines `no-mistakes axi main-tests` prints, in the shape
+# of the Line struct in kunchenguid/no-mistakes@33677d6d
+# internal/maintests/lines.go: a `record` line, one `old-test` line per test and
+# one `override` line per approved override, each repeating head and base_tip.
+# Every case builds the Z/K repo, whose branch makes main's "X behaves" fail if
+# it is run, so whether the gate ran it is observable from its verdict.
+
+# write_main_test_record <dir> <status> <override:yes|no> [head] [base] [name]
+# Writes <dir>/record.jsonl for tests/x.test.sh, defaulting head and base to the
+# work branch and main.
+write_main_test_record() {
+  local dir=$1 status=$2 override=$3 head=${4:-} base=${5:-} name=${6:-X behaves} blob
+  [ -n "$head" ] || head=$(git -C "$dir" rev-parse work)
+  [ -n "$base" ] || base=$(git -C "$dir" rev-parse main)
+  blob=$(git -C "$dir" rev-parse main:tests/x.test.sh)
+  {
+    printf '{"type":"record","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","branch_tests_passed":true}\n' "$head" "$base"
+    printf '{"type":"old-test","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"%s","status":"%s","main_blob":"%s"}\n' "$head" "$base" "$name" "$status" "$blob"
+    if [ "$override" = yes ]; then
+      printf '{"type":"override","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"%s","status":"%s","main_blob":"%s","reason":"the task made it outdated","decision":"k-behaves","review_reason":"holds","approved_by":"reviewer"}\n' "$head" "$base" "$name" "$status" "$blob"
+    fi
+  } > "$dir/record.jsonl"
+}
+
+# make_record_repo <name> <K|Z|deleted>: the Z/K repo with its work branch either
+# breaking main's assertion (K), keeping it (Z), or deleting the test file.
+make_record_repo() {
+  local dir
+  dir=$(make_zk_repo "$1")
+  case "$2" in
+    K) printf '#!/usr/bin/env bash\necho K\n' > "$dir/app.sh" ;;
+    Z) printf '#!/usr/bin/env bash\necho Z\n# touched\n' > "$dir/app.sh" ;;
+    deleted) git -C "$dir" rm -q tests/x.test.sh ;;
+  esac
+  commit_all "$dir" "work: $2"
+  printf '%s\n' "$dir"
+}
+
+run_with_record() {  # <dir> -> stdout; exit code in RECORD_RC
+  RECORD_RC=0
+  RECORD_OUT=$(run_explicit "$1" --main-test-record "$1/record.jsonl" 2> "$1/stderr") || RECORD_RC=$?
+}
+
+test_record_pass_is_not_run_again() {
+  local dir
+  dir=$(make_record_repo record-pass K)
+  write_main_test_record "$dir" pass no
+  run_with_record "$dir"
+  expect_code 0 "$RECORD_RC" "record-pass: a test the record vouches for must not be run again"
+  assert_contains "$RECORD_OUT" 'main-test-record: used run 01RUN' "record-pass: the output must say the record was used"
+  assert_contains "$RECORD_OUT" 'record-covered: tests/x.test.sh::X behaves' "record-pass: the vouched test must be reported record-covered"
+  assert_contains "$RECORD_OUT" 'executed-files=0 record-covered=1' "record-pass: no base test file may have been run"
+  assert_not_contains "$RECORD_OUT" 'failing:' "record-pass: the vouched file must not have been executed"
+  pass "a test the main-test record passed is reported record-covered and not run again"
+}
+
+test_record_approved_override_excuses_a_failing_test() {
+  local dir
+  dir=$(make_record_repo record-override K)
+  write_main_test_record "$dir" failing yes
+  run_with_record "$dir"
+  expect_code 0 "$RECORD_RC" "record-override: an approved override must let the failing test through"
+  assert_contains "$RECORD_OUT" 'record-covered: tests/x.test.sh::X behaves' "record-override: the overridden test must be record-covered"
+  pass "an approved override in the main-test record excuses that failing test"
+}
+
+test_record_failing_without_override_refuses() {
+  local dir
+  dir=$(make_record_repo record-failing Z)
+  write_main_test_record "$dir" failing no
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-failing: a recorded failing test with no override must refuse"
+  assert_contains "$RECORD_OUT" 'failing: tests/x.test.sh::X behaves' "record-failing: the recorded failure must be reported"
+  pass "a failing old test with no approved override still refuses, even when the gate's own run passes it"
+}
+
+test_record_missing_without_override_refuses() {
+  local dir
+  dir=$(make_record_repo record-missing deleted)
+  write_main_test_record "$dir" missing no
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-missing: a recorded missing test with no override must refuse"
+  assert_contains "$RECORD_OUT" 'missing: tests/x.test.sh::X behaves' "record-missing: the missing test must be reported"
+  pass "a missing old test with no approved override still refuses"
+}
+
+test_record_approved_override_excuses_a_missing_test() {
+  local dir
+  dir=$(make_record_repo record-missing-ok deleted)
+  write_main_test_record "$dir" missing yes
+  run_with_record "$dir"
+  expect_code 0 "$RECORD_RC" "record-missing-ok: an approved override must let the deleted test through"
+  assert_not_contains "$RECORD_OUT" 'missing:' "record-missing-ok: the overridden test must not be reported missing"
+  assert_contains "$RECORD_OUT" 'record-covered: tests/x.test.sh::X behaves' "record-missing-ok: it must be reported record-covered"
+  pass "an approved override in the main-test record excuses that missing test"
+}
+
+test_record_pass_never_excuses_a_deleted_test() {
+  local dir
+  dir=$(make_record_repo record-pass-deleted deleted)
+  write_main_test_record "$dir" pass no
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-pass-deleted: a recorded pass must not excuse a test the branch deleted"
+  assert_contains "$RECORD_OUT" 'missing: tests/x.test.sh::X behaves' "record-pass-deleted: the deleted test must still be missing"
+  pass "a recorded pass never excuses a base test the branch deleted by name"
+}
+
+test_record_for_another_head_is_never_used() {
+  local dir
+  dir=$(make_record_repo record-other-head K)
+  write_main_test_record "$dir" pass no "$(git -C "$dir" rev-parse main)"
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-other-head: a record for another head must not be used"
+  assert_contains "$RECORD_OUT" 'main-test-record: not used: it holds for head' "record-other-head: the output must say why the record was not used"
+  assert_contains "$RECORD_OUT" 'failing: tests/x.test.sh::X behaves' "record-other-head: the test must run as it does without a record"
+  pass "a main-test record for another head is never accepted"
+}
+
+test_record_for_another_base_is_never_used() {
+  local dir
+  dir=$(make_record_repo record-other-base K)
+  write_main_test_record "$dir" pass no "" "$(git -C "$dir" rev-parse work)"
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-other-base: a record for another base must not be used"
+  assert_contains "$RECORD_OUT" 'main-test-record: not used: it holds for base' "record-other-base: the output must say why the record was not used"
+  assert_contains "$RECORD_OUT" 'failing: tests/x.test.sh::X behaves' "record-other-base: the test must run as it does without a record"
+  pass "a main-test record for another base is never accepted"
+}
+
+test_record_not_run_test_is_checked_as_today() {
+  local dir
+  dir=$(make_record_repo record-not-run K)
+  write_main_test_record "$dir" not-run no
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-not-run: a not-run test must be checked here"
+  assert_contains "$RECORD_OUT" 'failing: tests/x.test.sh::X behaves' "record-not-run: the not-run test must run and fail as today"
+  assert_not_contains "$RECORD_OUT" 'record-covered:' "record-not-run: nothing may be record-covered"
+  pass "an old test the record marks not-run is still checked as today"
+}
+
+test_record_that_does_not_cover_a_test_leaves_it_checked() {
+  local dir
+  dir=$(make_record_repo record-uncovered K)
+  write_main_test_record "$dir" pass no "" "" "some other test"
+  run_with_record "$dir"
+  expect_code 1 "$RECORD_RC" "record-uncovered: a test the record does not name must be checked here"
+  assert_contains "$RECORD_OUT" 'failing: tests/x.test.sh::X behaves' "record-uncovered: the uncovered test must run and fail as today"
+  pass "a test the main-test record does not cover is still checked as today"
+}
+
 test_pr_base_branch_is_compared_against_the_pr_target
 test_unreadable_pr_base_refuses_rather_than_assuming_default
 test_pr_in_another_github_repo_refuses_before_any_fetch
@@ -2556,3 +2708,13 @@ test_executed_files_is_zero_when_every_file_was_skipped
 test_executed_files_never_counts_a_file_that_could_not_run
 test_every_assertion_label_in_the_suite_is_a_constant_string
 
+test_record_pass_is_not_run_again
+test_record_approved_override_excuses_a_failing_test
+test_record_failing_without_override_refuses
+test_record_missing_without_override_refuses
+test_record_approved_override_excuses_a_missing_test
+test_record_pass_never_excuses_a_deleted_test
+test_record_for_another_head_is_never_used
+test_record_for_another_base_is_never_used
+test_record_not_run_test_is_checked_as_today
+test_record_that_does_not_cover_a_test_leaves_it_checked

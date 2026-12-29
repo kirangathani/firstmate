@@ -266,6 +266,53 @@ test_refuses_a_damaged_decisions_record() {
   pass "attach: refuses to start a run when the decisions record is damaged"
 }
 
+test_every_run_carries_the_main_test_overrides_record() {
+  local dir file blob
+  blob=1111111111111111111111111111111111111111
+  dir=$(make_case overrides-on "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  FM_HOME="$dir/home" "$ROOT/bin/fm-nm-override.sh" record "$FIXTURE_TASK" --file src/a.test.ts --name 'a > b' \
+    --status failing --main-blob "$blob" --reason 'the task made it outdated' --decision one-strain >/dev/null \
+    || fail "the override was not recorded"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  file=$(sed -n 's/.*--main-test-overrides \([^ ]*main-test-overrides.jsonl\).*/\1/p' "$dir/invocations" | head -1)
+  [ -n "$file" ] && [ -f "$file" ] || fail "the run was not handed the overrides record"
+  [ "$(jq -r '.decision' "$file")" = one-strain ] || fail "the overrides file does not hold the recorded override: $(cat "$file")"
+  [ "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")" = 600 ] || fail "the overrides file must be private (0600)"
+  pass "attach: every run carries the task's main-test overrides record"
+}
+
+test_a_task_with_no_overrides_sends_an_empty_record() {
+  local dir file
+  dir=$(make_case overrides-empty "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused a task with no overrides"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  file=$(sed -n 's/.*--main-test-overrides \([^ ]*main-test-overrides.jsonl\).*/\1/p' "$dir/invocations" | head -1)
+  [ -n "$file" ] && [ -f "$file" ] && [ ! -s "$file" ] || fail "a task with no overrides must send an empty overrides file"
+  pass "attach: a task with no overrides sends an empty record, so no run inherits an earlier file"
+}
+
+test_an_old_main_tests_stop_hands_the_worker_the_runs_own_protocol() {
+  local dir line protocol out
+  dir=$(make_case old-main-tests "$FIXTURE_TASK" "$FIXTURES/axi-status-old-main-tests-only.toon" 2 1)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on an old-main-tests stop"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: "*"(OLD_MAIN_TESTS_ONLY)"*) ;;
+    *) fail "an old-main-tests stop must open the keyed decision naming the outcome, got: $line" ;;
+  esac
+  protocol=$(printf '%s\n' "$line" | sed -n 's/.* in \([^ ]*old-main-tests.txt\)$/\1/p')
+  [ -n "$protocol" ] && [ -f "$protocol" ] || fail "the line does not name the protocol file: $line"
+  assert_grep 'Then run: no-mistakes axi run --intent' "$protocol" "the protocol file lacks the run's own help, word for word"
+  assert_grep 'strain > holds one construct,failing,' "$protocol" "the protocol file lacks the run's old_main_tests"
+  assert_grep 'fm-nm-override.sh record' "$protocol" "the protocol file does not name the override recorder"
+  assert_grep "passes the task's overrides record as --main-test-overrides" "$protocol" "the protocol file does not say the attach passes the flag"
+  assert_contains "$out" 'fm-nm-override.sh record' "the await did not hand the worker the override recorder"
+  assert_contains "$out" 'outcome: OLD_MAIN_TESTS_ONLY' "the await did not print the run's own output"
+  pass "attach: a run stopped on main's old tests hands the worker the flag and the run's own protocol"
+}
+
 test_await_hands_decision_record_findings_to_the_worker() {
   local dir out records
   dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
@@ -1352,6 +1399,9 @@ test_an_older_no_mistakes_runs_without_the_conversation
 test_every_run_carries_the_decisions_record
 test_a_task_with_no_decisions_sends_an_empty_record
 test_refuses_a_damaged_decisions_record
+test_every_run_carries_the_main_test_overrides_record
+test_a_task_with_no_overrides_sends_an_empty_record
+test_an_old_main_tests_stop_hands_the_worker_the_runs_own_protocol
 test_await_hands_decision_record_findings_to_the_worker
 test_the_recorded_pid_is_the_hold_even_with_job_control_on
 test_the_wait_is_overridable

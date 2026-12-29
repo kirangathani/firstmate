@@ -189,6 +189,20 @@
 # scored without the captain's decisions is the failure the decision record
 # exists to stop. A task with no decisions sends an empty file, meaning none yet.
 #
+# THE MAIN-TEST OVERRIDES TRAVEL THE SAME WAY, `axi run --main-test-overrides
+# <file>`, snapshotted before the hold detaches from
+# data/<task-id>/main-test-overrides.jsonl through `bin/fm-nm-override.sh
+# export`, its one writer. The flag is always passed, an empty file meaning no
+# overrides yet, so a later run never silently inherits an earlier run's file.
+# When a run stops with `outcome: OLD_MAIN_TESTS_ONLY` (no-mistakes'
+# concepts/main-tests.md owns what that means), the hold copies the run's own
+# `old_main_tests` and `help` blocks word for word into old-main-tests.txt in its
+# capture directory, behind firstmate's two substitutions (record overrides with
+# that writer, re-attach with this script), names that file in a
+# `needs-decision [key=nm-run]: ... OLD_MAIN_TESTS_ONLY ...` line, and --await
+# prints the same file. Settling it is the worker's: the reviewer judges each
+# override.
+#
 # EVERY RETURN SAVES WHAT THE INTENT STEP FOUND. Before the status line is
 # appended, the hold runs `bin/fm-nm-decision.sh import`, which appends the
 # captain's decisions the Intent step found in the conversation to the record,
@@ -264,6 +278,19 @@ pipeline_owned_head() {  # <axi-capture>
 # What a worker does under pipeline custody, for the status line and the await.
 # It keeps both histories and the worker's authorship of the fix, and reports
 # the specific blocker instead of improvising a handoff the CLI would refuse.
+# Firstmate's two substitutions in a run's OLD_MAIN_TESTS_ONLY protocol, which
+# precede that protocol word for word in old-main-tests.txt and in --await.
+old_main_tests_way() {  # <task-id>
+  printf '%s\n' "This run stopped on main's old tests alone (OLD_MAIN_TESTS_ONLY). The run's own old_main_tests and help blocks, printed with this word for word, are its protocol: follow it, with two substitutions."
+  printf '%s\n' "Write each override with $SCRIPT_DIR/fm-nm-override.sh record $1 --file <file> --name <name> --status <status> --main-blob <main_blob> --reason <why> (--decision <key> | --task <words quoted from the task text>), never by hand."
+  printf '%s\n' "Where it says to run no-mistakes axi run, re-attach with $SCRIPT_DIR/fm-nm-attach.sh $1, which passes the task's overrides record as --main-test-overrides on every run."
+}
+
+# The run's own old_main_tests and help blocks, verbatim, from an axi capture.
+old_main_tests_blocks() {  # <axi-capture>
+  awk '/^[^ ]/ { on = ($0 ~ /^(old_main_tests|help)[[{:]/) } on' "$1" 2>/dev/null
+}
+
 custody_way() {  # <task-id>
   printf '%s' "you still implement the review fix yourself, but keep both copies - your local commits and the pipeline's - with no reset, amend, rebase, abort or force push, never hand the fix to the pipeline fixer, and report blocked [key=nm-custody] quoting branch_sync.state and next_action so firstmate can route the handoff"
 }
@@ -351,7 +378,7 @@ if [ "$1" = --follow-internal ]; then
     say "attaching: no-mistakes axi respond $* --wait $WAIT"
     drive=(respond "$@")
   else
-    drive=(run --intent "$1" --decisions "$CAPTURE/decisions.jsonl")
+    drive=(run --intent "$1" --decisions "$CAPTURE/decisions.jsonl" --main-test-overrides "$CAPTURE/main-test-overrides.jsonl")
     [ ! -s "$CAPTURE/conversation.note" ] || say "$(cat "$CAPTURE/conversation.note")"
     # The conversation the caller built (bin/fm-nm-conversation.mjs) is handed
     # over only to a no-mistakes that knows the flag: an older one would refuse
@@ -365,7 +392,7 @@ if [ "$1" = --follow-internal ]; then
         say "conversation not passed: this no-mistakes has no --conversation flag"
       fi
     fi
-    say "attaching: no-mistakes axi run --intent <pinned> --decisions $CAPTURE/decisions.jsonl${conversation:+ --conversation $conversation} --wait $WAIT"
+    say "attaching: no-mistakes axi run --intent <pinned> --decisions $CAPTURE/decisions.jsonl --main-test-overrides $CAPTURE/main-test-overrides.jsonl${conversation:+ --conversation $conversation} --wait $WAIT"
   fi
   # While attached, the same worker-owned path reads this task's own run for a
   # reviewer's live question and types it into a captain-driven worker's window
@@ -413,7 +440,13 @@ if [ "$1" = --follow-internal ]; then
     daemon) note "blocked [key=nm-daemon]: daemon unreachable while attached to run $run" ;;
     absent) note "blocked [key=nm-run]: no run exists for fm/$ID after attaching (rc=$ATTACH_RC); see the attach log" ;;
     ambiguous) note "blocked [key=nm-run]: ambiguous run status for fm/$ID; see the attach log" ;;
-    failed) note "blocked [key=nm-run]: run $run $value: $detail" ;;
+    failed)
+      if grep -qx 'outcome: OLD_MAIN_TESTS_ONLY' "$CAPTURE/status.stdout" 2>/dev/null; then
+        { old_main_tests_way "$ID"; old_main_tests_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/old-main-tests.txt"
+        note "needs-decision [key=nm-run]: run $run stopped on main's old tests alone (OLD_MAIN_TESTS_ONLY), yours to settle under the run's own protocol in $CAPTURE/old-main-tests.txt"
+      else
+        note "blocked [key=nm-run]: run $run $value: $detail"
+      fi ;;
     gate)
       msg="needs-decision [key=nm-run]: run $run parked at $value ($detail) - respond through $SCRIPT_DIR/fm-nm-attach.sh $ID --respond"
       [ -z "$owned" ] || msg="$msg; the pipeline holds unpublished commits of its own (head $owned), so a local commit cannot supersede this run yet: $(custody_way "$ID")"
@@ -628,6 +661,7 @@ if [ "$RESPOND" = await ]; then
   fi
   if [ "$evidence" = 0 ]; then
     case "$(status_line_body "$(cat "$capture/result.line")")" in
+      "needs-decision [key=nm-run]:"*"(OLD_MAIN_TESTS_ONLY)"*) old_main_tests_way "$ID" ;;
       "needs-decision [key=nm-run]:"*) route_findings "$capture/status.stdout" ;;
       *) echo "Act on the received line as your brief's re-attach loop says." ;;
     esac
@@ -779,6 +813,8 @@ if [ "$RESPOND" = run ]; then
   # The decisions, before anything detaches, so a refusal reaches the caller.
   ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-decision.sh" export "$ID" > "$CAPTURE/decisions.jsonl" ) \
     || die "could not export the recorded decisions for $ID (see above); the run is not started"
+  ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-override.sh" export "$ID" > "$CAPTURE/main-test-overrides.jsonl" ) \
+    || die "could not export the recorded main-test overrides for $ID (see above); the run is not started"
   if command -v node >/dev/null 2>&1; then
     CONVERSATION_NOTE=$(node "$SCRIPT_DIR/fm-nm-conversation.mjs" --task "$ID" --state "$STATE" \
       --data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" --out "$CAPTURE/conversation.jsonl" 2>&1) \
