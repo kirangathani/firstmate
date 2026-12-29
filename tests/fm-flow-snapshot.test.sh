@@ -2373,3 +2373,311 @@ plan_snapshot '' > "$PLANOUT"
 got=$(row_plan prerun-p1 "$PLANOUT")
 [ -z "$got" ] || fail "an unreadable installed build still produced a plan: $got"
 pass "the plan follows a binary switch, and an unknown installed build claims none"
+
+# --- a branch catching up with main, outside a pipeline run ------------------
+#
+# ELN PR 144 was green, main moved, and its worker was told to merge main in and
+# push; no pipeline run starts for that, so the view drew the old green PR as
+# ready. `catch_up` is the collector's answer, read from bin/fm-stale-base.sh
+# --records (the one owner of "is this branch behind main" and its
+# acknowledgement) and from the worker's own copy, never from prose. Each state
+# below is a real git fixture: an origin, a project clone, and one worktree per
+# task.
+fm_git_identity
+CU="$TMP_ROOT/catchup"
+CU_HOME="$CU/home"
+mkdir -p "$CU_HOME/state"
+fm_git_init_commit "$CU/project"
+CU_PROJECT=$(cd "$CU/project" && pwd -P)
+git -C "$CU_PROJECT" branch -M main
+fm_git_add_origin "$CU_PROJECT" "$CU/origin.git"
+git -C "$CU_PROJECT" fetch -q origin
+cu_task() {  # <id>: a worktree on fm/<id>, one commit, pushed
+  git -C "$CU_PROJECT" worktree add -q -b "fm/$1" "$CU/wt-$1" main
+  git -C "$CU/wt-$1" commit -q --allow-empty -m "work on $1"
+  git -C "$CU/wt-$1" push -q origin "fm/$1"
+  fm_write_meta "$CU_HOME/state/$1.meta" kind=ship mode=direct-PR "project=$CU_PROJECT" \
+    "worktree=$CU/wt-$1" "window=fm:$1" spawned_at=1
+}
+for t in cu-level cu-behind cu-acked cu-merging cu-merged cu-unpushed; do cu_task "$t"; done
+# Main moves on, from somewhere else, and the clone learns of it the way
+# bin/fm-fleet-sync.sh would.
+git clone -q "$CU/origin.git" "$CU/elsewhere"
+git -C "$CU/elsewhere" commit -q --allow-empty -m "another PR lands"
+git -C "$CU/elsewhere" push -q origin HEAD:main
+git -C "$CU_PROJECT" fetch -q origin
+# Pushed: merged main in and pushed it.
+git -C "$CU/wt-cu-level" merge -q --no-edit origin/main
+git -C "$CU/wt-cu-level" push -q origin fm/cu-level
+# Behind, untouched: nothing to do. Acked: firstmate has told the worker.
+FM_HOME="$CU_HOME" "$ROOT/bin/fm-stale-base.sh" --ack cu-acked >/dev/null
+# Merging: a merge in progress in the worker's copy.
+git -C "$CU/wt-cu-merging" merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+# Merged, not pushed.
+git -C "$CU/wt-cu-merged" merge -q --no-edit origin/main
+# Level with main, and holding commits the PR does not.
+git -C "$CU/wt-cu-unpushed" merge -q --no-edit origin/main
+git -C "$CU/wt-cu-unpushed" push -q origin fm/cu-unpushed
+git -C "$CU/wt-cu-unpushed" commit -q --allow-empty -m "local one"
+git -C "$CU/wt-cu-unpushed" commit -q --allow-empty -m "local two"
+# Unreadable: the record names a copy that is not there.
+fm_write_meta "$CU_HOME/state/cu-gone.meta" kind=ship mode=direct-PR "project=$CU_PROJECT" \
+  "worktree=$CU/wt-cu-gone" window=fm:cu-gone spawned_at=1
+jq -n --arg p "$CU_PROJECT" --arg cu "$CU" '{tasks: [
+  "cu-level", "cu-behind", "cu-acked", "cu-merging", "cu-merged", "cu-unpushed", "cu-gone"
+  ] | to_entries | map({id: .value, kind: "ship", mode: "direct-PR", project: $p,
+    paths: {worktree: {path: ($cu + "/wt-" + .value)}},
+    endpoint: {target: ("fm:" + .value), exists: true},
+    pr: {url: ("https://github.com/x/y/pull/" + ((.key + 1) | tostring))}})}' > "$CU/fleet.json"
+CU_BEFORE=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
+PATH="$FAKEBIN:$PATH" FM_HOME="$CU_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$CU/none.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$CU/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci > "$TMP_ROOT/cu-out.json" 2>"$TMP_ROOT/cu-err.txt" || fail "the catch-up snapshot failed: $(cat "$TMP_ROOT/cu-err.txt")"
+CU_AFTER=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
+cu_state() { jq -r --arg id "$1" '.agents[] | select(.id == $id) | .catch_up | "\(.state)|\(.ahead)"' "$TMP_ROOT/cu-out.json"; }
+for pair in cu-level:level\|0 cu-behind:behind\|0 cu-acked:merging\|0 cu-merging:merging\|0 \
+            cu-merged:merged\|2 cu-unpushed:unpushed\|2 cu-gone:unknown\|null; do
+  got=$(cu_state "${pair%%:*}")
+  [ "$got" = "${pair#*:}" ] || fail "catch-up state for ${pair%%:*} is $got, want ${pair#*:}"
+done
+pass "each catch-up state is read from git and firstmate's own records"
+reason=$(jq -r '.agents[] | select(.id == "cu-gone") | .catch_up.reason' "$TMP_ROOT/cu-out.json")
+case $reason in *"is gone"*) ;; *) fail "an unreadable copy did not say why: $reason" ;; esac
+[ "$CU_BEFORE" = "$CU_AFTER" ] || fail "the catch-up read wrote to a repository:
+$(diff <(printf '%s\n' "$CU_BEFORE") <(printf '%s\n' "$CU_AFTER"))"
+git -C "$CU/wt-cu-merging" rev-parse -q --verify MERGE_HEAD >/dev/null || fail "the read disturbed a merge in progress"
+pass "an unreadable copy is unknown with its reason, and the read writes to no repository"
+
+# A live pipeline run brings main in itself, through its own rebase step, so the
+# question is not asked of it: the suite's running fixture row carries no
+# catch-up record.
+got=$(jq -c '.agents[] | select(.id == "eager-dispatch-e2") | .catch_up' "$OUT")
+[ "$got" = null ] || fail "a live run was given a catch-up record: $got"
+pass "a live pipeline run keeps its own rebase step, with no catch-up record"
+
+# --- who each of a run's own agents is ----------------------------------------
+#
+# Read order, the captain's (2026-12-29): the step_agents table, written when a
+# step starts; else the run's finished agent_invocations; else nothing. Either
+# table may be absent from an older daemon's database.
+sa_db() {  # <file> <with-step-agents 0|1> <with-invocations 0|1> <sql>
+  sqlite3 "$1" <<SQL
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+  default_branch TEXT DEFAULT 'main', created_at INTEGER);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+  updated_at INTEGER, worktree_dir TEXT);
+INSERT INTO repos VALUES ('r1','$PROJECT','u',NULL,'main',1);
+INSERT INTO runs VALUES ('RUN1','r1','fm/sa-task','h','b','completed',NULL,NULL,NULL,2000,2500,NULL);
+$( [ "$2" = 1 ] && printf '%s\n' "CREATE TABLE step_agents (run_id TEXT, step_name TEXT, mode TEXT, reviewers INTEGER,
+  model TEXT, effort TEXT, updated_at INTEGER, PRIMARY KEY (run_id, step_name));" )
+$( [ "$3" = 1 ] && printf '%s\n' "CREATE TABLE agent_invocations (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT,
+  round INTEGER, purpose TEXT, agent TEXT, model TEXT, started_at INTEGER);" )
+$4
+SQL
+}
+sa_read() {  # <db> -> the row's stage_agents
+  jq -n --arg p "$PROJECT" '{tasks: [{id: "sa-task", kind: "ship", mode: "no-mistakes", project: $p,
+    paths: {worktree: {path: "/wt/sa"}}, endpoint: {target: "fm:sa", exists: true}, pr: {url: null}}]}' \
+    > "$TMP_ROOT/sa-fleet.json"
+  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$1" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    "$SNAPSHOT" --no-ci 2>/dev/null | jq -c '.agents[0].stage_agents'
+}
+INV="INSERT INTO agent_invocations VALUES
+  ('i1','RUN1','review',1,'review-plan','claude','claude-opus-5',10),
+  ('i2','RUN1','review',1,'review-assignment','claude','claude-opus-5',11),
+  ('i3','RUN1','intent',1,'intent','claude','claude-sonnet-5',5);"
+# 1. step_agents answers first, including for a step still running, and for a
+#    council that fell back to one reviewer the record it rewrote wins over the
+#    plan the finished invocations still show.
+sa_db "$TMP_ROOT/sa1.sqlite" 1 1 "$INV
+INSERT INTO step_agents VALUES ('RUN1','review','single',1,'claude-fable-5-1','high',20);"
+got=$(sa_read "$TMP_ROOT/sa1.sqlite")
+[ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":"single","effort":null},"review":{"model":"claude-fable-5-1","mode":"single","effort":"high"}}' ] ||
+  [ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":null,"effort":null},"review":{"model":"claude-fable-5-1","mode":"single","effort":"high"}}' ] ||
+  fail "step_agents did not answer first: $got"
+sa_db "$TMP_ROOT/sa1b.sqlite" 1 1 "INSERT INTO step_agents VALUES ('RUN1','review','council',4,'claude-opus-5',NULL,20);"
+got=$(sa_read "$TMP_ROOT/sa1b.sqlite")
+[ "$got" = '{"review":{"model":"claude-opus-5","mode":"council","effort":null}}' ] ||
+  fail "a council in step_agents did not read as one: $got"
+pass "step_agents answers who a step's agent is first, and a council that fell back reads as one reviewer"
+# 2. No step_agents table at all: the finished invocations answer.
+sa_db "$TMP_ROOT/sa2.sqlite" 0 1 "$INV"
+got=$(sa_read "$TMP_ROOT/sa2.sqlite")
+[ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":null,"effort":null},"review":{"model":"claude-opus-5","mode":"council","effort":null}}' ] ||
+  fail "with no step_agents table the invocations did not answer: $got"
+pass "an older database with no step_agents table falls back to the finished invocations"
+# 3. Neither table: nothing is claimed.
+sa_db "$TMP_ROOT/sa3.sqlite" 0 0 ""
+got=$(sa_read "$TMP_ROOT/sa3.sqlite")
+[ "$got" = '{}' ] || fail "with neither table the row claimed agents: $got"
+pass "with no record of a run's agents nothing is claimed"
+
+# --- a local testing skip granted after earlier runs makes them history -------
+#
+# The captain's rule (2026-12-29): ELN's Bureaucrat was granted a local skip
+# after run #10 and kept drawing run #10, its FAIL and "daemon shutting down".
+# A run created before bin/fm-authority.sh's local_skip_granted_at is history:
+# the row carries no run, and its plan is the old run's own stages so the view
+# draws them all skipped. A run created after the grant is drawn as normal, a
+# task that never ran draws the short line, and with no readable grant time a
+# run still going stays while a finished one is history.
+LS="$TMP_ROOT/local-skip"
+mkdir -p "$LS/home/state"
+sqlite3 "$LS/db.sqlite" <<SQL
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+  default_branch TEXT DEFAULT 'main', created_at INTEGER);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+  updated_at INTEGER, worktree_dir TEXT);
+CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+  status TEXT, exit_code INTEGER, duration_ms INTEGER);
+INSERT INTO repos VALUES ('r1','$PROJECT','u',NULL,'main',1);
+INSERT INTO runs VALUES
+  ('RUNOLD','r1','fm/ls-history','h','b','failed',NULL,'daemon shutting down',NULL,2000,2500,NULL),
+  ('RUNNEW','r1','fm/ls-newer','h','b','completed',NULL,NULL,NULL,6000,6500,NULL),
+  ('RUNFIN','r1','fm/ls-notime-done','h','b','completed',NULL,NULL,NULL,2000,2500,NULL),
+  ('RUNLIVE','r1','fm/ls-notime-live','h','b','running',NULL,NULL,NULL,2000,2500,NULL);
+INSERT INTO step_results VALUES
+  ('s1','RUNOLD','intent',1,'completed',0,10),('s2','RUNOLD','rebase',2,'completed',0,10),
+  ('s3','RUNOLD','review',3,'failed',1,10),('s4','RUNOLD','push',4,'pending',NULL,0),
+  ('s5','RUNOLD','pr',5,'pending',NULL,0),('s6','RUNOLD','ci',6,'pending',NULL,0);
+SQL
+for t in ls-never:5000 ls-history:5000 ls-newer:5000 ls-notime-done: ls-notime-live:; do
+  id=${t%%:*} at=${t#*:}
+  fm_write_meta "$LS/home/state/$id.meta" kind=ship mode=no-mistakes "project=$PROJECT" \
+    worktree=/wt/ls "window=fm:$id" spawned_at=1 local_skip=on ${at:+local_skip_granted_at=$at}
+done
+jq -n --arg p "$PROJECT" --arg h "$LS/home" '{tasks: ["ls-never", "ls-history", "ls-newer", "ls-notime-done", "ls-notime-live"]
+  | map({id: ., kind: "ship", mode: "no-mistakes", project: $p, paths: {worktree: {path: "/wt/ls"},
+         meta: {path: ($h + "/state/" + . + ".meta"), present: true}},
+         endpoint: {target: ("fm:" + .), exists: true}, pr: {url: null}})}' > "$LS/fleet.json"
+PATH="$FAKEBIN:$PATH" FM_HOME="$LS/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$LS/db.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$LS/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci > "$LS/out.json" 2>/dev/null || fail "the local-skip snapshot failed"
+ls_row() { jq -r --arg id "$1" '.agents[] | select(.id == $id)
+  | "\(.run.present)|\(.run_number)|\(.plan | join(" "))"' "$LS/out.json"; }
+[ "$(ls_row ls-history)" = "false|null|intent rebase review push pr ci" ] ||
+  fail "a run older than the local-skip grant was not history: $(ls_row ls-history)"
+[ "$(ls_row ls-never)" = "false|null|" ] || fail "a local-skip task that never ran did not draw the short line: $(ls_row ls-never)"
+[ "$(ls_row ls-newer)" = "true|1|" ] || fail "a run created after the grant was not drawn as a run: $(ls_row ls-newer)"
+[ "$(ls_row ls-notime-done)" = "false|null|" ] || fail "with no grant time a finished run was not history: $(ls_row ls-notime-done)"
+[ "$(ls_row ls-notime-live)" = "true|1|" ] || fail "with no grant time a live run was not drawn as today: $(ls_row ls-notime-live)"
+pass "a local skip granted after a run makes it history, drawn as its stages skipped, and a newer or live run is drawn as a run"
+
+# --- the captain's approved picture for a skip that follows earlier runs ------
+#
+# One test, end to end, built from ELN's Bureaucrat as it stood on 2026-12-29:
+# ten earlier runs, the last failed at review with "daemon shutting down", a
+# local testing skip granted after it, a new commit pushed by hand, and 5 of 8
+# GitHub checks finished. The collector's document is drawn by the real viewer
+# and every box is checked against the picture the captain approved.
+BC="$TMP_ROOT/bureaucrat"
+BC_ID=eln-bureaucrat-integration
+mkdir -p "$BC/home/state" "$BC/bin"
+git -C "$CU_PROJECT" worktree add -q -b "fm/$BC_ID" "$CU/wt-$BC_ID" origin/main
+git -C "$CU/wt-$BC_ID" commit -q --allow-empty -m "work pushed by hand after the skip"
+git -C "$CU/wt-$BC_ID" push -q origin "fm/$BC_ID"
+BC_HEAD=$(git -C "$CU/wt-$BC_ID" rev-parse HEAD)
+{
+  printf '%s\n' "CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+    default_branch TEXT DEFAULT 'main', created_at INTEGER);
+  CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+    status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+    updated_at INTEGER, worktree_dir TEXT);
+  CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+    status TEXT, exit_code INTEGER, duration_ms INTEGER);
+  INSERT INTO repos VALUES ('r1','$CU_PROJECT','u',NULL,'main',1);"
+  for n in 1 2 3 4 5 6 7 8 9; do
+    printf "INSERT INTO runs VALUES ('RUN%02d','r1','fm/%s','h','b','failed',NULL,'step test failed',NULL,%d,%d,NULL);\n" \
+      "$n" "$BC_ID" "$((n * 100))" "$((n * 100 + 50))"
+  done
+  printf "INSERT INTO runs VALUES ('RUN10','r1','fm/%s','h','b','failed',NULL,'daemon shutting down',NULL,1000,1050,NULL);\n" "$BC_ID"
+  o=0
+  for step in intent:completed rebase:completed lint:completed test:completed review:failed \
+              screenshots:pending document:pending push:pending pr:pending ci:pending; do
+    o=$((o + 1))
+    printf "INSERT INTO step_results VALUES ('s%d','RUN10','%s',%d,'%s',NULL,60000);\n" "$o" "${step%%:*}" "$o" "${step#*:}"
+  done
+} | sqlite3 "$BC/db.sqlite"
+fm_write_meta "$BC/home/state/$BC_ID.meta" kind=ship mode=no-mistakes "project=$CU_PROJECT" \
+  "worktree=$CU/wt-$BC_ID" "window=fm:$BC_ID" "spawned_at=$(( $(date +%s) - 5400 ))" harness=claude model=claude-sonnet-5-5 effort=medium \
+  local_skip=on local_skip_granted_at=2000 "pr=https://github.com/kirangathani/eln/pull/141"
+jq -n --arg p "$CU_PROJECT" --arg h "$BC/home" --arg wt "$CU/wt-$BC_ID" --arg id "$BC_ID" '{tasks: [{
+  id: $id, kind: "ship", mode: "no-mistakes", project: $p,
+  paths: {worktree: {path: $wt}, meta: {path: ($h + "/state/" + $id + ".meta"), present: true}},
+  endpoint: {target: ("fm:" + $id), exists: true},
+  pr: {url: "https://github.com/kirangathani/eln/pull/141"}}]}' > "$BC/fleet.json"
+# GitHub as `gh pr view` reports it: 5 of 8 checks finished, on the new head.
+jq -n --arg head "$BC_HEAD" --arg id "$BC_ID" '{
+  statusCheckRollup: ([range(5) | {__typename: "CheckRun", workflowName: "CI", name: "job \(.)",
+      status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-29T09:00:00Z"}]
+    + [range(5; 8) | {__typename: "CheckRun", workflowName: "CI", name: "job \(.)",
+      status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-29T09:00:00Z"}]),
+  headRefOid: $head, headRefName: ("fm/" + $id),
+  headRepository: {nameWithOwner: "kirangathani/eln"}, createdAt: "2026-12-28T09:00:00Z", state: "OPEN"}' \
+  > "$BC/rollup.json"
+printf '#!/usr/bin/env bash\ncat %q\n' "$BC/rollup.json" > "$BC/bin/gh"
+chmod +x "$BC/bin/gh"
+PATH="$BC/bin:$FAKEBIN:$PATH" FM_HOME="$BC/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$BC/db.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$BC/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" > "$BC/out.json" 2>"$BC/err.txt" || fail "the Bureaucrat snapshot failed: $(cat "$BC/err.txt")"
+cat > "$BC/picture.mjs" <<'JS'
+const m = await import(process.argv[2]);
+const snap = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[3], "utf8"));
+const a = snap.agents[0];
+const shape = m.rowShape(a);
+const specs = m.rowSteps(a);
+const lay = m.layout(200, 0, shape);
+const raw = m.render(snap, { rows: 60, cols: 200, sel: -1, cell: -1 });
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+const frame = raw.map(plain);
+const head = frame.findIndex((l) => l.includes(a.id));
+const offsets = [];
+{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
+const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
+const paint = (i) => {
+  const out = new Set();
+  const line = raw[head + 2];
+  let cur = "", col = 0;
+  for (let k = 0; k < line.length;) {
+    const mm = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
+    if (mm) { cur = mm[1] === "0" ? "" : mm[1]; k += mm[0].length; continue; }
+    const ch = line[k++];
+    if (col >= offsets[i] && col < offsets[i] + shape.widths[i] && ch !== " " && cur) out.add(cur);
+    col++;
+  }
+  return [...out].sort().join(" ");
+};
+const NAMES = { 94: "blue", 92: "green", 97: "white", 93: "yellow", 95: "magenta", 2: "dim" };
+let bad = 0;
+const say = (msg) => { console.error(msg); bad++; };
+const at = (k) => specs.findIndex((s) => s.key === k);
+for (const k of ["intent", "rebase", "lint", "test", "review", "screenshots", "document"]) {
+  const i = at(k);
+  if (i < 0) { say(`${k} is not drawn`); continue; }
+  if (paint(i) !== "94") say(`${k} is not blue alone: ${paint(i)}`);
+  if (cell(4, i) !== "skipped") say(`${k} reads "${cell(4, i)}", want skipped`);
+  for (const r of [5, 6, 7, 8]) if (cell(r, i) !== "") say(`${k} carries "${cell(r, i)}" under skipped`);
+}
+const pr = at("pr");
+if (paint(pr) !== "92") say(`push+PR is not green: ${paint(pr)}`);
+if (cell(4, pr) !== "by hand" || cell(6, pr) !== "crewmate") say(`push+PR reads "${cell(4, pr)}" / "${cell(6, pr)}"`);
+const CI = specs.length, PRE = specs.length + 1;
+if (cell(4, CI) !== "5/8 running") say(`GITHUB CI reads "${cell(4, CI)}"`);
+// Running is the white box a live cell wears, with its band.
+if (!paint(CI).split(" ").includes("97")) say(`GITHUB CI is not running: ${paint(CI)}`);
+if (cell(4, PRE) === "your word") say("pre-merge asks for the word");
+const h = frame[head];
+for (const word of ["Run #", "run failed", "daemon shutting down"]) if (h.includes(word)) say(`the header says "${word}": ${h}`);
+if (bad) process.exit(1);
+// The rendered picture, for the PR description, with each box's colour named.
+console.log([frame[0], ...frame.slice(head, head + 11)].map((l) => l.replace(/[ \t]+$/, "")).join("\n"));
+console.log(shape.widths.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
+JS
+node "$BC/picture.mjs" "$ROOT/bin/fm-flow-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
+  fail "the Bureaucrat picture is not the one the captain approved:
+$(cat "$BC/picture.txt")"
+[ -z "${FM_BUREAUCRAT_PICTURE:-}" ] || cp "$BC/picture.txt" "$FM_BUREAUCRAT_PICTURE"
+pass "a local skip after ten runs draws the captain's approved picture: every no-mistakes stage blue and skipped, push+PR by hand, CI running, no old run"
