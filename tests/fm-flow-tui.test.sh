@@ -149,7 +149,9 @@ pass "skipped is not folded into pending"
 
 # An invented status must reach the screen as unknown, not as pending.
 weird=$(jq -n '[{step:"intent",status:"quantum_flux",findings:0,duration_ms:5}]')
-out=$(render "$(snap "[$(agent_with s3 "$weird")]")")
+# The header key and the who row's GitHub wear slot 95 as the palette's pink
+# (2026-12-29), so they are left out: the stage box itself must carry it.
+out=$(render "$(snap "[$(agent_with s3 "$weird")]")" | grep -v -e github-ci -e GitHub)
 assert_contains "$out" $'\x1b[95m' "unrecognised status not drawn in the unknown colour"
 pass "an unrecognised status renders as unknown rather than pending"
 
@@ -1351,8 +1353,8 @@ pass "every check count survives at any width the tally itself fits in"
 # lives there and wears this same slot, so a whole-frame grep would find the
 # skipped colour on every row whatever its stages are drawn as, and pass for a
 # reason that has nothing to do with the stages this case is about. The
-# header's colour key and the who row's `GitHub` wear that slot too, the
-# captain's pink (2026-12-29), so both lines are excluded for the same reason.
+# header's colour key and the who row's `GitHub` are excluded too: they once
+# wore that slot, and the lines carry no stage box either way.
 without_head() {  # <id>
   grep -v -e "$1" -e "github-ci" -e "GitHub"
 }
@@ -2505,7 +2507,7 @@ const base = JSON.parse(process.argv[3]);
 let bad = 0;
 const say = (msg) => { console.error(msg); bad++; };
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
-const PURPLE = "\x1b[38;5;135m";
+const PURPLE = "\x1b[38;5;140m";
 const T = base.agents[0];
 const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
 const green = {
@@ -2564,7 +2566,7 @@ for (const [state, words, band, extra] of [
   const want = band ? [CI] : [];
   const got = f.banded.flatMap((b, i) => (b ? [i] : []));
   if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
-  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;135m")) say(`${state}: the band is not purple`);
+  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: the band is not purple`);
   // The captain's own bar colour gives way to purple while this lasts.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
   if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
@@ -2621,7 +2623,11 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
     if (!w.raw.includes(`${PURPLE}${name}`)) say(`${name} is not purple`);
   }
   if (!w.raw.includes("\x1b[92mdeterministic")) say("deterministic is not green");
-  if (!w.raw.includes("\x1b[94mGitHub")) say("GitHub is not pink");
+  // The palette's own pink, slot 95 (Gruvbox Dark's #d3869b), never slot 94,
+  // which the captain's screenshots of 2026-12-29 show as the blue `skipped`
+  // wears, and never a fixed 256-colour value.
+  if (!w.raw.includes("\x1b[95mGitHub")) say("GitHub is not the palette's pink");
+  if (w.raw.includes("\x1b[94mGitHub")) say("GitHub is drawn in slot 94, the skipped blue");
   if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
@@ -2638,7 +2644,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
-  if (!w.raw.includes("\x1b[2;38;5;135mdocs-controller")) say("a stage not yet run is not its colour dimmed");
+  if (!w.raw.includes("\x1b[2;38;5;140mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
 process.exit(bad ? 1 : 0);
@@ -2652,9 +2658,10 @@ pass "every stage names who runs it, and the model the run's own records give"
 # the captain's order of 2026-12-29: llm purple, deterministic green, github-ci
 # pink, separated like every other item.
 HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
-assert_contains "$HDR" $'\x1b[38;5;135mllm' "the colour key lacks llm in purple"
+assert_contains "$HDR" $'\x1b[38;5;140mllm' "the colour key lacks llm in purple"
 assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
-assert_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key lacks github-ci in pink"
+assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"
+assert_not_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key draws github-ci in the skipped blue"
 assert_not_contains "$HDR" "unreadable" "the header still counts unreadable agents"
 assert_not_contains "$HDR" "hidden, worker gone" "the header still counts hidden records"
 pass "the header carries the role colour key in place of its unreadable and hidden counts"

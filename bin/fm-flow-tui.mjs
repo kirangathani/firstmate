@@ -92,11 +92,14 @@ const magenta = sgr("95");
 // it. Deliberately-not-run and not-yet-run are different facts and must not be
 // told apart by squinting at four characters.
 //
-// This slot renders PINK in the captain's terminal theme, and he asked for it
-// by that name twice on 2026-09-24: "change the run numbers to make them pink
-// instead of red" and "change the githubci FAIL and other failed boxes to the
-// same pink not red". So it now carries `failed` and the run counter as well as
-// `skipped` and `scouting`. `magenta` (95) stays the unreadable slot and is
+// This slot carries `failed` and the run counter as well as `skipped` and
+// `scouting`, since the captain's rulings of 2026-09-24: "change the run numbers
+// to make them pink instead of red" and "change the githubci FAIL and other
+// failed boxes to the same pink not red". That note called the slot pink, but his
+// screenshots of 2026-12-29 show it as BLUE, the same as `skipped`, and he calls
+// it blue: what a terminal palette slot looks like depends on the theme, so this
+// file names it by its code, 94. The one thing he now asks to be pink, the
+// `GitHub` role name and its key, gets a fixed 256-colour pink of its own below. `magenta` (95) stays the unreadable slot and is
 // deliberately NOT merged into it: "nobody could find out" must stay
 // distinguishable from "this failed".
 const blue = sgr("94");
@@ -116,9 +119,11 @@ const blue = sgr("94");
 const lilac = sgr("38;5;147");
 // PURPLE, the captain's colour for a branch catching up with main outside a
 // pipeline run (2026-12-29), and the second 256-colour exception for the same
-// reason as lilac: every palette slot already carries a meaning. It is a deeper
-// hue than lilac so the two read apart side by side.
-const PURPLE_CODE = "38;5;135";
+// reason as lilac: every palette slot already carries a meaning. 140 (#af87d7)
+// rather than the neon 135 it started as, by his correction of the same day:
+// his palette is Gruvbox Dark, and a softened purple still reads as purple
+// beside it while staying clearly apart from the theme's own pink below.
+const PURPLE_CODE = "38;5;140";
 const purple = sgr(PURPLE_CODE);
 const purpleBold = sgr(`1;${PURPLE_CODE}`);
 // Neutral: the terminal's own default foreground, for a run the no-mistakes
@@ -895,15 +900,20 @@ export function stageWho(agent, spec, state) {
 // LLM does the step, green when code does, and the same colour dimmed for a
 // stage that has not run yet. Only the name takes it; model and effort keep
 // cyan and dim, never one of this view's alarm slots.
-// GitHub is the exception, pink - this view's slot 94, which renders pink in
-// the captain's theme - by his ruling of the same day; the GITHUB CI box itself
-// keeps its status colours.
+// GitHub is the exception, PINK, by his ruling of the same day: his palette is
+// Gruvbox Dark, whose own pink is terminal slot 95 (bright magenta, #d3869b
+// there), so that slot it is - never 94, which his screenshots show as the blue
+// `skipped` wears. Slot 95 is also this view's unknown colour; it is used here
+// only for the role NAME, where nothing is ever unknown. The GITHUB CI box
+// itself keeps its status colours.
 const CODE_ROLES = new Set(["deterministic"]);
 const dimPurple = sgr(`2;${PURPLE_CODE}`);
 const dimGreen = sgr("2;92");
-const dimPink = sgr("2;94");
+const PINK_CODE = "95";
+const pink = sgr(PINK_CODE);
+const dimPink = sgr(`2;${PINK_CODE}`);
 export function rolePaint(name, later) {
-  if (name === "GitHub") return later ? dimPink : blue;
+  if (name === "GitHub") return later ? dimPink : pink;
   const code = CODE_ROLES.has(name);
   if (later) return code ? dimGreen : dimPurple;
   return code ? green : purple;
@@ -1420,8 +1430,8 @@ export function enterHint(agent, cell, hints = {}) {
 //   Run ?    the collector could not read this task's pipeline, so it has no
 //            number to state either way
 //
-// Pink rather than red, by his ruling of 2026-09-24 - the same slot `scouting`
-// already uses - except the unreadable class, which wears this view's unknown
+// Slot 94 rather than red, by his ruling of 2026-09-24 - the same slot
+// `scouting` already uses, which his 2026-12-29 screenshots show as blue - except the unreadable class, which wears this view's unknown
 // colour everywhere else and has to stay tellable apart from the two classes
 // that are a real reading.
 function runCounter(agent) {
