@@ -13,7 +13,7 @@
 #
 #   Prints the saved answer as one JSON object, asking GitHub first only when
 #   that answer is older than --max-age (default 30) or the read is --force.
-#   --force also re-asks PRs the answer already shows merged or closed. While
+#   --force also re-asks PRs the answer already shows merged. While
 #   another caller is asking, this one waits for that round, within about 12 s,
 #   rather than starting a second request.
 #

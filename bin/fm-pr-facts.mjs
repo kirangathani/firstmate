@@ -15,8 +15,9 @@
 //
 // WHAT IS ASKED.
 //   - Every PR recorded in this home: the `pr=` of every state/<id>.meta. One
-//     the saved answer already shows MERGED or CLOSED is not asked again
-//     unless the read is forced, because nothing about it can change.
+//     the saved answer already shows MERGED is not asked again unless the read
+//     is forced, because nothing about it can change. A CLOSED one is asked
+//     again: it can be reopened, and then go green or merge.
 //   - Anything an open caller registers in state/.pr-facts.targets.<pid>
 //     (the fleet view's branch lookups and reported PRs). A file whose process
 //     has gone is ignored.
@@ -384,7 +385,7 @@ let cachedToken = null;
 // One round, under the lock already held.
 async function askGitHub(stateDir, facts, { force, extra, transport }) {
   const all = allTargets(stateDir, extra);
-  const settled = (k) => ["MERGED", "CLOSED"].includes(facts.prs[k]?.data?.state);
+  const settled = (k) => facts.prs[k]?.data?.state === "MERGED";
   const targets = { prs: force ? all.prs : all.prs.filter((t) => !settled(t.key)), heads: all.heads };
   const started = Date.now();
   const n = targets.prs.length + targets.heads.length;

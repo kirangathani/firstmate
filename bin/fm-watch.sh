@@ -1261,6 +1261,20 @@ while :; do
   # CHECK_INTERVAL, so most cycles skip this block and fall straight through.
   if [ "$(age_of "$STATE/.last-check")" -ge "$CHECK_INTERVAL" ]; then
     rejected_checks=
+    # Every task's PR in one shared poll. It asks through bin/fm-pr-facts.sh,
+    # queues each new fact itself before it prints it, and reports a fact once;
+    # bin/fm-pr-polls.sh's header owns all three. Where it cannot run (no node or
+    # no jq) each task's own armed poll below asks GitHub, as it always did.
+    pr_polls_shared=
+    if [ -x "$SCRIPT_DIR/fm-pr-polls.sh" ] && command -v node >/dev/null 2>&1 \
+      && command -v jq >/dev/null 2>&1; then
+      pr_polls_shared=1
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-pr-polls.sh" || exit 1
+      if [ -n "$FM_CHECK_RESULT" ]; then
+        touch "$STATE/.last-check"
+        wake "check: $(printf '%s' "$FM_CHECK_RESULT" | awk 'NR > 1 { printf " | " } { printf "%s", $0 }')"
+      fi
+    fi
     for c in "$STATE"/*.check.sh; do
       [ -e "$c" ] || continue
       if [ "$(basename "$c")" = x-watch.check.sh ]; then
@@ -1274,7 +1288,11 @@ while :; do
         fi
       else
         id=$(basename "$c" .check.sh)
-        if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; then
+        if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" \
+          || { fm_pr_poll_rearm_outdated "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" \
+            && fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; }; then
+          # The shared poll above already answered for this task.
+          [ -z "$pr_polls_shared" ] || continue
           url=$FM_PR_DATA_URL
           owner=$FM_PR_DATA_OWNER
           repo=$FM_PR_DATA_REPO
