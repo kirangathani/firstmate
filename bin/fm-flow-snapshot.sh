@@ -592,16 +592,17 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   fi
 
   local head pr_state head_ref head_repo created_epoch
-  head=$(printf '%s' "$raw" | jq -r '.headRefOid // ""' 2>/dev/null) || head=
-  head_ref=$(printf '%s' "$raw" | jq -r '.headRefName // ""' 2>/dev/null) || head_ref=
-  head_repo=$(printf '%s' "$raw" | jq -r '.headRepository.nameWithOwner
-    // (if (.headRepositoryOwner.login // "") != "" and (.headRepository.name // "") != ""
-        then "\(.headRepositoryOwner.login)/\(.headRepository.name)" else "" end)' 2>/dev/null) || head_repo=
-  created_epoch=$(printf '%s' "$raw" | jq -r '(.createdAt // "") | (fromdateiso8601? // 0)' 2>/dev/null) || created_epoch=0
+  # One jq for the five, split on the unit separator (see row_common). A
+  # state GitHub did not report stays empty, which the renderer treats as a
+  # state it could not read rather than as an open PR.
+  IFS=$'\x1f' read -r head head_ref head_repo created_epoch pr_state <<< "$(printf '%s' "$raw" | jq -r '[
+      (.headRefOid // ""), (.headRefName // ""),
+      (.headRepository.nameWithOwner
+        // (if (.headRepositoryOwner.login // "") != "" and (.headRepository.name // "") != ""
+            then "\(.headRepositoryOwner.login)/\(.headRepository.name)" else "" end)),
+      ((.createdAt // "") | (fromdateiso8601? // 0)), (.state // "")]
+    | map(tostring) | join("\u001f")' 2>/dev/null)"
   case "$created_epoch" in ''|*[!0-9]*) created_epoch=0 ;; esac
-  # Empty when GitHub did not report it, which the renderer treats as a state it
-  # could not read rather than as an open PR.
-  pr_state=$(printf '%s' "$raw" | jq -r '.state // ""' 2>/dev/null) || pr_state=
   printf '%s' "$norm" | jq \
     --arg attest "$FM_ATTESTATION_CHECK_NAME" \
     --arg head "$head" \
@@ -1120,12 +1121,18 @@ pr_recorded_at() {  # <meta-path> -> epoch seconds, or empty
 # document. Sets the FM_ROW_* globals rather than echoing, because several of
 # them are needed as separate jq arguments.
 row_common() {  # <task-json>
-  local task=$1
-  FM_ROW_ID=$(printf '%s' "$task" | jq -r '.id')
-  FM_ROW_KIND=$(printf '%s' "$task" | jq -r '.kind // ""')
-  FM_ROW_MODE=$(printf '%s' "$task" | jq -r '.mode // ""')
-  FM_ROW_PROJECT=$(printf '%s' "$task" | jq -r '.project // ""')
-  FM_ROW_WORKTREE=$(printf '%s' "$task" | jq -r '.paths.worktree.path // ""')
+  local task=$1 backend
+  # Every field this row reads from its task, in ONE jq rather than one each:
+  # a row used to launch twelve here, and launches are most of what a local
+  # refresh costs (docs/flow-tui.md "Why it came back"). Split on the unit
+  # separator, which `read` does not fold the way it folds a tab.
+  IFS=$'\x1f' read -r FM_ROW_ID FM_ROW_KIND FM_ROW_MODE FM_ROW_PROJECT FM_ROW_WORKTREE \
+    FM_ROW_WINDOW FM_ROW_ENDPOINT_ALIVE FM_ROW_AGENT_ALIVE backend FM_ROW_PR_URL FM_ROW_META \
+    FM_ROW_HARNESS <<< "$(printf '%s' "$task" | jq -r '[.id, (.kind // ""), (.mode // ""),
+      (.project // ""), (.paths.worktree.path // ""), (.endpoint.target // ""),
+      (if .endpoint.exists then "true" else "false" end), (.endpoint.agent_alive // "not_checked"),
+      (.backend // "tmux"), (.pr.url // ""), (.paths.meta.path // ""), (.harness // "")]
+      | map(tostring) | join("\u001f")')"
   # Whether the captain has taken this worker's window himself, by either of the
   # two routes bin/fm-ack-lib.sh's fm_captain_driven combines: his own
   # state/<id>.monitor-exempt record (`bin/fm-monitor.sh --exempt`, removed by
@@ -1165,8 +1172,6 @@ row_common() {  # <task-json>
     FM_ROW_UPSTREAM_ACTION=$(awk -F'\t' 'NR==1 {print $3; exit}' \
       "$STATE_DIR/$FM_ROW_ID.upstream-wait" 2>/dev/null || true)
   fi
-  FM_ROW_WINDOW=$(printf '%s' "$task" | jq -r '.endpoint.target // ""')
-  FM_ROW_ENDPOINT_ALIVE=$(printf '%s' "$task" | jq -r 'if .endpoint.exists then "true" else "false" end')
   # `endpoint.exists` only says a pane is there. The deeper probe asks what is
   # RUNNING in it, which distinguishes a torn-down worker from a live one for
   # about 15ms. fm-fleet-snapshot.sh runs it for secondmates only, so it is
@@ -1176,26 +1181,20 @@ row_common() {  # <task-json>
   # a stuck claude is still claude. It upgrades "a pane exists" to "an agent
   # process exists" and nothing further, which is why the renderer treats
   # `unknown` as unknown rather than as alive.
-  FM_ROW_AGENT_ALIVE=$(printf '%s' "$task" | jq -r '.endpoint.agent_alive // "not_checked"')
   if [ "$FM_ROW_AGENT_ALIVE" = "not_checked" ] \
      && [ "$FM_ROW_ENDPOINT_ALIVE" = true ] && [ -n "$FM_ROW_WINDOW" ]; then
-    local backend
-    backend=$(printf '%s' "$task" | jq -r '.backend // "tmux"')
     FM_ROW_AGENT_ALIVE=$(fm_backend_agent_alive "$backend" "$FM_ROW_WINDOW" 2>/dev/null || printf 'unknown')
   fi
-  FM_ROW_PR_URL=$(printf '%s' "$task" | jq -r '.pr.url // ""')
   # The path comes from the fleet document when it carries one, because
   # bin/fm-fleet-snapshot.sh is this view's owner of fleet state and already
   # resolved it; the standard construction is the fallback for a fleet document
   # that predates the field.
-  FM_ROW_META=$(printf '%s' "$task" | jq -r '.paths.meta.path // ""')
   [ -n "$FM_ROW_META" ] || FM_ROW_META="$STATE_DIR/$FM_ROW_ID.meta"
   # Which model and effort the WORKER itself runs on, from the one machine
   # record of it: the fields bin/fm-spawn.sh wrote at dispatch. `default` means
   # the harness picked, which is not a known model, so it is emitted as absent
   # rather than as the word - a dash on screen is honest and "default" is not
   # the name of anything.
-  FM_ROW_HARNESS=$(printf '%s' "$task" | jq -r '.harness // ""')
   [ -n "$FM_ROW_HARNESS" ] || FM_ROW_HARNESS=$(fm_meta_get "$FM_ROW_META" harness)
   FM_ROW_MODEL=$(fm_meta_get "$FM_ROW_META" model)
   [ "$FM_ROW_MODEL" != default ] || FM_ROW_MODEL=

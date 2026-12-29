@@ -16,6 +16,9 @@ That seam is what makes golden-frame tests possible: a renderer that cannot read
 `bin/fm-flow.sh` is the captain-facing entry point and the only invocation that is live and interactive.
 It runs the collector, feeds the result in as the first frame, and hands the viewer that same command back so the live view can refresh itself.
 
+GitHub is the one outside read that is not the collector's at the moment it runs.
+`bin/fm-pr-facts.sh` reads it, once per round for every PR, and the collector draws from that saved answer; see "GitHub is read beside the view, not inside a refresh".
+
 ## Two channels, one of which cannot be stdin
 
 The snapshot arrives on stdin, so stdin is a pipe.
@@ -55,6 +58,7 @@ The collector runs in a process group of its own so stopping it reaches every pr
 That takes `spawn()`: `execFile()` silently drops its `detached` option, so its child stays in the viewer's own process group.
 From the key until the run it started lands, the header says `refreshing`; a timed run carries no marker.
 A timer tick during a run is still dropped, so a collector slower than `--refresh-ms` sets the real cadence.
+A refresh asked for because GitHub's answer changed is not dropped: it runs as soon as the one in flight lands.
 
 The no-outside-reads property the golden-frame tests rely on is unchanged by this.
 `render()` is a pure function of the snapshot plus the frame options; one-shot mode never shells out at all; and a run that shells out does so only to a command it was explicitly given, which no test passes.
@@ -608,9 +612,18 @@ Both are additive `v2` fields: a consumer that ignores them reads exactly the do
       "window": "firstmate:fm-fm-arm-lock-gate-q4",
       "reason": "recorded window no longer exists"
     }
-  ]
+  ],
+  "github_targets": {
+    "prs": [{ "key": "kirangathani/firstmate#25", "owner": "kirangathani", "repo": "firstmate", "number": 25 }],
+    "heads": [{ "key": "kirangathani/firstmate:fm/fm-arm-lock-gate-q4", "owner": "kirangathani", "repo": "firstmate", "branch": "fm/fm-arm-lock-gate-q4" }]
+  }
 }
 ```
+
+`github_targets` and `ci.read` are additive `v2` fields, written when the collector reads GitHub from `bin/fm-pr-facts.sh`'s saved answer (`FM_FLOW_SNAPSHOT_PR_FACTS`, which `bin/fm-flow.sh` sets).
+`github_targets` lists every PR and every branch lookup the rows would have asked GitHub about, each once, so the shared reader asks exactly what is drawn.
+`ci.read` is `{key, epoch, hash, error}`: which answer the row was drawn from, when GitHub gave it, its content hash, and why the last round could not refresh it, when it could not.
+A PR the saved answer does not hold yet is `collection.ok:false` with reason `GitHub not read yet`, never an absent PR.
 
 Guarantees the renderer is entitled to rely on:
 
@@ -1156,8 +1169,8 @@ The local reads are roughly two orders of magnitude cheaper than the 10s worst-c
 
 The cost of the full `bin/fm-fleet-snapshot.sh --json` at real fleet size is not recorded here; the 664ms above is a one-task fixture home and is not a fleet-scale figure.
 
-The two cadences above are not built: `bin/fm-flow.sh` hands the viewer one collector command, so every refresh, timed or keyed, pays for every GitHub read.
-The captain deferred building the split on 2026-12-02.
+The two cadences above were not built until 2026-12-29: before that every refresh, timed or keyed, paid for every GitHub read.
+"GitHub is read beside the view, not inside a refresh" is how they are split now, and the entry after the next one is why it had to be.
 
 ### What a refresh key cost, and where it went, 2026-12-02
 
@@ -1184,6 +1197,85 @@ Where one collector run went before, from `bash -x` traces timed with `EPOCHREAL
 
 Rows now collect concurrently, at most eight at once, each into its own numbered file joined in fleet order, which took the whole collector from 7.9 to 8.7 s to 2.2 to 2.7 s on the same home at load 22, with the same document apart from the run ages that move between any two reads.
 What remains of the record read is one `tmux` resolution and one `jq` per record, about 0.4 s at 28 records, most of them dead workers' records.
+
+### Why it came back, 2026-12-29
+
+The captain reported the view refreshing unacceptably slowly for the third time.
+Measured on the captain's home at `f65e283aa`: 25 task records, 10 live workers, load average 16 to 30 on 16 cores.
+The viewer was run exactly as `bin/fm-flow.sh` runs it, in a private tmux server so its screen could be read every 0.2 s with `capture-pane`, with keys sent by `send-keys`.
+
+| From | To | Before | After |
+|---|---|---|---|
+| `bin/fm-flow.sh` started | first frame | 25.5 s | 2.1 s |
+| `r` | the new frame | 28.9 s and 27.9 s | 1.6 s at load 16 |
+| `r`, with every GitHub read taking 10 s (`tests/fm-flow-github.test.sh`) | the new local frame | the whole wait | 0.014 s |
+| GitHub's saved answer changes | that change on screen | not separable | 1.3 to 2.9 s |
+
+A frame that landed before this said `updated 28s ago` the moment it appeared, because its age runs from the collector's start.
+
+One refresh, with `gh` and `no-mistakes` timed by wrappers on `PATH`:
+
+| Read | Count | Each | Ran |
+|---|---|---|---|
+| `gh pr list --head fm/<id>`, a live task with no recorded PR | 6 | 10.8 to 11.2 s | eight rows at once |
+| `gh pr view`, a recorded PR | 4 | 10.8 to 12.0 s | two of them in a second wave, after the first eight rows |
+| `no-mistakes axi status --run` | 2 | 0.66 to 0.70 s | once per row with a run, beside the GitHub reads |
+| `no-mistakes --version` | 1 | 0.08 s | once |
+| everything local, `--no-ci` | | 1.9 to 2.4 s | |
+
+Each row asks GitHub once per recorded PR and once per task with no PR, and a second time, one after the other, when that branch lookup or a reported PR finds one to verify.
+Rows run eight at a time, so a refresh cost one GitHub read for up to eight workers and two from nine to sixteen: 10 workers paid two waves, 11 s and 12 s, which is the 24.4 s firstmate measured.
+
+Every GitHub read waited 10 to 15 s for the machine's name lookup, not for GitHub.
+`getent ahostsv4 api.github.com` answered in 0.015 s and `getent ahostsv6 api.github.com` in 10.02 s; `curl -4` reached `https://api.github.com/zen` in 0.18 s while the default lookup spent 15.0 s in name resolution; `gh api rate_limit` took 10.6 s wall for 0.17 s of processor time, and `GH_DEBUG=api` put the whole 10.5 s inside one request.
+GitHub publishes no IPv6 address for that name, and the resolver at `10.255.255.254` never answers the IPv6 question, so every lookup waits out its timeout; `GODEBUG=netdns=go` and `=cgo` both still took 10.7 s.
+On 2026-12-02 the same reads took 0.5 to 0.6 s, so this started after that and is a property of the machine, which the captain is fixing separately.
+
+What each other explanation was ruled out by:
+
+- Machine load: the local half took 1.9 to 2.4 s at the same load, and the GitHub reads spent 0.17 s of processor time each in 10.6 s.
+- GitHub slowness or rate limits: the same request over IPv4 answered in 0.18 s, and `rate_limit` showed 4,891 of 5,000 GraphQL points left and the core allowance untouched.
+- A read that times out: all ten exited 0 inside their 20 s bound; none was cut.
+- Collector runs piling up: real, and a second fault. GNU `timeout` moves itself and its child into a process group of their own, so the viewer stopping a superseded collector by its group left every `timeout 20 gh` it had started running; `ps` showed them under their own pgids beside the collector's while the captain's view was open. Each `r` during a run left up to ten more GitHub reads going for up to 20 s.
+- Reads added since #156: none. `git log -S'gh pr list'` puts the branch lookup in #147 on 1 December, before #156, which already measured six reads at nine workers.
+- Repeated `no-mistakes axi status` calls: two, one per row with a run, in parallel, 0.7 s each.
+
+The initiating trigger is the name lookup making every GitHub read cost 10 to 15 s.
+The condition that turned it into a frozen screen is the design both earlier fixes kept: every refresh read GitHub inside the collector, and nothing reached the screen until the slowest read of the last wave had answered.
+#139 removed local reads and #156 overlapped the rows and stopped the key from waiting for a stale run; both made the local half cheap and hid GitHub's half behind it while each read cost half a second, and neither took GitHub off the path from the key to the screen, so the first slow GitHub brought the whole delay back, and every worker past eight added another wave.
+
+## GitHub is read beside the view, not inside a refresh
+
+The collector draws GitHub from `bin/fm-pr-facts.sh`'s saved answer, `state/.pr-facts.json`, and runs no `gh` at all, so the local half of a frame is on screen as soon as it is read, whatever GitHub is doing.
+While the view is open it reads that shared answer every 3 s through the same reader, in its own process, so nothing outlives the view.
+A round whose answer differs from the one on screen queues one more local refresh, which re-derives every row from it; a round that changes nothing costs no refresh.
+`r` and `R` start a local refresh at once and a GitHub round that also re-asks merged and closed PRs.
+
+The reader is one batched GraphQL request for every PR recorded in the home and every branch lookup the view registers, one alias each, so the cost of a round does not grow with the fleet.
+`bin/fm-pr-facts.sh` owns the contract its other callers use, and `bin/fm-pr-facts.mjs` owns the format, the lock, the rate rule and the IPv4-only connection.
+Two open views share each round: an answer counts as fresh for the view while the round behind it started under 3 s ago, whoever asked, and `tests/fm-flow-github.test.sh` holds two views to four requests in 10 s.
+
+Nothing GitHub said is ever blanked or shown as fresher than it is.
+A PR the answer does not hold yet is drawn as not read; a PR GitHub could not answer keeps its last answer, and its row says `GitHub answer Ns old` with the reason once that is more than 10 s older than the newest round.
+The header says `GitHub Ns old` once the newest round is older than 10 s, `GitHub not read yet` before the first, and the rate rule's own words when it is spacing rounds out.
+
+Measured 2026-12-29 on the captain's machine, load average 17 to 26:
+
+| Workers or PRs | The collector's rows | One GitHub round, its own process | Points a round |
+|---|---|---|---|
+| 5 | 0.75 to 1.08 s | 1.2 to 1.5 s | 1 |
+| 10 | 0.91 to 1.10 s | 1.5 to 2.2 s | 1 |
+| 20 | 1.71 to 1.87 s | 1.7 to 2.5 s | 1 |
+
+The rows were timed from a recorded fleet listing; producing that listing took another 0.55 to 0.74 s, and the whole local refresh on the captain's real home of 10 workers took 1.20 to 1.22 s.
+The 20-worker home is the 10 live workers listed twice, since the captain's home had 10, so at 20 workers a local refresh is about 2.3 to 2.6 s, over the 2 s target.
+The GitHub figure is a fresh process with a cold connection; the view keeps its connection open, and a round there took 1.2 s.
+GitHub's answer reaches the screen 1.3 to 2.9 s after it is saved, so with a round every 3 s the screen runs 2.5 to 7 s behind GitHub at 10 workers.
+A local refresh was about 830 process launches, 340 of them `jq`, twelve of them per row only to read the row's own task fields; those twelve and five more per PR are one `jq` each now, which took the 20-worker rows from 2.0 to 2.2 s to 1.7 to 1.9 s.
+About 25 `jq` a row remain, and fewer of them is what would bring 20 workers under 2 s.
+
+At one round every 3 s a view spends 1,200 points an hour, a quarter of the account's 5,000, however many views are open.
+The in-process reader cost 133 ms of processor time over 17 rounds, about 9 s an hour; one `gh api graphql` a round would cost 0.16 s each, about 190 s an hour, and on this machine another 10 to 15 s of waiting per round.
 
 ## Verification evidence
 
