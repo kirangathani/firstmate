@@ -2421,7 +2421,8 @@ const frame = draw().map(plain);
 const labelsOf = (id) => {
   const head = frame.findIndex((l) => l.includes(` ${id}`));
   if (head < 0) { say(`${id} is not on the frame`); return ""; }
-  return [...frame[head + 2].matchAll(/[│:]([^│:]*)[│:]/g)].map((m) => m[1].trim()).join(" ");
+  // The snake draws a running box's side heavy or dashed, so those are sides too.
+  return [...frame[head + 2].matchAll(/[│┃┆:]([^│┃┆:]*)[│┃┆:]/g)].map((m) => m[1].trim()).join(" ");
 };
 const want = {
   "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
@@ -2665,7 +2666,7 @@ const base = JSON.parse(process.argv[3]);
 let bad = 0;
 const say = (msg) => { console.error(msg); bad++; };
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
-const PURPLE = "\x1b[38;5;140m";
+const PURPLE = "\x1b[35m";
 const T = base.agents[0];
 const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
 const green = {
@@ -2723,14 +2724,14 @@ for (const [state, words, band, extra] of [
   const want = band ? [CI] : [];
   const got = f.banded.flatMap((b, i) => (b ? [i] : []));
   if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
-  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: the band is not purple`);
+  if (band && !f.raw[f.head + 1].includes("\x1b[1;35m")) say(`${state}: the band is not purple`);
   // The captain's own bar colour gives way to purple while this lasts.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
   if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
   // And so does a repository's colour, and the band stays purple under it.
   const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
   if (!repoBarred.raw[repoBarred.head + 1].startsWith(PURPLE)) say(`${state}: the repository's bar did not turn purple`);
-  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: a repository colour changed the band`);
+  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;35m")) say(`${state}: a repository colour changed the band`);
 }
 // The band rides the first unfinished stage, not always CI.
 {
@@ -2805,7 +2806,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
-  if (!w.raw.includes("\x1b[2;38;5;140mdocs-controller")) say("a stage not yet run is not its colour dimmed");
+  if (!w.raw.includes("\x1b[2;35mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
 process.exit(bad ? 1 : 0);
@@ -2819,7 +2820,7 @@ pass "every stage names who runs it, and the model the run's own records give"
 # the captain's order of 2026-12-29: llm purple, deterministic green, github-ci
 # pink, separated like every other item.
 HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
-assert_contains "$HDR" $'\x1b[38;5;140mllm' "the colour key lacks llm in purple"
+assert_contains "$HDR" $'\x1b[35mllm' "the colour key lacks llm in purple"
 assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
 assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"
 assert_not_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key draws github-ci in the skipped blue"
