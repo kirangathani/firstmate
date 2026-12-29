@@ -23,6 +23,17 @@ TEARDOWN="$ROOT/bin/fm-teardown.sh"
 REGISTER="$ROOT/bin/fm-check-register.sh"
 TMP_ROOT=$(fm_test_tmproot fm-pr-check-security)
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+# A home WITHOUT node: this suite owns the per-task poll and the authentication
+# around it, which the watcher runs only where bin/fm-pr-polls.sh cannot
+# (tests/fm-pr-polls.test.sh owns that one). Everything else on the base path is
+# linked through, so whether the machine has a system node changes nothing here.
+mkdir -p "$TMP_ROOT/no-node-bin"
+IFS=: read -r -a base_dirs <<< "$BASE_PATH"
+for base_dir in "${base_dirs[@]}"; do
+  ln -s "$base_dir"/* "$TMP_ROOT/no-node-bin/" 2>/dev/null || true
+done
+find "$TMP_ROOT/no-node-bin" -name node -type l -delete
+BASE_PATH="$TMP_ROOT/no-node-bin"
 REAL_CP=$(command -v cp)
 REAL_MV=$(command -v mv)
 REAL_STAT=$(command -v stat)
@@ -2712,6 +2723,7 @@ test_teardown_removes_poll_artifacts() {
   printf 'data\n' > "$dir/home/state/task-a.pr-poll"
   printf 'registration\n' > "$dir/home/state/task-a.pr-poll-registration"
   printf 'trust\n' > "$dir/home/state/task-a.check-trust"
+  printf 'reported\n' > "$dir/home/state/task-a.pr-reported"
   mkdir -p "$dir/home/state/.pr-check-quarantine"
   chmod 0700 "$dir/home/state/.pr-check-quarantine"
   printf 'legacy\n' > "$dir/home/state/.pr-check-quarantine/task-a.check.abc123"
@@ -2730,6 +2742,7 @@ SH
   [ ! -e "$dir/home/state/task-a.pr-poll" ] || fail "teardown left the sidecar"
   [ ! -e "$dir/home/state/task-a.pr-poll-registration" ] || fail "teardown left the PR poll registration"
   [ ! -e "$dir/home/state/task-a.check-trust" ] || fail "teardown left the custom check registration"
+  [ ! -e "$dir/home/state/task-a.pr-reported" ] || fail "teardown left what was last reported about the task's PRs"
   ! find "$dir/home/state/.pr-check-quarantine" -name 'task-a.*' -print 2>/dev/null | grep . >/dev/null \
     || fail "teardown left task quarantine artifacts"
 
