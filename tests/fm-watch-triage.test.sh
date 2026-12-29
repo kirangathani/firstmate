@@ -1569,12 +1569,265 @@ assert_quiet_run_escalates() {  # <case-name> <crew-state line> [env assignments
 test_quiet_run_escalates_as_before() {
   local working='state: working · source: run-step · validating (running)'
   assert_quiet_run_escalates quiet-run-silent "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t601')"
-  assert_quiet_run_escalates quiet-run-none 'state: working · source: subprocess · detached tool shell'
+  assert_quiet_run_escalates quiet-run-none 'state: working · source: subprocess · detached tool shell' FM_WAIT_SUBPROCESS_SECS=0
   assert_quiet_run_escalates quiet-run-parked 'state: parked · source: run-step · parked at review: 1 finding(s) (waiting on answers: 1 review question(s) for the captain)' \
     FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')"
   assert_quiet_run_escalates quiet-run-finished 'state: done · source: run-step · checks green: PR ready for review'
   assert_quiet_run_escalates quiet-run-unreadable "$working" FM_FAKE_CREW_ACTIVITY="$(printf 'review\trunning\t5')" FM_FAKE_CREW_ACTIVITY_FAIL=1
   pass "a quiet run, a parked, finished or absent run, and a failed read all wedge-escalate exactly as before"
+}
+
+# --- a quiet worker waiting on its PR's checks or its own command -----------
+# 2026-12-29: direct-PR workers that had pushed and were waiting on GitHub
+# (nm-record-step-agents, fm-merge-uses-test-record, eln-lint-changed-files,
+# eln-bureaucrat-integration) were wedge-escalated every FM_STALE_ESCALATE_SECS,
+# because they read as working off a background shell or a busy harness and
+# have no no-mistakes run for crew_run_is_active to see. crew_quiet_wait
+# (bin/fm-classify-lib.sh) asks the shared PR reader, bin/fm-pr-facts.sh,
+# through the fake below. The fixture's field names are that reader's contract
+# as the brief states it (url, state, merged, head, checks[] with name, state,
+# conclusion, link), written before the reader itself landed.
+
+QW_PR='https://github.com/example/proj/pull/7'
+QW_HEAD=''
+QW_REPO=''
+
+# One git repo standing in for every case's task copy; its HEAD is the pushed head.
+qw_repo() {
+  [ -n "$QW_REPO" ] && return 0
+  QW_REPO="$TMP_ROOT/quiet-wait-repo"
+  mkdir -p "$QW_REPO"
+  git -C "$QW_REPO" init -q
+  git -C "$QW_REPO" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one
+  QW_HEAD=$(git -C "$QW_REPO" rev-parse HEAD)
+}
+
+# A fake bin/fm-pr-facts.sh: prints FM_FAKE_PR_FACTS (a file), exits 1 under
+# FM_FAKE_PR_FACTS_FAIL=1, sleeps FM_FAKE_PR_FACTS_SLEEP first, and logs its
+# arguments to FM_FAKE_PR_FACTS_LOG.
+make_fake_pr_facts() {  # <fakebin>
+  cat > "$1/fm-pr-facts.sh" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FM_FAKE_PR_FACTS_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_PR_FACTS_LOG"
+[ -z "${FM_FAKE_PR_FACTS_SLEEP:-}" ] || sleep "$FM_FAKE_PR_FACTS_SLEEP"
+[ "${FM_FAKE_PR_FACTS_FAIL:-0}" = 1 ] && { echo '{"error":"api.github.com unreachable"}'; exit 1; }
+cat "${FM_FAKE_PR_FACTS:?}"
+SH
+  chmod +x "$1/fm-pr-facts.sh"
+}
+
+# Write a reader answer for QW_PR: <file> <head> <pr-state> <merged> <check-json...>
+qw_facts() {
+  local f=$1 head=$2 st=$3 merged=$4 checks
+  shift 4
+  checks=$(IFS=,; printf '%s' "$*")
+  printf '{"read_at":%s,"remaining":4000,"prs":[{"url":"https://github.com/example/proj/pull/9","state":"OPEN","merged":false,"head":"x","checks":[]},{"url":"%s","number":7,"state":"%s","merged":%s,"draft":false,"head":"%s","base":"main","base_tip":"b","checks":[%s]}]}\n' \
+    "$(date +%s)" "$QW_PR" "$st" "$merged" "$head" "$checks" > "$f"
+}
+QW_RUNNING='{"name":"tests","state":"IN_PROGRESS","conclusion":null,"link":"l"}'
+QW_QUEUED='{"name":"lint","state":"QUEUED","conclusion":"","link":"l"}'
+QW_GREEN='{"name":"tests","state":"COMPLETED","conclusion":"SUCCESS","link":"l"}'
+QW_SKIPPED='{"name":"macos","state":"COMPLETED","conclusion":"SKIPPED","link":"l"}'
+QW_RED='{"name":"tests","state":"COMPLETED","conclusion":"FAILURE","link":"l"}'
+QW_STATUS_PENDING='{"name":"ext","state":"PENDING","conclusion":null,"link":"l"}'
+
+# Run crew_quiet_wait once for task "waiter" in <dir>; prints its verdict line.
+qw_run() {  # <dir> <crew-state line> [env assignments...]
+  local dir=$1 line=$2
+  shift 2
+  # shellcheck disable=SC2016 # expanded by the inner shell, from its own arguments
+  env FM_FAKE_CREW_STATE="$line" FM_PR_FACTS_BIN="$dir/fakebin/fm-pr-facts.sh" \
+    FM_FAKE_PR_FACTS="$dir/facts.json" FM_FAKE_PR_FACTS_LOG="$dir/facts.log" "$@" bash -c '
+    . "$1/bin/fm-bounded-lib.sh"; . "$1/bin/fm-classify-lib.sh"
+    FM_CREW_STATE_BIN=$2 crew_quiet_wait waiter "$3" "$3/.wedge-wait-k"' _ "$ROOT" "$dir/fakebin/fm-crew-state.sh" "$dir/state"
+}
+
+qw_case() {  # <name> [status line] [pr url] -> echoes dir
+  local dir
+  qw_repo
+  dir=$(make_case "$1")
+  make_fake_pr_facts "$dir/fakebin"
+  printf 'window=test:fm-waiter\nkind=ship\nworktree=%s\n' "$QW_REPO" > "$dir/state/waiter.meta"
+  [ -z "${3-$QW_PR}" ] || printf 'pr=%s\n' "${3-$QW_PR}" >> "$dir/state/waiter.meta"
+  printf '%s\n' "${2:-working: PR $QW_PR opened}" > "$dir/state/waiter.status"
+  printf '%s' "$dir"
+}
+
+QW_SUB='state: working · source: subprocess · harness waiting on a subprocess of its own'
+QW_PANE='state: working · source: pane · harness busy'
+
+test_quiet_wait_replays_the_2026_12_29_check_waits() {
+  local dir v
+  qw_repo
+  # nm-record-step-agents and eln-lint-changed-files: a background shell while CI ran.
+  dir=$(qw_case qw-replay-subprocess)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN" "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_SUB")
+  printf 'subprocess verdict: %s\n' "$v"
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "a worker with a shell open while its checks ran was not waiting: $v" ;; esac
+  grep -qx 'read --max-age 30' "$dir/facts.log" || fail "the checks were not read through the shared reader at max-age 30: $(cat "$dir/facts.log")"
+  # fm-merge-uses-test-record and eln-bureaucrat-integration: a busy-reading harness, nothing else.
+  dir=$(qw_case qw-replay-pane)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_QUEUED"
+  v=$(qw_run "$dir" "$QW_PANE")
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "a quiet worker with queued checks was not waiting: $v" ;; esac
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_STATUS_PENDING"
+  v=$(qw_run "$dir" "$QW_PANE")
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "a pending commit status was not read as running: $v" ;; esac
+  pass "a quiet worker whose PR checks are still running on its pushed head is waiting"
+}
+
+qw_assert_finish() {  # <name> <check-json> <verdict-word>
+  local dir v
+  qw_repo
+  dir=$(qw_case "$1")
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in 'wait PR checks still running'*) ;; *) fail "$1: running checks were not a wait: $v" ;; esac
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$2" "$QW_SKIPPED"
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in "wait PR checks $3 on "*' just now') ;; *) fail "$1: the window the checks finished in did not give the worker its quiet window: $v" ;; esac
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in "alert quiet since its PR checks $3 on "*) ;; *) fail "$1: a worker quiet past the window after its checks finished was not alerted: $v" ;; esac
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in "wait PR checks $3 on "*', already reported') ;; *) fail "$1: the finished-checks alert repeated: $v" ;; esac
+}
+
+test_quiet_wait_alerts_once_after_checks_finish_green() {
+  qw_assert_finish qw-finish-green "$QW_GREEN" passed
+  pass "checks finishing green give one more quiet window, then one alert saying they passed"
+}
+
+test_quiet_wait_alerts_once_after_checks_fail() {
+  qw_assert_finish qw-finish-red "$QW_RED" failed
+  pass "checks failing give one more quiet window, then one alert saying they failed"
+}
+
+test_quiet_wait_finished_checks_unseen_running_alert_at_once() {
+  local dir v
+  qw_repo
+  dir=$(qw_case qw-finished-unseen)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN"
+  v=$(qw_run "$dir" "$QW_PANE")
+  case "$v" in 'alert quiet since its PR checks passed on '*) ;; *) fail "checks already finished at the first look did not alert: $v" ;; esac
+  pass "checks already finished when first looked at alert at once, saying how they finished"
+}
+
+test_quiet_wait_bounds_a_background_command() {
+  local dir v
+  qw_repo
+  dir=$(qw_case qw-hung-command '' '')
+  v=$(qw_run "$dir" "$QW_SUB")
+  [ "$v" = 'wait background command still running' ] || fail "a fresh background command was not a wait: $v"
+  [ ! -s "$dir/facts.log" ] || fail "a task with no recorded PR asked the PR reader"
+  printf 'subprocess %s\n' $(( $(date +%s) - 1801 )) > "$dir/state/.wedge-wait-k"
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in 'alert its own background command has run '*'possibly hung') ;; *) fail "a background command past its limit was not alerted: $v" ;; esac
+  printf 'subprocess %s\n' $(( $(date +%s) - 100 )) > "$dir/state/.wedge-wait-k"
+  v=$(qw_run "$dir" "$QW_SUB" FM_WAIT_SUBPROCESS_SECS=60)
+  case "$v" in 'alert '*) ;; *) fail "FM_WAIT_SUBPROCESS_SECS did not set the command limit: $v" ;; esac
+  pass "a quiet worker's own background command is a wait only up to its limit"
+}
+
+test_quiet_wait_unreadable_alerts_as_today() {
+  local dir v
+  qw_repo
+  # GitHub unreachable: the reader fails, even with a good older answer saved.
+  dir=$(qw_case qw-unreachable)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_FAIL=1)
+  [ -z "$v" ] || fail "an unreachable GitHub was read as a wait: $v"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_SLEEP=5 FM_PR_FACTS_READ_TIMEOUT=1)
+  [ -z "$v" ] || fail "a reader that timed out was read as a wait: $v"
+  v=$(qw_run "$dir" "$QW_PANE" FM_PR_FACTS_BIN="$dir/no-such-reader")
+  [ -z "$v" ] || fail "a missing reader was read as a wait: $v"
+  printf 'not json\n' > "$dir/facts.json"
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "an unparseable answer was read as a wait: $v"
+  # No recorded PR, a PR the answer does not list, a closed or merged PR, no checks.
+  dir=$(qw_case qw-no-pr '' '')
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "a task with no recorded PR was read as a wait: $v"
+  dir=$(qw_case qw-unlisted '' 'https://github.com/example/proj/pull/99')
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "a PR the reader does not list was read as a wait: $v"
+  dir=$(qw_case qw-merged)
+  qw_facts "$dir/facts.json" "$QW_HEAD" MERGED true "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "a merged PR was read as a wait: $v"
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "a PR with no checks was read as a wait: $v"
+  pass "an unreadable, missing, unlisted, merged or checkless PR alerts as a possible wedge as before"
+}
+
+test_quiet_wait_never_silences_a_worker_owed_an_answer() {
+  local dir v
+  qw_repo
+  dir=$(qw_case qw-open-question 'needs-decision [key=shape]: which shape')
+  printf 'working: PR %s opened\n' "$QW_PR" >> "$dir/state/waiter.status"
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_SUB")
+  [ -z "$v" ] || fail "a worker with a decision open was read as waiting: $v"
+  dir=$(qw_case qw-reported-done "done: PR $QW_PR checks green at $QW_HEAD")
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_SUB")
+  [ -z "$v" ] || fail "a worker whose last report is captain-relevant was read as waiting: $v"
+  v=$(qw_run "$dir" 'state: unknown · source: none · backend target gone: test:fm-waiter')
+  [ -z "$v" ] || fail "a worker whose agent is gone was read as waiting: $v"
+  pass "a worker with a decision open, a captain-relevant report, or no live agent is never waiting"
+}
+
+test_quiet_wait_push_replacing_the_head() {
+  local dir v
+  qw_repo
+  dir=$(qw_case qw-push)
+  # The reader still has the head from before the push, with its checks done.
+  qw_facts "$dir/facts.json" 0000000000000000000000000000000000000000 OPEN false "$QW_GREEN"
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in 'wait pushed '*', not yet on the PR') ;; *) fail "a fresh push the reader had not seen yet was not a wait: $v" ;; esac
+  # Next window the reader shows the new head with its checks running.
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_SUB")
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "checks running on the replacing head were not a wait: $v" ;; esac
+  # A head the PR never catches up to is unpushed work, which is not waiting.
+  dir=$(qw_case qw-unpushed)
+  qw_facts "$dir/facts.json" 0000000000000000000000000000000000000000 OPEN false "$QW_RUNNING"
+  qw_run "$dir" "$QW_PANE" >/dev/null
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "a task copy head the PR never reached was read as a wait: $v"
+  pass "a push that replaces the head waits for the new head's checks, and unpushed work is not a wait"
+}
+
+test_quiet_pane_waiting_on_checks_stays_silent_then_alerts_once() {
+  local out pid restarts
+  setup_quiet_run_case quiet-wait-checks
+  make_fake_pr_facts "$QR_FAKEBIN"; qw_repo
+  printf 'worktree=%s\npr=%s\n' "$QW_REPO" "$QW_PR" >> "$QR_STATE/reviewing.meta"
+  printf 'working: PR %s opened\n' "$QW_PR" >> "$QR_STATE/reviewing.status"
+  printf '%s' "$(seen_sig "$QR_STATE/reviewing.status")" > "$QR_STATE/.seen-reviewing_status"
+  qw_facts "$QR_DIR/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  out="$QR_DIR/watch.out"
+  PATH="$QR_FAKEBIN:$PATH" FM_FAKE_TMUX_WINDOW="$QR_WINDOW" FM_FAKE_TMUX_CAPTURE="$QR_CAPTURE" \
+    FM_FAKE_CREW_STATE="$QW_SUB" FM_PR_FACTS_BIN="$QR_FAKEBIN/fm-pr-facts.sh" FM_FAKE_PR_FACTS="$QR_DIR/facts.json" \
+    FM_STATE_OVERRIDE="$QR_STATE" FM_CREW_STATE_BIN="$QR_FAKEBIN/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  if ! wait_cycle "$pid" "$QR_STATE" 80 4; then
+    reap "$pid"; fail "a quiet pane over running PR checks was escalated: $(cat "$out")"
+  fi
+  [ ! -s "$QR_STATE/.wake-queue" ] || { reap "$pid"; fail "a quiet pane over running PR checks enqueued a wake"; }
+  restarts=$(grep -c 'timer restart (PR checks still running' "$QR_STATE/.watch-triage.log" 2>/dev/null || echo 0)
+  printf 'timer restarts recorded: %s\n' "$restarts"
+  [ "$restarts" -ge 2 ] || { reap "$pid"; fail "the wedge timer did not restart silently while the checks ran"; }
+  # The checks go green and the worker stays quiet: one alert, saying so.
+  qw_facts "$QR_DIR/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN"
+  wait_for_exit "$pid" 80 || { reap "$pid"; fail "a worker quiet after its checks passed was never alerted"; }
+  grep -F 'quiet since its PR checks passed on' "$out" >/dev/null || fail "the alert did not say the checks passed: $(cat "$out")"
+  grep -F 'possible wedge, escalation 1' "$out" >/dev/null || fail "the alert was not the first escalation after the silent restarts: $(cat "$out")"
+  pass "a quiet pane over running PR checks stays silent, then alerts once saying the checks passed"
 }
 
 test_captain_driven_quiet_pane_makes_no_run_read() {
@@ -2319,6 +2572,15 @@ test_crew_run_is_active_classifier
 test_quiet_pane_over_an_active_run_stays_silent
 test_quiet_run_escalates_as_before
 test_captain_driven_quiet_pane_makes_no_run_read
+test_quiet_wait_replays_the_2026_12_29_check_waits
+test_quiet_wait_alerts_once_after_checks_finish_green
+test_quiet_wait_alerts_once_after_checks_fail
+test_quiet_wait_finished_checks_unseen_running_alert_at_once
+test_quiet_wait_bounds_a_background_command
+test_quiet_wait_unreadable_alerts_as_today
+test_quiet_wait_never_silences_a_worker_owed_an_answer
+test_quiet_wait_push_replacing_the_head
+test_quiet_pane_waiting_on_checks_stays_silent_then_alerts_once
 test_nonterminal_stale_not_working_surfaced
 test_nonterminal_stale_paused_absorbed_then_resurfaced
 test_exited_declared_pause_is_bounded_but_live_gate_surfaces
