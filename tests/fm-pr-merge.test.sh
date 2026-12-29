@@ -3690,6 +3690,71 @@ expect_local_run() {
   assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "$label: the merge must not land"
 }
 
+# add_reverify_job <case_dir>: put a workflow on main whose run step names
+# bin/fm-job.sh, which sources bin/fm-job-lib.sh, so the job's own scripts exist
+# in the tree the guard reads. The branch is merged forward onto it.
+add_reverify_job() {
+  local case_dir=$1
+  mkdir -p "$case_dir/project/.github/workflows" "$case_dir/project/bin"
+  printf 'jobs:\n  reverify-base:\n    steps:\n      # bin/fm-commented.sh is only mentioned\n      - run: bin/fm-job.sh --assume-branch-suite-green\n      - run: .fm-base/bin/fm-base-only.sh\n' \
+    > "$case_dir/project/.github/workflows/reverify-base.yml"
+  # shellcheck disable=SC2016 # The script's own text, expanded only if it ran.
+  printf '#!/usr/bin/env bash\n. "$SCRIPT_DIR/fm-job-lib.sh"\n' > "$case_dir/project/bin/fm-job.sh"
+  printf 'job_lib=1\n' > "$case_dir/project/bin/fm-job-lib.sh"
+  printf 'other=1\n' > "$case_dir/project/bin/fm-other.sh"
+  printf 'base_only=1\n' > "$case_dir/project/bin/fm-base-only.sh"
+  printf 'commented=1\n' > "$case_dir/project/bin/fm-commented.sh"
+  git -C "$case_dir/project" add -A
+  git -C "$case_dir/project" commit -qm 'the reverify job and its scripts'
+  git -C "$case_dir/wt" merge -q --no-edit main
+}
+
+# job_case <name> <path-the-branch-changes>: a GitHub case whose branch also
+# changes that one file. Echoes the case dir.
+job_case() {
+  local case_dir
+  case_dir=$(make_zk_case "$1")
+  rewrite_zk_branch "$case_dir"
+  add_reverify_job "$case_dir"
+  printf 'changed=1\n' >> "$case_dir/wt/$2"
+  git -C "$case_dir/wt" add -A
+  git -C "$case_dir/wt" commit -qm "change $2"
+  add_fake_no_mistakes "$case_dir"
+  add_github_reverify "$case_dir"
+  printf '%s\n' "$case_dir"
+}
+
+test_github_reverification_is_not_used_when_the_pr_edits_its_workflow() {
+  local case_dir
+  case_dir=$(job_case gh-reverify-edits-workflow .github/workflows/reverify-base.yml)
+  run_record_merge "$case_dir" 180
+  expect_local_run "$case_dir" gh-reverify-edits-workflow "not used, because this PR changes what that check runs from its own tree: .github/workflows/reverify-base.yml"
+  [ ! -e "$case_dir/gh-api.log" ] || fail "gh-reverify-edits-workflow: GitHub's check must not have been read"
+  pass "GitHub's check is not used when the PR edits the workflow behind it"
+}
+
+test_github_reverification_is_not_used_when_the_pr_edits_a_script_its_job_runs() {
+  local case_dir
+  case_dir=$(job_case gh-reverify-edits-job bin/fm-job.sh)
+  run_record_merge "$case_dir" 181
+  expect_local_run "$case_dir" gh-reverify-edits-job "not used, because this PR changes what that check runs from its own tree: bin/fm-job.sh"
+  case_dir=$(job_case gh-reverify-edits-sourced bin/fm-job-lib.sh)
+  run_record_merge "$case_dir" 182
+  expect_local_run "$case_dir" gh-reverify-edits-sourced "not used, because this PR changes what that check runs from its own tree: bin/fm-job-lib.sh"
+  pass "GitHub's check is not used when the PR edits a script its job runs or sources from the PR's tree"
+}
+
+test_github_reverification_is_used_when_the_pr_edits_only_other_scripts() {
+  local case_dir f
+  for f in bin/fm-other.sh bin/fm-base-only.sh bin/fm-commented.sh; do
+    case_dir=$(job_case "gh-reverify-edits-${f#bin/}" "$f")
+    run_record_merge "$case_dir" 183
+    expect_code 0 "$RECORD_MERGE_RC" "gh-reverify-edits-${f#bin/}: a script the job does not run from the PR's tree must not stop the check being used"
+    assert_grep "used GitHub's 'Base assertions re-verified' check" "$case_dir/stderr" "gh-reverify-edits-${f#bin/}: the check must have been used"
+  done
+  pass "GitHub's check is still used when the PR edits only scripts its job does not run from the PR's tree"
+}
+
 test_merge_relies_on_github_reverification() {
   local case_dir
   case_dir=$(github_case gh-reverify-used)
@@ -3844,3 +3909,6 @@ test_github_reverification_waiver_report_falls_back
 test_no_mistakes_record_is_read_before_github_reverification
 test_github_reverification_is_not_asked_when_the_tests_must_rerun_in_full
 test_a_moved_base_refuses_before_any_test_evidence_is_read
+test_github_reverification_is_not_used_when_the_pr_edits_its_workflow
+test_github_reverification_is_not_used_when_the_pr_edits_a_script_its_job_runs
+test_github_reverification_is_used_when_the_pr_edits_only_other_scripts

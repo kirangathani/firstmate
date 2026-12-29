@@ -851,6 +851,50 @@ reverify_check_proof() {
   GHRV_USED="job $id, $verdicts, head $head, base $base"
 }
 
+# reverify_job_files_changed <head-sha> <base-tip>: 0, with GHRV_NOTE naming the
+# files, iff this PR changes the workflow behind that check or any script its
+# job runs from the PR's own tree; a pull_request run executes the PR's copies,
+# so an edited check could pass itself. The set is derived from the head's own
+# tree on every call: the bin/ scripts the workflow's run steps name, outside
+# the .fm-base/ copy it takes from the base, then every bin/ file those scripts
+# source or execute through a $DIR/ or $ROOT/bin/ path on a non-comment line,
+# followed to closure. 1 when none changed; a diff that cannot be read counts
+# as changed.
+# ponytail: paths built at run time are not followed, except bin/backends/,
+# which bin/fm-backend.sh sources by name and is included whenever it is.
+reverify_job_files_changed() {
+  local head=$1 base=$2 wt=$ATTR_WT changed todo seen f n hits
+  changed=$(git -C "$wt" diff --name-only "$base" "$head" 2>/dev/null) || {
+    GHRV_NOTE="what this PR changes could not be read, so it cannot be shown to leave that check's own scripts alone"
+    return 0
+  }
+  todo=$(git -C "$wt" show "$head:$BASE_REVERIFY_WORKFLOW_PATH" 2>/dev/null \
+    | grep -vE '^[[:space:]]*#' \
+    | grep -oE '(^|[^./A-Za-z0-9_-])bin/fm-[A-Za-z0-9_.-]+' | sed -E 's#.*bin/##' | sort -u)
+  seen=
+  while [ -n "$todo" ]; do
+    f=${todo%%$'\n'*}
+    [ "$f" = "$todo" ] && todo= || todo=${todo#*$'\n'}
+    case " $seen " in *" $f "*) continue ;; esac
+    seen="$seen $f"
+    for n in $(git -C "$wt" show "$head:bin/$f" 2>/dev/null | grep -vE '^[[:space:]]*#' \
+      | grep -oE '\$\{?[A-Z_]+\}?/(bin/)?fm-[A-Za-z0-9_.-]+' | sed -E 's#.*/##' | sort -u); do
+      todo="$todo${todo:+$'\n'}$n"
+    done
+  done
+  hits=
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      "$BASE_REVERIFY_WORKFLOW_PATH") hits="$hits $f" ;;
+      bin/backends/*) case " $seen " in *" fm-backend.sh "*) hits="$hits $f" ;; esac ;;
+      bin/*) case " $seen " in *" ${f#bin/} "*) hits="$hits $f" ;; esac ;;
+    esac
+  done <<< "$changed"
+  [ -n "$hits" ] || return 1
+  GHRV_NOTE="not used, because this PR changes what that check runs from its own tree:$hits"
+}
+
 base_reverify_banner() {  # <where>
   [ -n "$BASE_REVERIFY_AUTHORITY" ] || return 0
   local line
@@ -1412,6 +1456,8 @@ else
     ghrv_note="the PR's head on GitHub (${ev_pr_head:-unreadable}) is not the commit checked here (${ev_head:-unresolved})"
   elif [ -z "$ev_base_tip" ]; then
     ghrv_note="the current base tip could not be resolved"
+  elif reverify_job_files_changed "$ev_pr_head" "$ev_base_tip"; then
+    ghrv_note=$GHRV_NOTE
   elif reverify_check_proof "$ev_pr_head" "$ev_base_tip"; then
     ghrv_used=1
   else
