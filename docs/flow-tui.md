@@ -86,8 +86,9 @@ No source edit is needed when the installed build changes its stages: the next r
 Agents are grouped under one labelled section per repository, the task's own recorded project, in the order each repository's first agent arrives, and agents keep their order within a section.
 The cursor indexes that grouped order, and after every refresh the watch loop finds the selected agent again by its task id, so a refresh that regroups or reorders rows leaves the cursor, and what enter opens, on the same worker.
 
-`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, purple, cyan, white and back to none.
+`c` cycles the selected agent's bar colour through red, orange, green, yellow, blue, magenta, purple, cyan, white and back to none.
 `purple` is #9A7FB0, a clearly different shade from `magenta`, which in the captain's theme is #B16286: it is drawn in 24-bit colour when the terminal announces `COLORTERM=truecolor`, and otherwise as the nearest 256-colour value, 103.
+`orange` is #D78787, the orange of the captain's Claude Code input border, exactly 256-colour 174.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
 `bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
 `C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
@@ -489,6 +490,20 @@ In `by-role` a passed or running GITHUB CI shares slot 95 with the cells that co
 The band runs round every solid box as a snake, the way it looks round the dashed GITHUB CI box: its first two cells are drawn in heavy line characters (`━ ┃ ┏ ┓ ┗ ┛`) and the rest of its length in light dashes (`╌ ┆`), keeping its speed, direction, length and `▶` mark.
 Only the cells the band covers change, so a box at rest draws today's border, and GITHUB CI keeps its own dashed box.
 The rule that no cell of the trail is darker than its border holds in both looks.
+
+### Docs and the PR text at the same time
+
+no-mistakes asks the crewmate for the PR text when Docs starts, and the crewmate writes it while Docs runs; the captain's approved design of 2026-12-29 draws that as "just a line in between and band running around both".
+The collector reads the start and finish from no-mistakes' own record, its `run_pr_texts` table (`requested_at`, `accepted_at`, `reused_from`, owned by `internal/db/fork_pr_text.go` in kirangathani/no-mistakes), in the same statement as the rest of the run, and states it as `pr_text`; a missing table or row is `null` and the row is drawn as before.
+
+1. Docs running and the text being written: the band runs round both boxes, and push+PR says how long since the text was asked for, then `writing text`, then `crewmate`.
+2. Text accepted, Docs still running: only Docs has the band, and push+PR says `text ready`, then `crewmate`; a text reused from an earlier run counts as accepted from the start.
+3. Docs finished: push+PR is drawn as any stage is.
+4. While 1 or 2 holds, the arrow from Docs to push+PR is a plain line, where the two sit side by side.
+5. Docs finished and the text still missing: push+PR has the band and says `writing text`.
+
+No box moves and no row is added: `writing text` is one column wider than the cell's own detail field, so it runs on into the empty gutter after the box.
+In `by-role` both boxes are an LLM's steps, so both bands are purple.
 
 ### Who, model and effort
 

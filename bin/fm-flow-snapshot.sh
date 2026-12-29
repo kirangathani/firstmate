@@ -235,7 +235,7 @@ run_bounded() {  # <seconds> <command...>
 RUN_INDEX_COLS=''
 run_index_has() {  # <column> -> 0 when the runs table has it
   if [ -z "$RUN_INDEX_COLS" ]; then
-    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|' || name FROM sqlite_master WHERE type = 'table' AND name IN ('agent_invocations', 'step_agents');" 2>/dev/null |
+    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|' || name FROM sqlite_master WHERE type = 'table' AND name IN ('agent_invocations', 'step_agents', 'run_pr_texts');" 2>/dev/null |
       cut -d'|' -f2 | tr '\n' ' ') "
   fi
   case "$RUN_INDEX_COLS" in
@@ -249,7 +249,7 @@ run_index_has() {  # <column> -> 0 when the runs table has it
 # read: it lists each table as a token beside the runs columns.
 run_index_has_invocations() { run_index_has agent_invocations; }
 
-run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<invocations>|<error>" or empty
+run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<invocations>|<pr_text>|<error>" or empty
   [ -f "$NM_DB" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
   # created_at is read as well as updated_at because it is the one machine
@@ -306,6 +306,17 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
     inv_col="COALESCE((SELECT group_concat(i.step || '=' || COALESCE(i.model, '') || '=' || i.mode || '=', ';')
         FROM ($inv_sel) i), '')"
   fi
+  # The PR text the crewmate writes while Docs runs, from no-mistakes' own
+  # record (`run_pr_texts`, owned by internal/db/fork_pr_text.go in
+  # kirangathani/no-mistakes): `<requested_at>=<accepted_at>=<reused_from>`,
+  # epoch seconds, accepted_at 0 while the text is still being written. An
+  # older daemon has no such table, and a run without a request has no row;
+  # both read as empty, which the viewer draws as it always did.
+  local pt_col="''"
+  if run_index_has run_pr_texts; then
+    pt_col="COALESCE((SELECT t.requested_at || '=' || t.accepted_at || '=' || t.reused_from
+        FROM run_pr_texts t WHERE t.run_id = r.id), '')"
+  fi
   sqlite3 "file:$NM_DB?mode=ro" \
     "SELECT r.id, r.status, r.updated_at, r.created_at,
             (SELECT COUNT(*) FROM runs c WHERE c.branch = r.branch),
@@ -313,7 +324,7 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
                        WHERE c.branch = r.branch AND c.created_at < r.created_at
                        ORDER BY c.created_at DESC LIMIT 1), 0),
             COALESCE(r.head_sha, ''), $wt_col,
-            COALESCE(p.default_branch, 'main'), $inv_col, COALESCE(r.error, '')
+            COALESCE(p.default_branch, 'main'), $inv_col, $pt_col, COALESCE(r.error, '')
        FROM runs r JOIN repos p ON p.id = r.repo_id
       WHERE r.branch = '$(printf '%s' "$1" | sed "s/'/''/g")'
       ORDER BY r.created_at DESC LIMIT 1;" 2>/dev/null | head -1
@@ -1205,7 +1216,7 @@ row_common() {  # <task-json>
 agent_json() {  # <task-json>
   local task=$1 id kind mode project worktree window branch endpoint_alive agent_alive pr_url
   local idx run_id run_status run_updated run_created run_number axi rc steps actives ci meta skip_local skip_ci
-  local run_count prev_ended run_head run_worktree run_error default_branch run_inv=
+  local run_count prev_ended run_head run_worktree run_error default_branch run_inv='' run_pr_text='' pr_text=null
 
   row_common "$task"
   id=$FM_ROW_ID
@@ -1307,7 +1318,7 @@ agent_json() {  # <task-json>
     # The error text is the last field on purpose: `read` hands the remainder
     # of the line to the last name, so a separator inside the text stays in it.
     IFS='|' read -r run_id run_status run_updated run_created run_count \
-      prev_ended run_head run_worktree default_branch run_inv run_error <<<"$idx"
+      prev_ended run_head run_worktree default_branch run_inv run_pr_text run_error <<<"$idx"
     # Never 0: a branch with a run always has at least one, so a zero here would
     # mean the read went wrong, and blank is the honest answer for that.
     case ${run_count:-} in
@@ -1315,6 +1326,19 @@ agent_json() {  # <task-json>
       *) run_number=$run_count ;;
     esac
     case ${prev_ended:-} in ''|*[!0-9]*) prev_ended=0 ;; esac
+    # The PR text record, stated only when it reads cleanly: a request time,
+    # an acceptance time or null while it is being written, and the run whose
+    # text was reused, which the viewer counts as accepted from the start.
+    if [ -n "$run_pr_text" ]; then
+      local pt_req pt_acc pt_from
+      IFS='=' read -r pt_req pt_acc pt_from <<<"$run_pr_text"
+      case "$pt_req:$pt_acc" in
+        *[!0-9:]*|:*|*:) ;;
+        *) pr_text=$(jq -nc --argjson r "$pt_req" --argjson a "$pt_acc" --arg f "$pt_from" \
+             '{requested_at:$r, accepted_at:(if $a == 0 then null else $a end),
+               reused_from:(if $f == "" then null else $f end)}') ;;
+      esac
+    fi
     case ${run_updated:-} in ''|*[!0-9]*) run_updated=0 ;; esac
     case ${run_created:-} in ''|*[!0-9]*) run_created=0 ;; esac
     local axi_err
@@ -1666,12 +1690,14 @@ agent_json() {  # <task-json>
     --argjson ci "$ci" \
     --argjson catch_up "$catch_up" \
     --argjson stage_agents "$invocations" \
+    --argjson pr_text "$pr_text" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
       window:$window, kind:$kind, mode:$mode,
       pipeline:true,
       catch_up:$catch_up,
       stage_agents:$stage_agents,
+      pr_text:$pr_text,
       state:null,
       run_number:$run_number,
       endpoint_alive:$endpoint_alive,

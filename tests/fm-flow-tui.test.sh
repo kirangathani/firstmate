@@ -2532,9 +2532,12 @@ if (!lab.startsWith("\x1b[31m── eln \x1b[0m\x1b[2m3 agents \x1b[0m\x1b[31m�
 if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's label changed");
 // Each further press moves the whole section on, and the last returns to none.
 c = cycleRepoColour(c.colours, agents, "/p/eln");
-eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
+eq(barsOf(c.colours), { e1: "38;5;174", e2: "38;5;174", e3: "38;5;174", f1: "none" }, "second C");
+// orange, the captain's addition, comes straight after red: #D78787, 256-colour 174.
+eq(T.nextBarColour("red"), "orange", "the colour after red");
+eq(T.nextBarColour("orange"), "green", "the colour after orange");
 let w = c.colours;
-for (let i = 0; i < 6; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+for (let i = 0; i < 7; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, { "repo:/p/eln": "white" }, "C through to white");
 // purple, the captain's addition, comes after magenta and is not magenta's slot.
 eq(T.nextBarColour("magenta"), "purple", "the colour after magenta");
@@ -2556,16 +2559,16 @@ eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colou
 // and takes the colour after the repository's own; with no repository colour
 // it takes the first.
 c = cycleRepoColour(before, agents, "/p/eln");
-eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
-eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+eq(c.colours, { "repo:/p/eln": "orange" }, "C on a mixed section");
+eq(barsOf(c.colours), { e1: "38;5;174", e2: "38;5;174", e3: "38;5;174", f1: "none" }, "a mixed section is one colour after C");
 // Each further press moves the whole once-mixed section on together.
 const after = cycleRepoColour(c.colours, agents, "/p/eln");
-eq(after.next, "yellow", "a second C on a once-mixed section");
-eq(barsOf(after.colours), { e1: "33", e2: "33", e3: "33", f1: "none" }, "a once-mixed section moves on as one");
+eq(after.next, "green", "a second C on a once-mixed section");
+eq(barsOf(after.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a once-mixed section moves on as one");
 eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
   { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
 // c after C: one agent again wins over the section.
-eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "32", e2: "32", e3: "36", f1: "none" }, "c after C");
+eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "38;5;174", e2: "38;5;174", e3: "36", f1: "none" }, "c after C");
 
 // A new agent joining the section wears the repository's colour.
 agents = [...agents, agent("e4", "/p/eln")];
@@ -2581,8 +2584,8 @@ const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
 const file = dir + "/c.json";
 saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
 eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
-saveColours(file, { e2: "purple" });
-eq(loadColours(file), { e2: "purple" }, "purple read back");
+saveColours(file, { e2: "purple", e3: "orange" });
+eq(loadColours(file), { e2: "purple", e3: "orange" }, "purple and orange read back");
 fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
 eq(loadColours(file), { e1: "red" }, "an old colours file");
 process.exit(bad ? 1 : 0);
@@ -2868,6 +2871,83 @@ node "$TMP_ROOT/crowsnest.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
 pass "by-role colours finished and running boxes by who does the step, every other state and by-status keep today's colours"
 pass "a bad crowsnest colours file draws by-status and names the bad value on screen"
 pass "the band runs round a solid box as a snake with a heavy head and a dashed tail, and a box at rest keeps its border"
+
+# --- Docs and the PR text at the same time --------------------------------------
+#
+# The captain's approved design (2026-12-29): while Docs runs and the crewmate
+# writes the PR text, the band runs round both boxes and the arrow between them
+# is a plain line; an accepted or reused text says `text ready`; once Docs is
+# done push+PR is drawn as usual, or with the band and `writing text` when the
+# text is still missing. No record is today's drawing. Both looks.
+cat >"$TMP_ROOT/prtext.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const { render, cellSpans, rowSteps, crowsnestStyle } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status) => ({ step, status, findings: 0, duration_ms: 70000 });
+const NEW = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const OLD = "intent rebase review test document lint push pr ci".split(" ");
+const mk = (id, docs, push, pt, names = NEW) => ({ id, branch: `fm/${id}`, project: "/p/eln", worktree: "/wt",
+  window: "fm:x", kind: "ship", mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null }, collection: { ok: true, reason: "", epoch: 1000 },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...names.map((s) => st(s, s === "document" ? docs
+    : ["push", "pr", "ci"].includes(s) ? push : "completed"))],
+  active_steps: [], plan: [], pr_text: pt,
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 } });
+const WRITING = { requested_at: 910, accepted_at: null, reused_from: null };
+const READY = { requested_at: 910, accepted_at: 980, reused_from: null };
+const REUSED = { requested_at: 910, accepted_at: null, reused_from: "01J" };
+const cellsOf = (a, style, cols = 200) => {
+  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1000, agents: [a] };
+  const raw = render(snap, { rows: 40, cols, sel: -1, cell: -1, anim: 3, crowsnest: style });
+  const f = raw.map(plain);
+  const h = f.findIndex((l) => l.includes(` ${a.id}`));
+  const sp = cellSpans(snap, cols, a);
+  const d = rowSteps(a).findIndex((s) => s.key === "document"), p = rowSteps(a).findIndex((s) => s.key === "pr");
+  const box = (i) => [1, 2, 3].map((r) => f[h + r].slice(sp[i][0], sp[i][0] + sp[i][1])).join("");
+  const rawBox = (i) => raw[h + 1];
+  return {
+    docsBand: box(d).includes("▶"), prBand: box(p).includes("▶"),
+    gutter: f[h + 2].slice(sp[d][0] + sp[d][1], sp[p][0]),
+    t1: f[h + 4].slice(sp[p][0], sp[p][0] + sp[p][1]).trim(),
+    t2: f[h + 5].slice(sp[p][0], sp[p + 1][0]).trim(),
+    who: f[h + 6].slice(sp[p][0], sp[p + 1][0]).trim(),
+    top: raw[h + 1],
+  };
+};
+const want = {
+  "1 writing while docs runs": [mk("s1", "running", "pending", WRITING), { docsBand: true, prBand: true, plain: true, t1: "1m30s", t2: "writing text" }],
+  "2 ready while docs runs": [mk("s2", "running", "pending", READY), { docsBand: true, prBand: false, plain: true, t1: "text ready", t2: "" }],
+  "2 a reused text is ready from the start": [mk("s2r", "running", "pending", REUSED), { docsBand: true, prBand: false, plain: true, t1: "text ready", t2: "" }],
+  "3 docs done, push+PR running": [mk("s3", "completed", "running", READY), { docsBand: false, prBand: true, plain: false, t1: "", t2: "" }],
+  "5 docs done, text missing": [mk("s5", "completed", "pending", WRITING), { docsBand: false, prBand: true, plain: false, t1: "1m30s", t2: "writing text" }],
+  "no record is today's drawing": [mk("s0", "running", "pending", null), { docsBand: true, prBand: false, plain: false, t1: "", t2: "" }],
+};
+for (const style of [crowsnestStyle({ boxes: "by-status" }), crowsnestStyle({ boxes: "by-role" })]) {
+  for (const [name, [a, w]] of Object.entries(want)) {
+    for (const cols of [200, 143]) {
+      const c = cellsOf(a, style, cols);
+      const plainLine = /^─+$/.test(c.gutter), arrow = /→$/.test(c.gutter);
+      const got = { docsBand: c.docsBand, prBand: c.prBand, plain: plainLine, t1: c.t1, t2: c.t2 };
+      if (JSON.stringify(got) !== JSON.stringify(w)) say(`${style.boxes} ${cols}: ${name}: ${JSON.stringify(got)}, want ${JSON.stringify(w)}`);
+      if (!plainLine && !arrow) say(`${style.boxes} ${cols}: ${name}: the gutter is neither a line nor an arrow: "${c.gutter}"`);
+      if (!c.who.startsWith("crewmate")) say(`${style.boxes} ${cols}: ${name}: push+PR is not the crewmate's: ${c.who}`);
+      // In by-role both are LLM steps, so every band is purple.
+      if (style.boxes === "by-role" && (w.docsBand || w.prBand) && !c.top.includes("\x1b[1;35m")) say(`by-role: ${name}: the band is not purple`);
+      if (style.boxes === "by-status" && (w.docsBand || w.prBand) && !c.top.includes("\x1b[1;92m")) say(`by-status: ${name}: the band is not green`);
+    }
+  }
+}
+// Where Docs and push+PR are not side by side the arrows between stay arrows.
+const apart = cellsOf(mk("ap", "running", "pending", WRITING, OLD), crowsnestStyle(undefined));
+if (!/→$/.test(apart.gutter.trimEnd()) && apart.gutter.includes("─")) say("a gutter away from push+PR lost its arrow");
+if (!apart.prBand || apart.t2 !== "writing text") say(`docs apart from push+PR: ${JSON.stringify(apart)}`);
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/prtext.mjs" "$TUI" </dev/null || fail "Docs and the PR text at the same time drew wrong"
+pass "Docs and the PR text written at the same time draw each state of the captain's design in both looks"
 
 # --- catching up with main, and who runs each stage --------------------------
 #
