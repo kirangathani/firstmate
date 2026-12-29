@@ -351,7 +351,7 @@ The `GITHUB CI` cell turns the same colour with `action needed from upstream` wr
 
 The colour is lilac, `38;5;147`, and it is the ONE value in this view that is not a terminal palette slot - the exception to the colour policy stated at the top of this document.
 Every slot is carrying a meaning already: 94 is failure, skipped and scouting, 95 is unreadable, 96 is identity, 93 is waiting on the captain.
-A second 256-colour value, purple `38;5;135`, carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
+A second 256-colour value, purple `38;5;140` (#af87d7, softened from a neon `135` to sit with the captain's Gruvbox Dark palette), carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
 A sixteen-colour view cannot grow a seventh meaning without one of those becoming ambiguous.
 The exception is narrow on purpose: the token is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change rather than a hue spread through the frame.
 
@@ -487,7 +487,7 @@ A stage that has not run yet names who will run it, dimmed, with no model.
 A skipped stage names nobody, because its time line already says `skipped`.
 A stage this view does not know is `agent`.
 
-The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, the slot that renders pink in the captain's theme, by his ruling of the same day, while the GITHUB CI box keeps its status colours.
+The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours.
 Only the role name takes these colours: model is cyan and effort dim, never one of this view's alarm slots, because who runs a stage is an identity, never a fault.
 The header line carries the key, `llm`, `deterministic` and `github-ci` in those three colours, in the place the `N unreadable` and `N hidden, worker gone` counts used to be: the captain replaced them on 2026-12-29.
 Those counts stay in the snapshot's own data (`collection`, `omitted`), and an agent that cannot be read still says so on its own block.
@@ -1086,7 +1086,7 @@ The label only: the step's name in no-mistakes and in the snapshot data stays `r
 
 Two rulings from 2026-09-24, in his words: "change the run numbers to make them pink instead of red", and "change the githubci FAIL and other failed boxes to the same pink not red".
 
-Pink is what his terminal theme renders for `sgr("94")`, the slot `scouting` and `skipped` already use, so nothing here is a new colour: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
+He called `sgr("94")` pink then, the slot `scouting` and `skipped` already use, so nothing here was a new colour; his screenshots of 2026-12-29 show that slot as blue, the same as `skipped`, and he calls it blue: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
 That is the whole of the change: the `GITHUB CI` cell's `FAIL`, a failed stage box, a compact row's `failed` state word, and the note naming how a run ended.
 `sgr("91")` has no remaining use and is gone, so there is no second failure colour left to drift.
 
