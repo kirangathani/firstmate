@@ -3792,7 +3792,7 @@ test_no_mistakes_record_is_read_before_github_reverification() {
   run_record_merge "$case_dir" 171
   expect_code 0 "$RECORD_MERGE_RC" "gh-reverify-record-first: the matching record must let the merge land"
   assert_grep 'used the no-mistakes record' "$case_dir/stderr" "gh-reverify-record-first: the record must be the evidence used"
-  assert_no_grep 'check-runs' "$case_dir/gh-api.log" "gh-reverify-record-first: GitHub's check must not have been asked"
+  [ ! -e "$case_dir/gh-api.log" ] || fail "gh-reverify-record-first: GitHub's check must not have been asked"
   pass "no-mistakes' record is used before GitHub's re-verification check is asked"
 }
 
