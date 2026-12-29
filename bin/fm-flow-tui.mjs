@@ -840,7 +840,9 @@ function activeMs(agent, spec) {
 //                no model, while they do not say which
 //   screenshots  ui-checker
 //   docs         docs-controller
-//   push+PR      pr-writer
+//   push+PR      crewmate, on the worker's own model, because the crewmate
+//                writes the PR text; pr-writer, on its own model, only for a
+//                run whose own records show no-mistakes' agent wrote it
 //   GITHUB CI    GitHub (drawn by ciBox)
 // A stage this view does not know is `agent`. `code`, `GitHub` and merge have
 // no model or effort. A no-mistakes agent's model, effort and review mode come
@@ -854,7 +856,7 @@ function activeMs(agent, spec) {
 const STAGE_WHO = new Map([
   ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "crewmate"],
   ["lint", "code"], ["test", "code"], ["review", "reviewer"],
-  ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "pr-writer"],
+  ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "crewmate"],
 ]);
 // The shorter spelling used ONLY where a cell and the gutter beside it are too
 // narrow for the full name, so a name is never cut off mid-word.
@@ -871,7 +873,8 @@ export function stageWho(agent, spec, state) {
   const who = STAGE_WHO.get(spec.key) ?? "agent";
   if (later) return { who, model: "", effort: "", later: true };
   if (who === "code" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
-  if (spec.key === "building") {
+  const byPRWriter = spec.key === "pr" && keys.some((k) => rec[k]);
+  if (spec.key === "building" || (spec.key === "pr" && !byPRWriter)) {
     const w = agent?.worker ?? {};
     return { who, model: modelShort(w.model), effort: effortShort(w.effort), later: false };
   }
@@ -879,7 +882,8 @@ export function stageWho(agent, spec, state) {
     const mode = rec.review?.mode;
     if (mode !== "single" && mode !== "council") return { who: "reviewing", model: "", effort: "", later: false };
   }
-  const named = mode => (spec.key === "review" ? (mode === "council" ? "reviewer-council" : "reviewer") : who);
+  const named = (mode) => (spec.key === "review" ? (mode === "council" ? "reviewer-council" : "reviewer")
+    : spec.key === "pr" ? "pr-writer" : who);
   const pick = (f) => keys.map((k) => rec[k]?.[f]).find((v) => typeof v === "string" && v !== "");
   const live = stepModel(agent, spec);
   const model = pick("model") || (live && live.model) || "";
@@ -1482,27 +1486,38 @@ function shownName(agent) {
 }
 
 // One of the three under-rows, laid out across the cells on screen. Each text
-// starts at its own cell's left edge and may run on into the gutter to its
-// right, keeping one column clear before the next cell, so a name is never cut
-// to the cell's own width. A name too long even for that takes its shorter
-// spelling (WHO_SHORT), and only then the visible ellipsis fit() leaves.
+// starts at its own cell's left edge; one longer than the room up to the next
+// cell (keeping a column clear before it) shifts left into the free space the
+// text before it left, so a name is never cut to its cell's width. Only a name
+// too long even for that takes its shorter spelling (WHO_SHORT), and only then
+// the visible ellipsis fit() leaves.
 export function underLine(shown, lay, shape, row) {
-  let out = "";
-  let carry = 0;
+  const starts = [];
+  let x = 0;
   shown.forEach((c, i) => {
     const idx = lay.first + i;
-    if (i > 0) out += " ".repeat(Math.max(0, gutterWidth(idx, lay.gap, shape) - carry));
-    const cw = shape.widths[idx];
-    const room = i < shown.length - 1 ? cw + gutterWidth(idx + 1, lay.gap, shape) - 1 : cw;
-    const [raw = "", paint = (x) => x] = Array.isArray(c[row]) ? c[row] : [];
+    if (i > 0) x += gutterWidth(idx, lay.gap, shape);
+    starts.push(x);
+    x += shape.widths[idx];
+  });
+  let out = "";
+  let cursor = 0;
+  shown.forEach((c, i) => {
+    const [raw = "", paint = (v) => v] = Array.isArray(c[row]) ? c[row] : [];
     let t = String(raw ?? "");
+    if (!t) return;
+    const limit = i < shown.length - 1 ? starts[i + 1] - 1 : x;
+    const room = limit - cursor;
     if (t.length > room) t = WHO_SHORT.get(t) ?? t;
     t = fit(t, room);
-    carry = Math.max(0, t.length - cw);
-    out += (t ? paint(t) : "") + " ".repeat(Math.max(0, cw - t.length));
+    if (!t) return;
+    const at = Math.max(cursor, Math.min(starts[i], limit - t.length));
+    out += " ".repeat(at - visibleLen(out)) + paint(t);
+    cursor = at + t.length + 1;
   });
-  return out;
+  return out + " ".repeat(Math.max(0, x - visibleLen(out)));
 }
+const visibleLen = (s) => s.replace(ANSI, "").length;
 
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const shape = rowShape(agent);

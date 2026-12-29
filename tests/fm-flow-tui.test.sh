@@ -1557,12 +1557,13 @@ pass "an axis with no machine record behind it renders as a dash"
 
 # A finished cell KEEPS its label for the rest of the run, by the captain's
 # order of 2026-12-29. Here nothing recorded the run's own agents, so each agent
-# stage shows a dash for its model rather than a guess, the review - whose kind
+# stage shows a dash for its model rather than a guess, push+PR is the
+# crewmate's own, the review - whose kind
 # is not recorded either - names no model, and the code and merge stages none.
 DONE=$(model_agent done-d4 '{"harness":"claude","model":"claude-opus-5","effort":"high"}' \
   "$(steps_all completed | jq '[{step:"building",status:"completed",findings:0,duration_ms:60000}] + .')" '[]')
 out=$(labels "[$DONE]")
-[ "$out" = "$(label_rows 0:'opus 5' 1:- 5:- 7:- -- 0:high)" ] ||
+[ "$out" = "$(label_rows 0:'opus 5' 1:- 5:- 7:'opus 5' -- 0:high 7:high)" ] ||
   fail "a finished row did not keep each stage's label:
 $out"
 pass "a finished cell keeps its model label for the rest of the run"
@@ -2486,3 +2487,155 @@ node "$TMP_ROOT/shapes.mjs" "$TUI" </dev/null ||
   fail "rows of different shapes, repository sections or the bar colour drew wrong"
 pass "each row draws its own run's stages, unfamiliar and skipped ones included, under its repository's label"
 pass "an agent's bar colour marks only its own block and leaves every state colour as it was"
+
+# --- catching up with main, and who runs each stage --------------------------
+#
+# The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
+# worker was told to merge it in and push: no pipeline run starts for that, so
+# the view kept every box green, `8/8 passed` and `your word`, as if nothing
+# was happening. PR 141 showed the same while its copy held 12 unpushed
+# commits. The collector states the branch's catch-up state (`catch_up`, read
+# from bin/fm-stale-base.sh --records and git); this pins what each one draws.
+cat >"$TMP_ROOT/catchup.mjs" <<'JS'
+const m = await import(process.argv[2]);
+const { render, layout, rowShape, rowSteps, catchUpState, ciVerdict, premergeVerdict } = m;
+const base = JSON.parse(process.argv[3]);
+let bad = 0;
+const say = (msg) => { console.error(msg); bad++; };
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+const PURPLE = "\x1b[38;5;135m";
+const T = base.agents[0];
+const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
+const green = {
+  ...T, id: "eln-lint-a1", run_number: 1, endpoint_alive: true,
+  pr: { url: "https://github.com/kirangathani/eln/pull/144", number: 144 },
+  run: { present: true, id: "01K", status: "completed", error: "", head: "" },
+  project: "/p/eln",
+  steps: [done("building"), ...["intent", "rebase", "review", "screenshots", "test", "document", "lint", "push", "pr", "ci"].map(done)],
+  ci: { collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 8, failed: 0, pending: 0,
+        skipped: 0, excused: 0, excused_authority: [], head: "ffdd5353", pr_state: "OPEN", superseded: null },
+  catch_up: { state: "level", reason: "", ahead: 0 },
+};
+const shape = rowShape(green);
+const CI = shape.widths.length - 2, PRE = shape.widths.length - 1;
+const COLS = 200;
+const lay = layout(COLS, 0, shape);
+const offsets = [];
+{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
+const frameOf = (a, opts = {}) => {
+  const raw = render({ ...base, agents: [a] }, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(a.id));
+  const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
+  return { raw, frame, head, cell, headRaw: raw[head], headLine: frame[head], header: frame[0],
+           banded: shape.widths.map((_, i) => cell(1, i).includes("▶")) };
+};
+const at = (state, extra = {}) => ({ ...green, id: `cu-${state}`, catch_up: { state, reason: "", ahead: 0, ...extra } });
+
+// State 4, pushed: nothing purple, the checks are the PR's own and the word is asked.
+{
+  const f = frameOf(green);
+  if (f.headRaw.includes(PURPLE)) say("a pushed branch still draws purple");
+  if (f.cell(4, CI) !== "8/8 passed") say(`a pushed branch's CI reads "${f.cell(4, CI)}"`);
+  if (f.cell(4, PRE) !== "your word") say(`a pushed branch's pre-merge reads "${f.cell(4, PRE)}"`);
+  if (!f.header.includes("1 ready to merge")) say(`a pushed green PR was not counted: ${f.header}`);
+}
+// States 1-3 and commits the PR does not hold: the words in purple where the run
+// message goes, CI marked as the old version's, no word asked, nothing counted.
+for (const [state, words, band, extra] of [
+  ["behind", "behind main", false, {}],
+  ["merging", "merging in main", true, {}],
+  ["merged", "merged main, not pushed yet", true, {}],
+  ["unpushed", "12 commits not pushed yet", false, { ahead: 12 }],
+]) {
+  const a = at(state, extra);
+  const f = frameOf(a);
+  if (!f.headLine.includes(`eln  ${words}`)) say(`${state}: head line lacks "${words}" after the repository: ${f.headLine}`);
+  if (!f.headRaw.includes(`${PURPLE}${words}`)) say(`${state}: "${words}" is not purple`);
+  if (f.cell(4, CI) !== "for old version") say(`${state}: CI reads "${f.cell(4, CI)}"`);
+  if (f.cell(5, CI) !== "8/8 passed") say(`${state}: CI lost its tally: "${f.cell(5, CI)}"`);
+  if (f.cell(4, PRE) === "your word") say(`${state}: pre-merge still asks for the word`);
+  if (!f.header.includes("0 ready to merge")) say(`${state}: counted ready: ${f.header}`);
+  if (premergeVerdict(a) === "ready") say(`${state}: premergeVerdict ready`);
+  // The band rides the stage the branch is at - every stage finished, the CI
+  // cell is the old version's - and only while the merge is under way or done.
+  const want = band ? [CI] : [];
+  const got = f.banded.flatMap((b, i) => (b ? [i] : []));
+  if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;135m")) say(`${state}: the band is not purple`);
+  // The captain's own bar colour gives way to purple while this lasts.
+  const barred = frameOf(a, { colours: { [a.id]: "red" } });
+  if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
+}
+// The band rides the first unfinished stage, not always CI.
+{
+  const a = { ...at("merging"), steps: green.steps.map((s) => (s.step === "review" ? { ...s, status: "pending" } : s)) };
+  const f = frameOf(a);
+  const i = rowSteps(a).findIndex((s) => s.key === "review");
+  if (!f.banded[i] || f.banded.filter(Boolean).length !== 1) say(`the band is not on the unfinished review: ${JSON.stringify(f.banded)}`);
+}
+// Unreadable is unknown, never up to date.
+{
+  const a = at("unknown", { reason: "the worker's copy cannot be read", ahead: null });
+  const f = frameOf(a);
+  if (!f.headLine.includes("up to date with main? not read: the worker's copy cannot be read")) say(`unknown head: ${f.headLine}`);
+  if (!f.headRaw.includes("\x1b[95mup to date with main?")) say("unknown is not in the unknown colour");
+  if (f.cell(4, PRE) !== "not read") say(`unknown pre-merge reads "${f.cell(4, PRE)}"`);
+  if (!f.header.includes("0 ready to merge")) say(`unknown counted ready: ${f.header}`);
+  if (catchUpState(a) !== "unknown") say("catchUpState lost unknown");
+}
+// No catch-up record at all - a live run's own, or a row the collector did not
+// ask - changes nothing.
+{
+  const a = { ...green, id: "cu-none", catch_up: null };
+  if (ciVerdict(a) !== "ready" || premergeVerdict(a) !== "ready") say("a row with no catch-up record lost its verdict");
+}
+
+// --- who runs each stage ------------------------------------------------------
+const who = (a) => {
+  const f = frameOf(a);
+  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6] };
+};
+const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
+// Read order 1: step_agents (the collector folds it first), single and council.
+{
+  const single = who(rec({ review: { model: "claude-opus-5", mode: "single", effort: "high" } }));
+  if (!/\breviewer\b/.test(single.who) || single.who.includes("council")) say(`one reviewer reads: ${single.who}`);
+  const council = who(rec({ review: { model: "claude-opus-5", mode: "council", effort: null } }));
+  if (!council.who.includes("reviewer-council")) say(`a council reads: ${council.who}`);
+  if (!council.model.includes("opus 5")) say(`the council's model is not shown: ${council.model}`);
+  // Read order 3: nothing recorded says which, so `reviewing` with no model.
+  const none = who(rec({}));
+  if (!none.who.includes("reviewing")) say(`an unrecorded review reads: ${none.who}`);
+}
+// The rest of the names, and what each carries under it.
+{
+  const w = who(rec({ intent: { model: "claude-opus-5", mode: null, effort: null } }));
+  for (const name of ["crewmate", "intent-controller", "code", "ui-checker", "docs-controller", "GitHub"]) {
+    if (!w.who.includes(name)) say(`the who row lacks ${name}: ${w.who}`);
+  }
+  if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
+  if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
+  if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
+  // merge is always the crewmate, with no model under it.
+  const mergeAt = offsets[rowSteps(green).findIndex((s) => s.key === "rebase")];
+  if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
+  if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
+  const pr = who(rec({ pr: { model: "claude-opus-5", mode: null, effort: null } }));
+  if (!pr.who.includes("pr-writer")) say(`a recorded PR agent is not pr-writer: ${pr.who}`);
+}
+// A stage that has not run yet names who will run it, dimmed, with no model;
+// a skipped stage names nobody.
+{
+  const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
+    : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
+  const w = who(a);
+  if (!w.raw.includes("\x1b[2mdocs-controller")) say("a stage not yet run is not dimmed");
+  if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/catchup.mjs" "$TUI" "$(snap "[$(agent_with tmpl '[]' '{}')]")" ||
+  fail "a branch catching up with main, or who runs each stage, drew wrong"
+pass "a branch catching up with main is drawn in purple, its checks marked old and its PR not counted ready"
+pass "every stage names who runs it, and the model the run's own records give"
