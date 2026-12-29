@@ -601,42 +601,51 @@ crew_quiet_wait() {  # <id> <state-dir> <wait-file>
 
 # "<head>\t<running|passed|failed|none|closed>" for <pr-url> from the shared
 # reader, or exit 1 when it is missing, fails, answers anything but a complete
-# round at most FM_PR_FACTS_MAX_AGE old (exit 0), or has no current entry for
-# that PR.
+# round at most FM_PR_FACTS_MAX_AGE old (exit 0), has no current entry for that
+# PR, or holds a check bin/fm-pr-lib.sh's table cannot classify. That table,
+# fm_pr_rollup_classify over FM_PR_ROLLUP_JQ, is the one owner of what each
+# check state means; the reader's entries are in the `gh pr view --json` shape
+# it reads. Call it in a command substitution: it may source bin/fm-pr-lib.sh.
 _crew_pr_checks() {  # <pr-url>
-  local pr=$1 facts rc=0
+  # Never name a variable here `pr`: shellcheck then reads a sourcing file's
+  # `id=pr-ready-z8` as arithmetic (SC2100, tests/fm-unactioned-guard.test.sh).
+  local pr_url=$1 facts rc=0 key entry head state merged
   [ -x "$FM_PR_FACTS_BIN" ] || return 1
+  if ! command -v fm_pr_rollup_classify >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-pr-lib.sh
+    . "$_FM_CLASSIFY_LIB_DIR/fm-pr-lib.sh" || return 1
+  fi
+  fm_pr_url_parse "$pr_url" || return 1
+  key="$(fm_pr_github_slug_fold "$FM_PR_OWNER" "$FM_PR_REPO")#$FM_PR_NUMBER"
   facts=$(fm_bounded_run "$FM_PR_FACTS_READ_TIMEOUT" "$FM_PR_FACTS_BIN" read --max-age "$FM_PR_FACTS_MAX_AGE" 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 1
-  # Schema fm-pr-facts.v1: .prs["<owner>/<repo>#<n>"] (owner and repo folded
-  # to lower case) holds .data in `gh pr view --json` shape, and an .error
-  # when GitHub could not answer that PR this round, its data then being older.
-  printf '%s' "$facts" | jq -er --arg pr "$pr" '
-    def up: (. // "") | ascii_upcase;
-    def result: if (.conclusion | up) != "" then (.conclusion | up)
-                elif (.status | up) != "" then (.status | up) else (.state | up) end;
-    def pending: result | IN("SUCCESS","FAILURE","ERROR","NEUTRAL","SKIPPED","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE") | not;
-    def failed: result | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE");
-    ($pr | capture("^https://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/(?<n>[1-9][0-9]*)$")
-         | "\(.o | ascii_downcase)/\(.r | ascii_downcase)#\(.n)") as $key
-    | .prs[$key] | select(. != null and ((.error // "") == "")) | .data
-    | (.statusCheckRollup // []) as $c
-    | [ (.headRefOid // ""),
-        ( if .merged == true or (.state | up) != "OPEN" then "closed"
-          elif ($c | length) == 0 then "none"
-          elif any($c[]; pending) then "running"
-          elif any($c[]; failed) then "failed"
-          else "passed" end ) ] | @tsv' 2>/dev/null
+  # Schema fm-pr-facts.v1 (bin/fm-pr-facts.mjs): .prs[<folded key>] carries
+  # .data, and an .error when GitHub could not answer that PR this round.
+  entry=$(printf '%s' "$facts" | jq -er --arg k "$key" \
+    '.prs[$k] | select(. != null and ((.error // "") == "")) | .data
+     | ([.headRefOid // "", .state // "", (.merged == true | tostring)] | @tsv), ('"$FM_PR_ROLLUP_JQ"')' 2>/dev/null) || return 1
+  IFS="$(printf '\t')" read -r head state merged <<< "${entry%%$'\n'*}"
+  [ -n "$head" ] || return 1
+  if [ "$merged" = true ] || [ "$state" != OPEN ]; then
+    printf '%s\tclosed\n' "$head"; return 0
+  fi
+  case "$entry" in *$'\n'*) fm_pr_rollup_classify "${entry#*$'\n'}" ;; *) fm_pr_rollup_classify '' ;; esac
+  [ "$FM_PR_ROLLUP_UNKNOWN" -eq 0 ] || return 1
+  if [ "$FM_PR_ROLLUP_TOTAL" -eq 0 ]; then printf '%s\tnone\n' "$head"
+  elif [ "$FM_PR_ROLLUP_PENDING" -gt 0 ]; then printf '%s\trunning\n' "$head"
+  elif [ $(( FM_PR_ROLLUP_FAILING + FM_PR_ROLLUP_INFRA )) -gt 0 ]; then printf '%s\tfailed\n' "$head"
+  else printf '%s\tpassed\n' "$head"
+  fi
 }
 
 # The checks wait for crew_quiet_wait; exit 1 when it has nothing to say.
 _crew_checks_wait() {  # <meta> <wait-file>
-  local meta=$1 wf=$2 pr wt local_head res head verdict short prev
-  pr=$(sed -n 's/^pr=//p' "$meta" 2>/dev/null | tail -n 1)
+  local meta=$1 wf=$2 pr_url wt local_head res head verdict short prev
+  pr_url=$(sed -n 's/^pr=//p' "$meta" 2>/dev/null | tail -n 1)
   wt=$(sed -n 's/^worktree=//p' "$meta" 2>/dev/null | tail -n 1)
-  [ -n "$pr" ] && [ -n "$wt" ] || return 1
+  [ -n "$pr_url" ] && [ -n "$wt" ] || return 1
   local_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
-  res=$(_crew_pr_checks "$pr") || return 1
+  res=$(_crew_pr_checks "$pr_url") || return 1
   IFS="$(printf '\t')" read -r head verdict <<< "$res"
   [ -n "$head" ] || return 1
   short=${local_head:0:7}
