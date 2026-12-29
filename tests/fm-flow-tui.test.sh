@@ -1341,8 +1341,6 @@ pass "every check count survives at any width the tally itself fits in"
 # lives there and wears this same slot, so a whole-frame grep would find the
 # skipped colour on every row whatever its stages are drawn as, and pass for a
 # reason that has nothing to do with the stages this case is about. The
-# header's colour key and the who row's `GitHub` wear that slot too, the
-# captain's pink (2026-12-29), so both lines are excluded for the same reason.
 # header's colour key and the who row's `GitHub` are excluded too: they once
 # wore that slot, and the lines carry no stage box either way.
 without_head() {  # <id>
@@ -1462,15 +1460,6 @@ const cols = Number(process.argv[4]);
 const frame = render(doc, { rows: 60, cols, sel: 0, cell: -1 })
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
 const head = frame.findIndex((l) => l.includes(doc.agents[0].id));
-const offsets = [];
-{
-  let x = 2;
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
-// head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
-const cells = (row) => CELL_WIDTHS
-  .slice(lay.first, lay.first + lay.count)
-  .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
 // head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
 const spans = __m.cellSpans(doc, cols, doc.agents[0]);
 // Padded to the classic row's cell count, the shape every expectation is written in.
@@ -2436,8 +2425,6 @@ const labelsOf = (id) => {
 };
 const want = {
   "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
-  "new-b1": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
-  "pre-a2": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
   // 230 columns has room to spare, so the box grows to its whole label.
   "new-b1": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
   "pre-a2": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
@@ -2678,7 +2665,6 @@ const base = JSON.parse(process.argv[3]);
 let bad = 0;
 const say = (msg) => { console.error(msg); bad++; };
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
-const PURPLE = "\x1b[38;5;135m";
 const PURPLE = "\x1b[38;5;140m";
 const T = base.agents[0];
 const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
@@ -2695,15 +2681,6 @@ const green = {
 const shape = rowShape(green);
 const CI = shape.widths.length - 2, PRE = shape.widths.length - 1;
 const COLS = 200;
-const lay = layout(COLS, 0, shape);
-const offsets = [];
-{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
-const frameOf = (a, opts = {}) => {
-  const raw = render({ ...base, agents: [a] }, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
-  const frame = raw.map(plain);
-  const head = frame.findIndex((l) => l.includes(a.id));
-  const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
-  return { raw, frame, head, cell, headRaw: raw[head], headLine: frame[head], header: frame[0],
 const frameOf = (a, opts = {}) => {
   const doc = { ...base, agents: [a] };
   const raw = render(doc, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
@@ -2746,10 +2723,6 @@ for (const [state, words, band, extra] of [
   const want = band ? [CI] : [];
   const got = f.banded.flatMap((b, i) => (b ? [i] : []));
   if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
-  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;135m")) say(`${state}: the band is not purple`);
-  // The captain's own bar colour gives way to purple while this lasts.
-  const barred = frameOf(a, { colours: { [a.id]: "red" } });
-  if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
   if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: the band is not purple`);
   // The captain's own bar colour gives way to purple while this lasts.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
@@ -2786,7 +2759,6 @@ for (const [state, words, band, extra] of [
 // --- who runs each stage ------------------------------------------------------
 const who = (a) => {
   const f = frameOf(a);
-  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6] };
   return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6], spans: f.spans };
 };
 const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
@@ -2812,7 +2784,6 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
     if (!w.raw.includes(`${PURPLE}${name}`)) say(`${name} is not purple`);
   }
   if (!w.raw.includes("\x1b[92mdeterministic")) say("deterministic is not green");
-  if (!w.raw.includes("\x1b[94mGitHub")) say("GitHub is not pink");
   // The palette's own pink, slot 95 (Gruvbox Dark's #d3869b), never slot 94,
   // which the captain's screenshots of 2026-12-29 show as the blue `skipped`
   // wears, and never a fixed 256-colour value.
@@ -2822,7 +2793,6 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
   // merge is always the crewmate, with no model under it.
-  const mergeAt = offsets[rowSteps(green).findIndex((s) => s.key === "rebase")];
   const mergeAt = w.spans[rowSteps(green).findIndex((s) => s.key === "rebase")][0];
   if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
   if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
@@ -2835,7 +2805,6 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
-  if (!w.raw.includes("\x1b[2;38;5;135mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (!w.raw.includes("\x1b[2;38;5;140mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
@@ -2850,9 +2819,6 @@ pass "every stage names who runs it, and the model the run's own records give"
 # the captain's order of 2026-12-29: llm purple, deterministic green, github-ci
 # pink, separated like every other item.
 HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
-assert_contains "$HDR" $'\x1b[38;5;135mllm' "the colour key lacks llm in purple"
-assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
-assert_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key lacks github-ci in pink"
 assert_contains "$HDR" $'\x1b[38;5;140mllm' "the colour key lacks llm in purple"
 assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
 assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"

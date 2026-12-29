@@ -119,9 +119,6 @@ const blue = sgr("94");
 const lilac = sgr("38;5;147");
 // PURPLE, the captain's colour for a branch catching up with main outside a
 // pipeline run (2026-12-29), and the second 256-colour exception for the same
-// reason as lilac: every palette slot already carries a meaning. It is a deeper
-// hue than lilac so the two read apart side by side.
-const PURPLE_CODE = "38;5;135";
 // reason as lilac: every palette slot already carries a meaning. 140 (#af87d7)
 // rather than the neon 135 it started as, by his correction of the same day:
 // his palette is Gruvbox Dark, and a softened purple still reads as purple
@@ -964,15 +961,6 @@ export function stageWho(agent, spec, state) {
 // LLM does the step, green when code does, and the same colour dimmed for a
 // stage that has not run yet. Only the name takes it; model and effort keep
 // cyan and dim, never one of this view's alarm slots.
-// GitHub is the exception, pink - this view's slot 94, which renders pink in
-// the captain's theme - by his ruling of the same day; the GITHUB CI box itself
-// keeps its status colours.
-const CODE_ROLES = new Set(["deterministic"]);
-const dimPurple = sgr(`2;${PURPLE_CODE}`);
-const dimGreen = sgr("2;92");
-const dimPink = sgr("2;94");
-export function rolePaint(name, later) {
-  if (name === "GitHub") return later ? dimPink : blue;
 // GitHub is the exception, PINK, by his ruling of the same day: his palette is
 // Gruvbox Dark, whose own pink is terminal slot 95 (bright magenta, #d3869b
 // there), so that slot it is - never 94, which his screenshots show as the blue
@@ -1237,7 +1225,6 @@ function ciCell(agent, anim, band = null) {
       const failing = failed > 0 ? `${failed} fail so far` : "";
       const b = box("GITHUB CI", state, CIW, {
         dashed: true,
-        timer: elapsed ? `${passed}/${total}  ${elapsed}` : `${passed}/${total} so far`,
         // With no elapsed to state - no pipeline run is timing it - a live
         // cell says `running`, the captain's own picture for a task whose
         // local skip leaves GitHub as the only check (2026-12-29); a cell whose
@@ -1646,7 +1633,6 @@ export function githubRowAge(agent, gh) {
 }
 
 function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
-function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const shape = rowShape(agent);
   const specs = rowSteps(agent);
   const cells = specs.map((s) => stepBox(agent, s, anim));
@@ -2361,7 +2347,6 @@ function drawFrame(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint, gh)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
     out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
   });
 
