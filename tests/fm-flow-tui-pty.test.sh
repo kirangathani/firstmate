@@ -465,7 +465,7 @@ the last write to each row winning, and printed one row per line.
 import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 
 flow, keys = sys.argv[1:3]
-KEY = {"down": b"\x1b[B", "enter": b"\r", "colour": b"c", "refresh": b"R"}
+KEY = {"down": b"\x1b[B", "enter": b"\r", "colour": b"c", "repo": b"C", "refresh": b"R"}
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
@@ -572,3 +572,48 @@ review_at=$(printf '%s' "$row" | grep -bo 'review' | head -1 | cut -d: -f1)
 [ "$lint_at" -lt "$review_at" ] || fail "the refreshed row is not in its run's order: $row"
 assert_contains "$(printf '%s\n' "$out" | tail -1)" "target=fm:a2" "enter after the refresh did not open a2"
 pass "an open viewer picks up a new run on refresh, keeps the cursor on the same worker, and enter opens it"
+
+# --- C: the whole repository section's colour ----------------------------------
+#
+# a2 wears its own red and a1 none, so alpha is mixed. C on a2 makes the whole
+# section one colour, the first, because alpha has none of its own, and clears
+# a2's single colour; the title and line take it, the count stays dim.
+CF="$EP/home/config/flow-bar-colours.json"
+printf '{"a2":"red"}\n' > "$CF"
+out=$(entry "down,repo")
+plain=$(printf '%s\n' "$out" | strip)
+[ "$(jq -c . "$CF")" = "{\"repo:$EP/alpha\":\"red\"}" ] ||
+  fail "C did not save alpha's colour in place of a2's: $(cat "$CF")"
+assert_contains "$plain" "C repo colour" "the repository colour key is not named on screen"
+assert_contains "$plain" "repo colour for alpha: red" "the repository colour change was not confirmed on screen"
+pass "C on a mixed section saves one colour for the repository and clears the single colour in it"
+
+# Reopened: alpha's title, line and both bars are red; beta's are not.
+out=$(entry "")
+second=$(printf '%s\n' "$out" | strip | grep -n 'Agent 2  a' | cut -d: -f1)
+b1=$(printf '%s\n' "$out" | strip | grep -n '^── beta' | cut -d: -f1)
+reds=$(printf '%s\n' "$out" | grep -n $'^\x1b\\[31m▌' | cut -d: -f1 | tr '\n' ' ')
+first=${reds%% *}
+last=$(printf '%s' "$reds" | awk '{print $NF}')
+[ -n "$first" ] && [ "$first" -lt "$second" ] && [ "$last" -gt "$second" ] && [ "$last" -lt "$b1" ] ||
+  fail "alpha's two agents do not both wear red, or beta does: rows $reds, second head $second, beta $b1"
+assert_contains "$out" $'\x1b[31m── alpha \x1b[0m\x1b[2m2 agents \x1b[0m\x1b[31m─' "alpha's title and line are not red with a dim count"
+assert_contains "$out" $'\x1b[97m── beta ' "beta's title changed colour"
+pass "a repository colour survives a restart on its title, its line and every bar in it"
+
+# Each press moves the whole section on; past white it is none again.
+printf '{"repo:%s/alpha":"white","b1":"cyan"}\n' "$EP" > "$CF"
+entry "repo" >/dev/null
+[ "$(jq -c . "$CF")" = '{"b1":"cyan"}' ] || fail "C past white did not return alpha to none: $(cat "$CF")"
+pass "C past the last colour returns the section to none and leaves the other repository alone"
+
+# A file that cannot be written: the colour still changes on screen, and the
+# flash says it was not saved.
+printf '{}\n' > "$CF"
+chmod 555 "$EP/home/config"
+out=$(entry "repo")
+chmod 755 "$EP/home/config"
+assert_contains "$(printf '%s\n' "$out" | strip)" "repo colour for alpha: red (not saved:" "an unwritable colours file was not reported"
+assert_contains "$out" $'\x1b[31m── alpha ' "the colour did not change on screen when it could not be saved"
+[ "$(jq -c . "$CF")" = '{}' ] || fail "an unwritable file was changed: $(cat "$CF")"
+pass "a colours file that cannot be written leaves the colour on screen and says it was not saved"
