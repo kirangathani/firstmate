@@ -1082,24 +1082,17 @@ const lay = layout(COLS, 0, __shape);
 if (lay.first !== 0 || lay.count !== CELL_WIDTHS.length) {
   say(`the probe width shows only stages ${lay.first + 1}-${lay.first + lay.count}`);
 }
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  CELL_WIDTHS.forEach((w, i) => {
-    x += i === 0 ? 0 : gutterWidth(i, lay.gap, __shape);
-    offsets.push(x);
-    x += w;
-  });
-}
 
 // One agent per frame: the row indices stay trivial and a failure names the
 // stage rather than a line number. head, top, mid, bot, timer, facts.
 const timerCells = (agent) => {
-  const frame = render({ ...base, agents: [agent] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [agent] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(agent.id));
   const row = frame[head + 4] ?? "";
-  return CELL_WIDTHS.map((w, i) => row.slice(offsets[i], offsets[i] + w).trim());
+  // The frame's own geometry: a wide terminal widens the boxes and arrows.
+  return __m.cellSpans(doc, COLS, agent).map(([x, w]) => row.slice(x, x + w).trim());
 };
 
 const withSkips = (skips) => ({
@@ -1208,12 +1201,6 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
 const RUNNING_MS = 179000;   // "2m59s", as the collector parsed it off active_for
 const PARKED_MS = 1085436;   // the review step's own duration when its findings landed
@@ -1241,11 +1228,12 @@ const agent = {
 // head, top, mid, bot, word, time. The word row and the time row are read
 // through the same layout arithmetic, so a width change moves both together.
 const rowsFor = (a) => {
-  const frame = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [a] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) =>
-    CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return { words: cellsOf(head + 4), times: cellsOf(head + 5) };
 };
 
@@ -1467,19 +1455,15 @@ const __shape = __m.rowShape(__classic);
 const CELL_WIDTHS = __shape.widths;
 const doc = JSON.parse(process.argv[3]);
 const cols = Number(process.argv[4]);
-const lay = layout(cols, 0, __shape);
 const frame = render(doc, { rows: 60, cols, sel: 0, cell: -1 })
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
 const head = frame.findIndex((l) => l.includes(doc.agents[0].id));
-const offsets = [];
-{
-  let x = 2;
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 // head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
-const cells = (row) => CELL_WIDTHS
-  .slice(lay.first, lay.first + lay.count)
-  .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+const spans = __m.cellSpans(doc, cols, doc.agents[0]);
+// Padded to the classic row's cell count, the shape every expectation is written in.
+const cells = (row) => Array.from({ length: CELL_WIDTHS.length }, (_, i) => spans
+  .filter(Boolean)
+  .map(([x, w]) => (frame[head + row] ?? "").slice(x, x + w).trim())[i] ?? "");
 console.log(JSON.stringify({ model: cells(7), effort: cells(8) }));
 JS
 
@@ -1764,16 +1748,14 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
-const frameFor = (agents) =>
-  render({ ...base, agents }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+const frameFor = (agents) => {
+  const doc = { ...base, agents };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  frame.spans = __m.cellSpans(doc, COLS, agents[0]);
+  return frame;
+};
 
 // head, top, mid, bot, then the four detail rows, then the spacer, then facts.
 const DETAIL_ROWS = [4, 5, 6, 7];
@@ -1782,8 +1764,8 @@ const checkAlign = (frame, id) => {
   const head = frame.findIndex((l) => l.includes(id));
   for (const r of DETAIL_ROWS) {
     const line = frame[head + r] ?? "";
-    CELL_WIDTHS.forEach((w, i) => {
-      const cell = line.slice(offsets[i], offsets[i] + w);
+    frame.spans.forEach(([x, w], i) => {
+      const cell = line.slice(x, x + w);
       if (cell.trim() === "") return;
       if (cell[0] === " ") {
         say(`${id} row ${r} cell ${i} is not left-aligned to its box: "${cell}"`);
@@ -1961,13 +1943,10 @@ const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{ let x = 2; for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; } }
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 // The SGR codes painting the visible glyphs of cell i on one raw row, so a
 // box's colour is read off the bytes rather than inferred from a word.
-const paints = (raw, i) => {
+const paints = (raw, i, sp) => {
   const out = new Set();
   const re = /\x1b\[([0-9;]*)m/g;
   let cur = "", col = 0;
@@ -1976,23 +1955,25 @@ const paints = (raw, i) => {
     const m = re.exec(raw);
     if (m && m.index === k) { cur = m[1] === "0" ? "" : m[1]; k += m[0].length; continue; }
     const ch = raw[k++];
-    if (col >= offsets[i] && col < offsets[i] + CELL_WIDTHS[i] && ch !== " " && cur) out.add(cur);
+    if (col >= sp[i][0] && col < sp[i][0] + sp[i][1] && ch !== " " && cur) out.add(cur);
     col++;
   }
   return [...out].sort().join(" ");
 };
 const rowsFor = (a) => {
-  const raw = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
   const frame = raw.map(plain);
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) => CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return {
     header: frame[0], head: frame[head], headRaw: raw[head],
     // head, top, mid, bot, then the five detail rows, a blank, and the facts.
     words: cellsOf(head + 4), times: cellsOf(head + 5),
     r3: cellsOf(head + 6), r4: cellsOf(head + 7), r5: cellsOf(head + 8),
     blank: frame[head + 9], facts: frame[head + 10],
-    mid: (i) => paints(raw[head + 2], i),
+    mid: (i) => paints(raw[head + 2], i, spans),
   };
 };
 const at = (key) => STEPS.findIndex((s) => s.key === key);
@@ -2442,8 +2423,9 @@ const labelsOf = (id) => {
 };
 const want = {
   "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
-  "new-b1": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
-  "pre-a2": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  // 230 columns has room to spare, so the box grows to its whole label.
+  "new-b1": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
   "pre-b2": "building push+PR GITHUB CI pre-merge",
 };
 for (const [id, w] of Object.entries(want)) {
@@ -2628,15 +2610,14 @@ const green = {
 const shape = rowShape(green);
 const CI = shape.widths.length - 2, PRE = shape.widths.length - 1;
 const COLS = 200;
-const lay = layout(COLS, 0, shape);
-const offsets = [];
-{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
 const frameOf = (a, opts = {}) => {
-  const raw = render({ ...base, agents: [a] }, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
   const frame = raw.map(plain);
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
-  return { raw, frame, head, cell, headRaw: raw[head], headLine: frame[head], header: frame[0],
+  const spans = m.cellSpans(doc, COLS, a);
+  const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
+  return { raw, frame, head, cell, spans, headRaw: raw[head], headLine: frame[head], header: frame[0],
            banded: shape.widths.map((_, i) => cell(1, i).includes("▶")) };
 };
 const at = (state, extra = {}) => ({ ...green, id: `cu-${state}`, catch_up: { state, reason: "", ahead: 0, ...extra } });
@@ -2707,7 +2688,7 @@ for (const [state, words, band, extra] of [
 // --- who runs each stage ------------------------------------------------------
 const who = (a) => {
   const f = frameOf(a);
-  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6] };
+  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6], spans: f.spans };
 };
 const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
 // Read order 1: step_agents (the collector folds it first), single and council.
@@ -2737,7 +2718,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
   // merge is always the crewmate, with no model under it.
-  const mergeAt = offsets[rowSteps(green).findIndex((s) => s.key === "rebase")];
+  const mergeAt = w.spans[rowSteps(green).findIndex((s) => s.key === "rebase")][0];
   if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
   if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
   const pr = who(rec({ pr: { model: "claude-opus-5", mode: null, effort: null } }));

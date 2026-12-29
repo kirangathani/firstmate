@@ -206,9 +206,14 @@ export function rowSteps(agent) {
 }
 // The stage boxes plus GITHUB CI and pre-merge.
 export const cellCount = (agent) => rowSteps(agent).length + 2;
-const W = 9;
-const CIW = 13;
-const MW = 9;
+// The narrowest each box is ever drawn: a stage box, GITHUB CI, pre-merge.
+// A frame with columns to spare widens them, one width per kind for the whole
+// frame so the columns stay lined up (frameSizes below); between frames they
+// are always these.
+export const BASE_W = 9, BASE_CIW = 13, BASE_MW = 9;
+let W = BASE_W;
+let CIW = BASE_CIW;
+let MW = BASE_MW;
 // One PIPELINE block: the head, the three box rows, the TWO timer rows, the
 // TWO model rows, one further detail row, a blank, and the facts row. One
 // COMPACT block: the head, the state row, and one blank. scrollWindow() below derives the frame from these two numbers, so a
@@ -585,6 +590,11 @@ function box(label, state, width, opts = {}) {
     dashed = false, badge = false, timer = "", timer2 = "",
     who = "", model = "", effort = "", anim = 0, band = null,
   } = opts;
+  if (needs) {
+    const k = label === "GITHUB CI" ? "ci" : label === "pre-merge" ? "pre" : "step";
+    needs[k] = Math.max(needs[k], String(label).length,
+      String(timer).length - 2, String(timer2).length - 2);
+  }
   const base = PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
     ? ["+", "+", "+", "+", "-", ":"]
@@ -635,6 +645,57 @@ function box(label, state, width, opts = {}) {
 // Either way every cell that is drawn is drawn whole. There is no third option
 // where a box is cut in half.
 const GAPS = [5, 3, 1];
+// The longest an arrow grows on a wide terminal, and the widest a box grows to
+// fit its own text. Past them the spare columns stay empty: a row spread
+// across a 400-column window is harder to read than one that stops.
+export const MAX_GAP = 12;
+export const MAX_BOX = 24;
+
+// While set, box() records the width each kind of box needs to show its label
+// and timers whole; frameSizes() sets it for one measuring pass.
+let needs = null;
+
+// The box widths and arrow length for one frame, using the width the terminal
+// has, in the captain's order (2026-12-29): first every box grows until no
+// label or timer under it is cut, then the arrows lengthen evenly toward the
+// right edge, up to MAX_GAP. A terminal with no room to spare at today's
+// widest spacing gets today's sizes exactly, so a narrow frame is unchanged.
+export function frameSizes(agents, cols, build) {
+  const base = { W: BASE_W, CIW: BASE_CIW, MW: BASE_MW, gap: GAPS[0] };
+  const pipes = agents.filter(hasPipeline);
+  if (pipes.length === 0) return base;
+  const need = { step: 0, ci: 0, pre: 0 };
+  needs = need;
+  try { for (const a of pipes) build(a); } finally { needs = null; }
+  const steps = Math.max(...pipes.map((a) => rowSteps(a).length));
+  const avail = Math.floor(cols) - INDENT;
+  // Every row is at most `steps` stage boxes plus GITHUB CI and pre-merge, and
+  // the PR's gutter is never narrower than its label.
+  const total = (z) => steps * (z.W + 2) + z.CIW + 2 + z.MW + 2 +
+    (steps + 1) * z.gap + Math.max(0, PR_LABEL_W - z.gap);
+  const z = { ...base };
+  if (total(z) > avail) return base;
+  const want = {
+    W: Math.min(MAX_BOX, need.step), CIW: Math.min(MAX_BOX, need.ci), MW: Math.min(MAX_BOX, need.pre),
+  };
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const k of ["W", "CIW", "MW"]) {
+      if (z[k] >= want[k]) continue;
+      z[k]++;
+      if (total(z) > avail) z[k]--; else grew = true;
+    }
+  }
+  while (z.gap < MAX_GAP && total({ ...z, gap: z.gap + 1 }) <= avail) z.gap++;
+  return z;
+}
+
+// Draws with a frame's sizes in force and puts the base widths back after,
+// so nothing outside render() ever sees a frame's widths.
+function withSizes(z, fn) {
+  [W, CIW, MW] = [z.W, z.CIW, z.MW];
+  try { return fn(); } finally { [W, CIW, MW] = [BASE_W, BASE_CIW, BASE_MW]; }
+}
 // A row's SHAPE: the width of every cell, left to right, and which gutter the
 // PR number rides. It comes from the row's own stages, so two rows from two
 // builds each lay out their own cells. Exported so a test addresses a cell by
@@ -680,7 +741,7 @@ export function layout(cols, focus = 0, shape = rowShape({}), maxGap = GAPS[0]) 
   const avail = Math.max(1, Math.floor(cols) - INDENT);
   const n = shape.widths.length;
 
-  for (const gap of GAPS) {
+  for (const gap of maxGap > GAPS[0] ? [maxGap, ...GAPS] : GAPS) {
     if (gap > maxGap) continue;
     const total = span(shape, 0, n, gap);
     if (total <= avail) return { gap, first: 0, count: n, width: INDENT + total, n };
@@ -2101,7 +2162,45 @@ export function saveColours(file, colours) {
   fs.renameSync(tmp, file);
 }
 
+// Measures what every box on the frame needs to show whole, picks the frame's
+// sizes from it (frameSizes), and draws with them.
+const sizesFor = (snap, cols) => frameSizes(groupByRepo(snap.agents ?? []), cols, (a) => {
+  for (const s of rowSteps(a)) stepBox(a, s, 0);
+  ciBox(a, 0);
+  premergeBox(a);
+});
+
 export function render(snap, opts) {
+  const z = sizesFor(snap, opts.cols);
+  return withSizes(z, () => drawFrame(snap, { ...opts, maxGap: z.gap }));
+}
+
+// Where each of an agent's cells sits on this frame, as [start column, width]
+// for every cell index, so a test reads a cell exactly where render() put it.
+// A cell outside the frame's stage window is null.
+export function cellSpans(snap, cols, agent, focus = 0) {
+  const { shape, lay } = frameRow(snap, cols, agent, focus);
+  let x = INDENT;
+  return shape.widths.map((w, i) => {
+    if (i < lay.first || i >= lay.first + lay.count) return null;
+    if (i > lay.first) x += gutterWidth(i, lay.gap, shape);
+    const at = x;
+    x += w;
+    return [at, w];
+  });
+}
+
+// One agent's row shape and layout as render() draws it on this frame, so a
+// test addresses a cell by the frame's own widths rather than the base ones.
+export function frameRow(snap, cols, agent, focus = 0) {
+  const z = sizesFor(snap, cols);
+  return withSizes(z, () => {
+    const shape = rowShape(agent);
+    return { shape, lay: layout(cols, focus, shape, z.gap) };
+  });
+}
+
+function drawFrame(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
     flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
@@ -2113,7 +2212,7 @@ export function render(snap, opts) {
   const pipes = agents.filter(hasPipeline);
   const widest = pipes.reduce((m, a) => (cellCount(a) > cellCount(m) ? a : m), pipes[0] ?? {});
   const widestShape = rowShape(widest);
-  const gapCap = layout(cols, 0, widestShape).gap;
+  const gapCap = layout(cols, 0, widestShape, opts.maxGap).gap;
   const selAgent = agents[sel];
   const selCell = selAgent && hasPipeline(selAgent) ? Math.min(cell, cellCount(selAgent) - 1) : cell;
   const focus = selCell < 0 ? 0 : selCell;
