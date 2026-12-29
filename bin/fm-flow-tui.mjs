@@ -1720,13 +1720,6 @@ const visibleLen = (s) => s.replace(ANSI, "").length;
 // The cell a catching-up branch's band runs around: the first stage that has
 // not finished, which is GITHUB CI once its checks are for the old version.
 const catchUpAt = (cells) => cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
-// Who does the step that band runs around, so a bar can wear its colour.
-function catchUpWho(agent) {
-  const specs = rowSteps(agent);
-  const cells = specs.map((s) => stepBox(agent, s, 0));
-  const at = catchUpAt(cells);
-  return at >= 0 && at < specs.length ? cells[at].doer : "GitHub";
-}
 
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const shape = rowShape(agent);
@@ -2228,9 +2221,14 @@ function sectionLabel(agents, i, width, colours = {}) {
 // the same whatever bar an agent wears. Chosen per task id and saved by the
 // watch loop to the file --colours-file names (bin/fm-flow.sh passes
 // config/flow-bar-colours.json), so it survives refreshes and restarts.
+// `purple` is the captain's addition of 2026-12-29: `magenta` is already his
+// theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
+// colour where the terminal announces it (COLORTERM) and otherwise the nearest
+// 256-colour value, 103 (#8787af).
+const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
   ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
-  ["magenta", "35"], ["cyan", "36"], ["white", "37"],
+  ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
 // A repository's colour, chosen with `C`, is saved in the same file under
@@ -2257,13 +2255,12 @@ export function nextBarColour(cur) {
   return i === BAR_COLOURS.length - 1 ? "" : BAR_COLOURS[i + 1][0];
 }
 
-// `catching` is the SGR code a chosen bar takes while its branch is catching
-// up with main, or "" when it is not.
-function withBar(lines, colour, catching = "") {
-  // A bar the captain chose turns purple while the branch is catching up with
-  // main, so his colour never hides it; in `by-role` it takes the colour of the
-  // band, the box the branch is at.
-  const code = BAR_SGR.has(colour) && catching ? catching : BAR_SGR.get(colour);
+// The bar always wears the colour chosen with c or C, in every state: the
+// captain's ruling of 2026-12-29, after a branch behind main overrode it with
+// purple and C on a section changed only one bar of four. Catching up with
+// main is shown by the band and the words, never by the bar.
+function withBar(lines, colour) {
+  const code = BAR_SGR.get(colour);
   if (!code) return lines;
   const bar = `${ESC}${code}m▌${R}`;
   return lines.map((l, i) => {
@@ -2271,12 +2268,6 @@ function withBar(lines, colour, catching = "") {
     if (l === "") return bar;
     return l.startsWith(" ") ? bar + l.slice(1) : l;
   });
-}
-
-// The bar code while catching up: purple, or in `by-role` the band's colour.
-function catchUpBarCode(agent) {
-  if (!byRole()) return PURPLE_CODE;
-  return { llm: PURPLE_CODE, code: "92", github: "95" }[roleKind(catchUpWho(agent))];
 }
 
 export function loadColours(file) {
@@ -2436,8 +2427,7 @@ function drawFrame(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
       : compactBlock(a, n + 1, selected, hint);
-    const catching = hasPipeline(a) && catchUpHolds(a) ? catchUpBarCode(a) : "";
-    out.push(...withBar([...block, ""], barColourOf(colours, a), catching));
+    out.push(...withBar([...block, ""], barColourOf(colours, a)));
   });
 
   out.push(rule);

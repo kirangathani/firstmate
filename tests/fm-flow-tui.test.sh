@@ -2533,8 +2533,14 @@ if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's 
 c = cycleRepoColour(c.colours, agents, "/p/eln");
 eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
 let w = c.colours;
-for (let i = 0; i < 5; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+for (let i = 0; i < 6; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, { "repo:/p/eln": "white" }, "C through to white");
+// purple, the captain's addition, comes after magenta and is not magenta's slot.
+eq(T.nextBarColour("magenta"), "purple", "the colour after magenta");
+eq(T.nextBarColour("purple"), "cyan", "the colour after purple");
+const purpleCode = new Map(T.BAR_COLOURS).get("purple");
+if (!["38;2;154;127;176", "38;5;103"].includes(purpleCode)) say(`purple is not #9A7FB0 or its nearest 256-colour value: ${purpleCode}`);
+eq(barsOf({ "repo:/p/eln": "purple" }).e1, purpleCode, "a purple section");
 w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, {}, "C past white is none");
 eq(draw(w).join("\n"), draw({}).join("\n"), "C to none returns the section to its normal look");
@@ -2574,6 +2580,8 @@ const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
 const file = dir + "/c.json";
 saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
 eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
+saveColours(file, { e2: "purple" });
+eq(loadColours(file), { e2: "purple" }, "purple read back");
 fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
 eq(loadColours(file), { e1: "red" }, "an old colours file");
 process.exit(bad ? 1 : 0);
@@ -2802,8 +2810,9 @@ if (of("passed")[2] !== "95" || !of("running")[2].split(" ").includes("95")) say
   if (!r.raw[r.head + 4].includes("\x1b[95mfor old version")) say("by-role: `for old version` is not pink");
   if (!s.raw[s.head + 4].includes("\x1b[35mfor old version")) say("by-status: `for old version` is not purple");
   if (!r.raw[r.head].includes("\x1b[35mmerging in main")) say("`merging in main` is not purple in by-role");
-  if (!r.raw[r.head + 1].startsWith("\x1b[95m▌")) say("by-role: the bar does not wear the pink of the band's box");
-  if (!s.raw[s.head + 1].startsWith("\x1b[35m▌")) say("by-status: the bar is not purple while catching up");
+  // The bar keeps its chosen red in both looks.
+  if (!r.raw[r.head + 1].startsWith("\x1b[31m▌")) say("by-role: the chosen bar colour was overridden while catching up");
+  if (!s.raw[s.head + 1].startsWith("\x1b[31m▌")) say("by-status: the chosen bar colour was overridden while catching up");
   // Round an unfinished step the band takes that step's doer's colour.
   for (const [key, want] of [["review", "1;35"], ["lint", "1;92"]]) {
     const b = agent(`cu-${key}`, { [key]: "pending" }, { catch_up: { state: "merging", reason: "", ahead: 0 } });
@@ -2926,12 +2935,13 @@ for (const [state, words, band, extra] of [
   const got = f.banded.flatMap((b, i) => (b ? [i] : []));
   if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
   if (band && !f.raw[f.head + 1].includes("\x1b[1;35m")) say(`${state}: the band is not purple`);
-  // The captain's own bar colour gives way to purple while this lasts.
+  // The bar keeps the colour chosen with c or C in every catching-up state
+  // (the captain's ruling of 2026-12-29); the band and the words say it.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
-  if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
-  // And so does a repository's colour, and the band stays purple under it.
+  if (!barred.raw[barred.head + 1].startsWith("\x1b[31m▌")) say(`${state}: the chosen bar colour was overridden`);
+  // A repository's colour too, and the band stays purple beside it.
   const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
-  if (!repoBarred.raw[repoBarred.head + 1].startsWith(PURPLE)) say(`${state}: the repository's bar did not turn purple`);
+  if (!repoBarred.raw[repoBarred.head + 1].startsWith("\x1b[31m▌")) say(`${state}: the repository's bar colour was overridden`);
   if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;35m")) say(`${state}: a repository colour changed the band`);
 }
 // The band rides the first unfinished stage, not always CI.

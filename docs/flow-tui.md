@@ -82,7 +82,8 @@ No source edit is needed when the installed build changes its stages: the next r
 Agents are grouped under one labelled section per repository, the task's own recorded project, in the order each repository's first agent arrives, and agents keep their order within a section.
 The cursor indexes that grouped order, and after every refresh the watch loop finds the selected agent again by its task id, so a refresh that regroups or reorders rows leaves the cursor, and what enter opens, on the same worker.
 
-`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, cyan, white and back to none.
+`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, purple, cyan, white and back to none.
+`purple` is #9A7FB0, a clearly different shade from `magenta`, which in the captain's theme is #B16286: it is drawn in 24-bit colour when the terminal announces `COLORTERM=truecolor`, and otherwise as the nearest 256-colour value, 103.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
 `bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
 `C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
@@ -90,7 +91,8 @@ It paints every agent's bar in that section, the section's title and its line, w
 The colour belongs to the repository, so an agent that joins the section later wears it too.
 A press first clears every single-agent colour in that section, so a section of mixed colours becomes one colour at once, and the colour it moves to is the one after the repository's own, or red when it has none, whichever row is selected.
 `c` still colours one agent, and that colour wins over its repository's until the next `C` on that section.
-Neither key changes the bands that carry meaning: a bar turns purple while its branch catches up with main, and the running stage keeps its own band.
+Neither key changes the bands that carry meaning, and nothing changes the bar: it always shows the colour chosen with `c` or `C`, in every state, by the captain's ruling of 2026-12-29, after a branch behind main overrode it with purple and `C` on a section changed only one bar of four.
+A branch catching up with main is shown by its band and its words instead, and the running stage keeps its own band.
 The footer names both keys, and each change is confirmed on screen with the agent or repository it changed, including when it could not be saved.
 
 ## Fitting the terminal
@@ -472,7 +474,7 @@ It counts only while CI is actually running AND the fleet still believes the wor
 In `by-role`, the captain's rule of 2026-12-29, a finished box and a running one take the colour of who does the step, which is the role name's own colour, so the box and the name under it never disagree: purple for an LLM (building, intent, merge, review, screenshots, docs, push+PR, and a step the run's records show an agent doing), green for code (lint, test), pink for GITHUB CI.
 Only finished and running change.
 Failed, stopped, skipped, waiting, superseded and not-yet-run keep their colours and words in both looks, and pre-merge, which has no doer, keeps its own.
-A branch catching up with main runs its band in the colour of the box it is at, so round GITHUB CI the band and `for old version` are pink, while `merging in main` on the head line stays purple; a captain-chosen bar wears the band's colour while that lasts.
+A branch catching up with main runs its band in the colour of the box it is at, so round GITHUB CI the band and `for old version` are pink, while `merging in main` on the head line stays purple.
 
 GITHUB CI's border by state, `by-status` / `by-role`, from `tests/fm-flow-tui.test.sh`: no PR dim / dim, not read 95 / 95, failed 94 / 94, running green band / pink band, running with its worker gone 95 / 95, superseded 93 / 93, no checks without authority 95 / 95, passed 92 / 95.
 A failed GITHUB CI (94, #83A598) never wears the passed colour in either look.
@@ -1067,7 +1069,7 @@ The collector now states where such a branch is (`catch_up.state`), and every st
 
 While a branch is `behind`, `merging`, `merged` or `unpushed`, the GITHUB CI cell says `for old version` in purple over its tally, pre-merge does not say `your word`, and the PR is not counted in the header's `ready to merge`, because its checks describe the version before the worker's own.
 The words sit on the head line where a run's end is drawn, ahead of it.
-The band runs round the stage the branch is at, the first box that has not finished - GITHUB CI once its checks are marked old - and a captain-chosen bar colour turns purple while any of these states lasts.
+The band runs round the stage the branch is at, the first box that has not finished - GITHUB CI once its checks are marked old; a captain-chosen bar colour keeps its colour throughout.
 No new box is drawn and the merge box gets no new state.
 
 `bin/fm-stale-base.sh --records` is the one owner of "is this branch behind main" and of its acknowledgement; the collector reads it rather than asking a second time, and adds only what that question does not cover, read from the worker's copy without writing to it: whether a merge is in progress there, and whether the copy holds commits the PR does not.
