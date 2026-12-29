@@ -2373,3 +2373,143 @@ plan_snapshot '' > "$PLANOUT"
 got=$(row_plan prerun-p1 "$PLANOUT")
 [ -z "$got" ] || fail "an unreadable installed build still produced a plan: $got"
 pass "the plan follows a binary switch, and an unknown installed build claims none"
+
+# --- a branch catching up with main, outside a pipeline run ------------------
+#
+# ELN PR 144 was green, main moved, and its worker was told to merge main in and
+# push; no pipeline run starts for that, so the view drew the old green PR as
+# ready. `catch_up` is the collector's answer, read from bin/fm-stale-base.sh
+# --records (the one owner of "is this branch behind main" and its
+# acknowledgement) and from the worker's own copy, never from prose. Each state
+# below is a real git fixture: an origin, a project clone, and one worktree per
+# task.
+fm_git_identity
+CU="$TMP_ROOT/catchup"
+CU_HOME="$CU/home"
+mkdir -p "$CU_HOME/state"
+fm_git_init_commit "$CU/project"
+CU_PROJECT=$(cd "$CU/project" && pwd -P)
+git -C "$CU_PROJECT" branch -M main
+fm_git_add_origin "$CU_PROJECT" "$CU/origin.git"
+git -C "$CU_PROJECT" fetch -q origin
+cu_task() {  # <id>: a worktree on fm/<id>, one commit, pushed
+  git -C "$CU_PROJECT" worktree add -q -b "fm/$1" "$CU/wt-$1" main
+  git -C "$CU/wt-$1" commit -q --allow-empty -m "work on $1"
+  git -C "$CU/wt-$1" push -q origin "fm/$1"
+  fm_write_meta "$CU_HOME/state/$1.meta" kind=ship mode=direct-PR "project=$CU_PROJECT" \
+    "worktree=$CU/wt-$1" "window=fm:$1" spawned_at=1
+}
+for t in cu-level cu-behind cu-acked cu-merging cu-merged cu-unpushed; do cu_task "$t"; done
+# Main moves on, from somewhere else, and the clone learns of it the way
+# bin/fm-fleet-sync.sh would.
+git clone -q "$CU/origin.git" "$CU/elsewhere"
+git -C "$CU/elsewhere" commit -q --allow-empty -m "another PR lands"
+git -C "$CU/elsewhere" push -q origin HEAD:main
+git -C "$CU_PROJECT" fetch -q origin
+# Pushed: merged main in and pushed it.
+git -C "$CU/wt-cu-level" merge -q --no-edit origin/main
+git -C "$CU/wt-cu-level" push -q origin fm/cu-level
+# Behind, untouched: nothing to do. Acked: firstmate has told the worker.
+FM_HOME="$CU_HOME" "$ROOT/bin/fm-stale-base.sh" --ack cu-acked >/dev/null
+# Merging: a merge in progress in the worker's copy.
+git -C "$CU/wt-cu-merging" merge -q --no-ff --no-commit origin/main >/dev/null 2>&1
+# Merged, not pushed.
+git -C "$CU/wt-cu-merged" merge -q --no-edit origin/main
+# Level with main, and holding commits the PR does not.
+git -C "$CU/wt-cu-unpushed" merge -q --no-edit origin/main
+git -C "$CU/wt-cu-unpushed" push -q origin fm/cu-unpushed
+git -C "$CU/wt-cu-unpushed" commit -q --allow-empty -m "local one"
+git -C "$CU/wt-cu-unpushed" commit -q --allow-empty -m "local two"
+# Unreadable: the record names a copy that is not there.
+fm_write_meta "$CU_HOME/state/cu-gone.meta" kind=ship mode=direct-PR "project=$CU_PROJECT" \
+  "worktree=$CU/wt-cu-gone" window=fm:cu-gone spawned_at=1
+jq -n --arg p "$CU_PROJECT" --arg cu "$CU" '{tasks: [
+  "cu-level", "cu-behind", "cu-acked", "cu-merging", "cu-merged", "cu-unpushed", "cu-gone"
+  ] | to_entries | map({id: .value, kind: "ship", mode: "direct-PR", project: $p,
+    paths: {worktree: {path: ($cu + "/wt-" + .value)}},
+    endpoint: {target: ("fm:" + .value), exists: true},
+    pr: {url: ("https://github.com/x/y/pull/" + ((.key + 1) | tostring))}})}' > "$CU/fleet.json"
+CU_BEFORE=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
+PATH="$FAKEBIN:$PATH" FM_HOME="$CU_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$CU/none.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$CU/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci > "$TMP_ROOT/cu-out.json" 2>"$TMP_ROOT/cu-err.txt" || fail "the catch-up snapshot failed: $(cat "$TMP_ROOT/cu-err.txt")"
+CU_AFTER=$(cd "$CU" && find . -path ./home -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum)
+cu_state() { jq -r --arg id "$1" '.agents[] | select(.id == $id) | .catch_up | "\(.state)|\(.ahead)"' "$TMP_ROOT/cu-out.json"; }
+for pair in cu-level:level\|0 cu-behind:behind\|0 cu-acked:merging\|0 cu-merging:merging\|0 \
+            cu-merged:merged\|2 cu-unpushed:unpushed\|2 cu-gone:unknown\|null; do
+  got=$(cu_state "${pair%%:*}")
+  [ "$got" = "${pair#*:}" ] || fail "catch-up state for ${pair%%:*} is $got, want ${pair#*:}"
+done
+pass "each catch-up state is read from git and firstmate's own records"
+reason=$(jq -r '.agents[] | select(.id == "cu-gone") | .catch_up.reason' "$TMP_ROOT/cu-out.json")
+case $reason in *"is gone"*) ;; *) fail "an unreadable copy did not say why: $reason" ;; esac
+[ "$CU_BEFORE" = "$CU_AFTER" ] || fail "the catch-up read wrote to a repository:
+$(diff <(printf '%s\n' "$CU_BEFORE") <(printf '%s\n' "$CU_AFTER"))"
+git -C "$CU/wt-cu-merging" rev-parse -q --verify MERGE_HEAD >/dev/null || fail "the read disturbed a merge in progress"
+pass "an unreadable copy is unknown with its reason, and the read writes to no repository"
+
+# A live pipeline run brings main in itself, through its own rebase step, so the
+# question is not asked of it: the suite's running fixture row carries no
+# catch-up record.
+got=$(jq -c '.agents[] | select(.id == "eager-dispatch-e2") | .catch_up' "$OUT")
+[ "$got" = null ] || fail "a live run was given a catch-up record: $got"
+pass "a live pipeline run keeps its own rebase step, with no catch-up record"
+
+# --- who each of a run's own agents is ----------------------------------------
+#
+# Read order, the captain's (2026-12-29): the step_agents table, written when a
+# step starts; else the run's finished agent_invocations; else nothing. Either
+# table may be absent from an older daemon's database.
+sa_db() {  # <file> <with-step-agents 0|1> <with-invocations 0|1> <sql>
+  sqlite3 "$1" <<SQL
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+  default_branch TEXT DEFAULT 'main', created_at INTEGER);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+  updated_at INTEGER, worktree_dir TEXT);
+INSERT INTO repos VALUES ('r1','$PROJECT','u',NULL,'main',1);
+INSERT INTO runs VALUES ('RUN1','r1','fm/sa-task','h','b','completed',NULL,NULL,NULL,2000,2500,NULL);
+$( [ "$2" = 1 ] && printf '%s\n' "CREATE TABLE step_agents (run_id TEXT, step_name TEXT, mode TEXT, reviewers INTEGER,
+  model TEXT, effort TEXT, updated_at INTEGER, PRIMARY KEY (run_id, step_name));" )
+$( [ "$3" = 1 ] && printf '%s\n' "CREATE TABLE agent_invocations (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT,
+  round INTEGER, purpose TEXT, agent TEXT, model TEXT, started_at INTEGER);" )
+$4
+SQL
+}
+sa_read() {  # <db> -> the row's stage_agents
+  jq -n --arg p "$PROJECT" '{tasks: [{id: "sa-task", kind: "ship", mode: "no-mistakes", project: $p,
+    paths: {worktree: {path: "/wt/sa"}}, endpoint: {target: "fm:sa", exists: true}, pr: {url: null}}]}' \
+    > "$TMP_ROOT/sa-fleet.json"
+  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$1" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    "$SNAPSHOT" --no-ci 2>/dev/null | jq -c '.agents[0].stage_agents'
+}
+INV="INSERT INTO agent_invocations VALUES
+  ('i1','RUN1','review',1,'review-plan','claude','claude-opus-5',10),
+  ('i2','RUN1','review',1,'review-assignment','claude','claude-opus-5',11),
+  ('i3','RUN1','intent',1,'intent','claude','claude-sonnet-5',5);"
+# 1. step_agents answers first, including for a step still running, and for a
+#    council that fell back to one reviewer the record it rewrote wins over the
+#    plan the finished invocations still show.
+sa_db "$TMP_ROOT/sa1.sqlite" 1 1 "$INV
+INSERT INTO step_agents VALUES ('RUN1','review','single',1,'claude-fable-5-1','high',20);"
+got=$(sa_read "$TMP_ROOT/sa1.sqlite")
+[ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":"single","effort":null},"review":{"model":"claude-fable-5-1","mode":"single","effort":"high"}}' ] ||
+  [ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":null,"effort":null},"review":{"model":"claude-fable-5-1","mode":"single","effort":"high"}}' ] ||
+  fail "step_agents did not answer first: $got"
+sa_db "$TMP_ROOT/sa1b.sqlite" 1 1 "INSERT INTO step_agents VALUES ('RUN1','review','council',4,'claude-opus-5',NULL,20);"
+got=$(sa_read "$TMP_ROOT/sa1b.sqlite")
+[ "$got" = '{"review":{"model":"claude-opus-5","mode":"council","effort":null}}' ] ||
+  fail "a council in step_agents did not read as one: $got"
+pass "step_agents answers who a step's agent is first, and a council that fell back reads as one reviewer"
+# 2. No step_agents table at all: the finished invocations answer.
+sa_db "$TMP_ROOT/sa2.sqlite" 0 1 "$INV"
+got=$(sa_read "$TMP_ROOT/sa2.sqlite")
+[ "$got" = '{"intent":{"model":"claude-sonnet-5","mode":null,"effort":null},"review":{"model":"claude-opus-5","mode":"council","effort":null}}' ] ||
+  fail "with no step_agents table the invocations did not answer: $got"
+pass "an older database with no step_agents table falls back to the finished invocations"
+# 3. Neither table: nothing is claimed.
+sa_db "$TMP_ROOT/sa3.sqlite" 0 0 ""
+got=$(sa_read "$TMP_ROOT/sa3.sqlite")
+[ "$got" = '{}' ] || fail "with neither table the row claimed agents: $got"
+pass "with no record of a run's agents nothing is claimed"

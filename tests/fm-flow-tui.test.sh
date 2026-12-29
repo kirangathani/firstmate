@@ -451,18 +451,18 @@ pass "the window moves only when the selector would otherwise leave it"
 
 # --- records with no worker are not agents -----------------------------------
 #
-# The collector holds them back; the renderer must not quietly absorb the
-# difference. They are stated, and they are not in the agent count.
+# The collector holds them back, and they are not in the agent count. The
+# header no longer states how many: the captain replaced that count with the
+# role colour key on 2026-12-29, and the records stay in the snapshot's data.
 
 omitted='{"omitted":[{"id":"gone-1","kind":"ship","window":"fm:9","reason":"recorded window no longer exists"},
                      {"id":"gone-2","kind":"scout","window":"fm:8","reason":"recorded window no longer exists"}]}'
 DOC2=$(snap "[$(agent_with live2 "$(steps_all running)")]" | jq ". * $omitted")
 out=$(render "$DOC2" | sed 's/\x1b\[[0-9;]*m//g')
 assert_contains "$out" "1 agents" "the held-back records were counted as agents"
-assert_contains "$out" "2 hidden" "the held-back records were not stated"
 assert_not_contains "$out" "gone-1" "a held-back ship record was drawn as an agent"
 assert_not_contains "$out" "gone-2" "a held-back scout record was drawn as an agent"
-pass "held-back records are stated in the header and never drawn or counted"
+pass "held-back records are never drawn or counted as agents"
 
 # --- every live worker is drawn, whatever kind it is -------------------------
 #
@@ -2645,3 +2645,14 @@ node "$TMP_ROOT/catchup.mjs" "$TUI" "$(snap "[$(agent_with tmpl '[]' '{}')]")" |
   fail "a branch catching up with main, or who runs each stage, drew wrong"
 pass "a branch catching up with main is drawn in purple, its checks marked old and its PR not counted ready"
 pass "every stage names who runs it, and the model the run's own records give"
+
+# The header's colour key, which replaced its unreadable and hidden counts on
+# the captain's order of 2026-12-29: llm purple, deterministic green, github-ci
+# pink, separated like every other item.
+HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
+assert_contains "$HDR" $'\x1b[38;5;135mllm' "the colour key lacks llm in purple"
+assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
+assert_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key lacks github-ci in pink"
+assert_not_contains "$HDR" "unreadable" "the header still counts unreadable agents"
+assert_not_contains "$HDR" "hidden, worker gone" "the header still counts hidden records"
+pass "the header carries the role colour key in place of its unreadable and hidden counts"

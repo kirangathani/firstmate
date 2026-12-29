@@ -2092,12 +2092,10 @@ export function render(snap, opts) {
   // seconds stale is a lie the captain has no way to detect.
   const ageSec = opts.ageSeconds ?? 0;
   const needs = agents.filter((a) => premergeVerdict(a) === "ready").length;
-  const broken = agents.filter((a) => a.collection?.ok === false).length;
-  // Records the collector held back because nothing is running behind them.
-  // Stated, never drawn: they are not agents, so counting them in "N agents"
-  // or giving them a row would put a finished worker on screen beside live
-  // ones. Saying how many were held back is what keeps the omission honest.
-  const hidden = (snap.omitted ?? []).length;
+  // The unreadable and hidden counts left this line on the captain's order of
+  // 2026-12-29, for the colour key below. They stay in the snapshot's own data
+  // (`collection`, `omitted`), and an agent that cannot be read still says so
+  // on its own block.
   // Every live worker is an agent and every agent is drawn, so `N agents` needs
   // no companion count to be honest. What it does need is not to be read as N
   // PIPELINES: the workers without one are named so the two numbers can be told
@@ -2113,8 +2111,10 @@ export function render(snap, opts) {
     { s: white("fleet pipeline"), pri: 0 },
     { s: dim(`${agents.length} agents`), pri: 3 },
     { s: needs ? yellow(`${needs} ready to merge`) : dim("0 ready to merge"), pri: needs ? 1 : 4 },
-    { s: broken ? magenta(`${broken} unreadable`) : dim("0 unreadable"), pri: broken ? 1 : 5 },
-    { s: hidden ? dim(`${hidden} hidden, worker gone`) : "", pri: 3 },
+    // The key to the role names' colours under the boxes: who does a step.
+    { s: wide ? rolePaint("crewmate")("llm") : "", pri: 3 },
+    { s: wide ? rolePaint("deterministic")("deterministic") : "", pri: 3 },
+    { s: wide ? rolePaint("GitHub")("github-ci") : "", pri: 3 },
     { s: flat ? dim(`${flat} without a pipeline`) : "", pri: 3 },
     { s: wide && lay.count < lay.n ? yellow(`stages ${lay.first + 1}-${lay.first + lay.count} of ${lay.n}`) : "", pri: 1 },
     // The legend for the one colour a reader cannot decode from the word
