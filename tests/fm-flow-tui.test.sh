@@ -2490,6 +2490,109 @@ node "$TMP_ROOT/shapes.mjs" "$TUI" </dev/null ||
 pass "each row draws its own run's stages, unfamiliar and skipped ones included, under its repository's label"
 pass "an agent's bar colour marks only its own block and leaves every state colour as it was"
 
+# --- the repository colour, C ---------------------------------------------------
+#
+# The captain's 2026-12-29 rule: C colours every bar in the selected agent's
+# section, its title and its line, all one colour, with the count kept dim; the
+# colour is the repository's, so a later agent wears it; c still wins for one
+# agent until the next C on that section clears it; a mixed section becomes
+# one colour at the first press, the one after the repository's own.
+cat >"$TMP_ROOT/repo-colour.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const fs = await import("node:fs");
+const { render, cycleRepoColour, loadColours, saveColours } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const agent = (id, project) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "scout",
+  mode: "no-mistakes", pipeline: false, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null }, collection: { ok: true, reason: "" },
+  run: { present: false }, steps: [], active_steps: [], plan: [],
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 },
+});
+let agents = [agent("e1", "/p/eln"), agent("e2", "/p/eln"), agent("e3", "/p/eln"), agent("f1", "/p/fm")];
+const draw = (colours) => render({ schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents },
+  { rows: 200, cols: 160, sel: 0, cell: -1, colours });
+// Each agent's bar colour code, read off the frame: the SGR of the first ▌
+// between its head line and the next head or section line.
+const barsOf = (colours) => {
+  const f = draw(colours);
+  const out = {};
+  for (const a of agents) {
+    const h = f.findIndex((l) => plain(l).includes(` ${a.id}`));
+    let code = "none";
+    for (let i = h + 1; i < f.length && !/Agent \d|^── /.test(plain(f[i])); i++) {
+      const m = f[i].match(/^\x1b\[([0-9;]+)m▌/);
+      if (m) { code = m[1]; break; }
+    }
+    out[a.id] = code;
+  }
+  return out;
+};
+const labelOf = (colours, name) => draw(colours).find((l) => plain(l).startsWith(`── ${name} `));
+const eq = (got, want, what) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) say(`${what}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+};
+
+// Several agents: the first press colours the section red, title and line too,
+// the count kept dim, and the other repository untouched.
+let c = cycleRepoColour({}, agents, "/p/eln");
+eq(c.next, "red", "first C on a section with no colour");
+eq(c.colours, { "repo:/p/eln": "red" }, "first C saves the repository's colour");
+eq(barsOf(c.colours), { e1: "31", e2: "31", e3: "31", f1: "none" }, "C on a section of three");
+const lab = labelOf(c.colours, "eln");
+if (!lab.startsWith("\x1b[31m── eln \x1b[0m\x1b[2m3 agents \x1b[0m\x1b[31m─")) say(`eln's label is not red with a dim count: ${JSON.stringify(lab)}`);
+if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's label changed");
+// Each further press moves the whole section on, and the last returns to none.
+c = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
+let w = c.colours;
+for (let i = 0; i < 5; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, { "repo:/p/eln": "white" }, "C through to white");
+w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, {}, "C past white is none");
+eq(draw(w).join("\n"), draw({}).join("\n"), "C to none returns the section to its normal look");
+
+// One agent: the section of one is coloured the same way.
+eq(barsOf(cycleRepoColour({}, agents, "/p/fm").colours), { e1: "none", e2: "none", e3: "none", f1: "31" }, "C on a section of one");
+
+// c before C: the single colour wins until C, which clears it.
+const before = { e2: "blue", "repo:/p/eln": "red" };
+eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colour over its repository's");
+// The mixed case: whichever row is selected, the first press clears the mix
+// and takes the colour after the repository's own; with no repository colour
+// it takes the first.
+c = cycleRepoColour(before, agents, "/p/eln");
+eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
+  { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
+// c after C: one agent again wins over the section.
+eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "32", e2: "32", e3: "36", f1: "none" }, "c after C");
+
+// A new agent joining the section wears the repository's colour.
+agents = [...agents, agent("e4", "/p/eln")];
+eq(barsOf({ "repo:/p/eln": "yellow" }).e4, "33", "a new agent in a coloured section");
+
+// Two repositories with different colours keep their own.
+eq(barsOf({ "repo:/p/eln": "yellow", "repo:/p/fm": "cyan" }), { e1: "33", e2: "33", e3: "33", f1: "36", e4: "33" }, "two coloured repositories");
+if (!labelOf({ "repo:/p/fm": "cyan" }, "fm").startsWith("\x1b[36m── fm ")) say("fm's label is not cyan");
+
+// Saved and read back: a restart keeps the repository's colour, and a file from
+// before repository colours reads exactly as it did.
+const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
+const file = dir + "/c.json";
+saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
+eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
+fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
+eq(loadColours(file), { e1: "red" }, "an old colours file");
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/repo-colour.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
+  fail "C did not colour a repository section as the captain asked"
+pass "C colours a whole section, title and line, clears its single colours, and a later agent wears it"
+
 # --- catching up with main, and who runs each stage --------------------------
 #
 # The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
@@ -2568,6 +2671,10 @@ for (const [state, words, band, extra] of [
   // The captain's own bar colour gives way to purple while this lasts.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
   if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
+  // And so does a repository's colour, and the band stays purple under it.
+  const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
+  if (!repoBarred.raw[repoBarred.head + 1].startsWith(PURPLE)) say(`${state}: the repository's bar did not turn purple`);
+  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;38;5;135m")) say(`${state}: a repository colour changed the band`);
 }
 // The band rides the first unfinished stage, not always CI.
 {
