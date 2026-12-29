@@ -1206,8 +1206,8 @@ The viewer was run exactly as `bin/fm-flow.sh` runs it, in a private tmux server
 
 | From | To | Before | After |
 |---|---|---|---|
-| `bin/fm-flow.sh` started | first frame | 25.5 s | 2.1 s |
-| `r` | the new frame | 28.9 s and 27.9 s | 1.6 s at load 16 |
+| `bin/fm-flow.sh` started | first frame | 25.5 s | 2.0 to 2.1 s |
+| `r` | the new frame | 28.9 s and 27.9 s | 1.4 to 1.7 s at load 16 to 20 |
 | `r`, with every GitHub read taking 10 s (`tests/fm-flow-github.test.sh`) | the new local frame | the whole wait | 0.014 s |
 | GitHub's saved answer changes | that change on screen | not separable | 1.3 to 2.9 s |
 

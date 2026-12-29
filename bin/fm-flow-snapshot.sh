@@ -113,7 +113,7 @@ ONLY_TASK=
 INCLUDE_DEAD=0
 
 usage() {
-  sed -n '2,86p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,94p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do

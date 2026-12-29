@@ -256,3 +256,25 @@ test_two_open_views_share_each_round() {
 test_the_screen_never_waits_for_a_10s_github_read
 test_github_requests_stay_one_per_round
 test_two_open_views_share_each_round
+
+test_the_header_says_how_old_github_is() {
+  local out
+  out=$(TUI_MJS="$TUI" node --input-type=module -e '
+    const m = await import(process.env.TUI_MJS);
+    const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    process.stdout.write(JSON.stringify([
+      strip(m.githubHeader({ now: 100, read_epoch: 95 })),
+      strip(m.githubHeader({ now: 100, read_epoch: 80 })),
+      strip(m.githubHeader({ now: 100, read_epoch: 80, round: { ok: false, error: "GitHub answered HTTP 502" } })),
+      strip(m.githubHeader({ now: 100, read_epoch: 0 })),
+      strip(m.githubHeader({ now: 100, read_epoch: 99, slowed: "GitHub slowed: 500 points left, a read every 8s at most" })),
+      strip(m.githubHeader(null)),
+    ]));' </dev/null)
+  printf '%s' "$out" | jq -e '.[0] == "" and .[1] == "GitHub 20s old"
+    and .[2] == "GitHub 20s old: GitHub answered HTTP 502" and .[3] == "GitHub not read yet"
+    and (.[4] | test("slowed: 500 points left")) and .[5] == ""' >/dev/null \
+    || fail "the header's GitHub words are wrong: $out"
+  pass "the header says how old GitHub is past 10s, why a round failed, and when reads are slowed"
+}
+
+test_the_header_says_how_old_github_is
