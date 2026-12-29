@@ -669,6 +669,169 @@ test_empty_home_is_silent() {
   pass "fm-stale-base: a home with no in-flight work is silent"
 }
 
+# --- a held task, or one with no worker, is never next ----------------------
+#
+# Contract in bin/fm-stale-base.sh's header, "NEVER NEXT". 2026-12-29:
+# nm-upstream-port-test-gate-g2, held by the captain since 2026-09-29 with no
+# worker, was named next to land after every no-mistakes merge, and its alarm
+# blocked a turn end each time.
+
+# fake_tasks_axi <world> <held-id>...: a tasks-axi whose `show` answers `held:
+# yes` for the named ids and `held: no` for any other, in the field shape
+# tasks-axi 0.2 prints, and a fake tmux whose server answers but has no window
+# for any task, which is what a worker gone at a reboot reads as.
+fake_tasks_axi() {
+  local w=$1 id
+  shift
+  mkdir -p "$w/fakebin"
+  : > "$w/held-ids"
+  for id in "$@"; do printf '%s\n' "$id" >> "$w/held-ids"; done
+  cat > "$w/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" = show ] || exit 1
+printf 'task:\n  id: %s\n  state: in_flight\n' "\$2"
+if grep -qxF "\$2" '$w/held-ids'; then
+  printf '  held: yes\n  hold_kind: captain\n'
+else
+  printf '  held: no\n'
+fi
+SH
+  chmod +x "$w/fakebin/tasks-axi"
+}
+
+# fake_tmux <world> <answers:yes|no>: a tmux whose server answers, or does not,
+# and which holds no window for any task either way.
+fake_tmux() {
+  local w=$1 answers=$2
+  mkdir -p "$w/fakebin"
+  if [ "$answers" = yes ]; then
+    # shellcheck disable=SC2016 # The fake's own script text, expanded when it runs.
+    printf '#!/usr/bin/env bash\n[ "${1:-}" = list-sessions ] && { echo "firstmate: 1 windows"; exit 0; }\nexit 1\n' > "$w/fakebin/tmux"
+  else
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$w/fakebin/tmux"
+  fi
+  chmod +x "$w/fakebin/tmux"
+}
+
+pin_window() {  # <world> <id>: the label guarantee fm-spawn records for a tmux task
+  printf 'tmux_window_pinned=1\n' >> "$1/state/$2.meta"
+}
+
+run_sweep_faked() {  # <world> [args...]
+  local w=$1
+  shift
+  FM_HOME="$w" PATH="$w/fakebin:$PATH" bash "$SWEEP" "$@"
+}
+
+test_a_held_task_is_never_next() {
+  local w out status
+  w=$(new_world a-held-task-is-never-next)
+  push_branch "$(queue_task "$w" g2 fm/g2 1000 https://example.invalid/pull/1)" fm/g2
+  push_branch "$(queue_task "$w" h2 fm/h2 2000 https://example.invalid/pull/2)" fm/h2
+  advance_origin "$w"
+  fake_tasks_axi "$w" g2
+  fake_tmux "$w" no
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 1 "$status" "the branch now next to land must still report"
+  assert_contains "$out" "STALE BASE: h2" "the branch behind the held one must be next"
+  assert_contains "$out" "PARKED BASE: g2" "the held task must stay visible"
+  assert_contains "$out" "because it is held in the backlog" "the held task must say why it is not next"
+  assert_not_contains "$out" "STALE BASE: g2" "a held task must never be next"
+  assert_not_contains "$out" "parked behind g2" "nothing may be parked behind a held task"
+  pass "fm-stale-base: a task held in the backlog is never next to land"
+}
+
+test_a_held_task_alone_blocks_nothing() {
+  local w out status
+  w=$(new_world a-held-task-alone-blocks-nothing)
+  push_branch "$(queue_task "$w" g2 fm/g2 1000 https://example.invalid/pull/1)" fm/g2
+  advance_origin "$w"
+  fake_tasks_axi "$w" g2
+  fake_tmux "$w" no
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 0 "$status" "a held task alone must not fail the sweep or block a turn end"
+  assert_contains "$out" "PARKED BASE: g2" "the held task must stay visible"
+  assert_not_contains "$out" "STALE BASE" "a held task alone must raise no stale-base alarm"
+  pass "fm-stale-base: a held task alone raises no alarm and stays visible"
+}
+
+test_a_task_with_no_live_worker_is_never_next() {
+  local w out status
+  w=$(new_world a-task-with-no-live-worker-is-never-next)
+  push_branch "$(queue_task "$w" d1 fm/d1 1000 https://example.invalid/pull/1)" fm/d1
+  push_branch "$(queue_task "$w" d2 fm/d2 2000 https://example.invalid/pull/2)" fm/d2
+  pin_window "$w" d1
+  advance_origin "$w"
+  fake_tasks_axi "$w"
+  fake_tmux "$w" yes
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 1 "$status" "the branch now next to land must still report"
+  assert_contains "$out" "STALE BASE: d2" "the branch behind the workerless one must be next"
+  assert_contains "$out" "PARKED BASE: d1" "the workerless task must stay visible"
+  assert_contains "$out" "because it has no live worker" "the workerless task must say why it is not next"
+  pass "fm-stale-base: a task whose worker is not running is never next to land"
+}
+
+test_an_unreadable_hold_or_worker_keeps_the_alarm() {
+  local w out status
+  w=$(new_world an-unreadable-hold-or-worker-keeps-the-alarm)
+  push_branch "$(queue_task "$w" u1 fm/u1 1000 https://example.invalid/pull/1)" fm/u1
+  push_branch "$(queue_task "$w" u2 fm/u2 2000 https://example.invalid/pull/2)" fm/u2
+  pin_window "$w" u1
+  advance_origin "$w"
+  mkdir -p "$w/fakebin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$w/fakebin/tasks-axi"
+  chmod +x "$w/fakebin/tasks-axi"
+  fake_tmux "$w" no
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 1 "$status" "an unreadable hold and worker must keep today's alarm"
+  assert_contains "$out" "STALE BASE: u1" "the oldest branch must stay next when nothing could be read"
+  assert_contains "$out" "PARKED BASE: u2" "its sibling must stay parked behind it"
+  pass "fm-stale-base: a hold or worker that cannot be read keeps today's alarm"
+}
+
+test_an_unpinned_window_is_not_read_as_gone() {
+  local w out status
+  w=$(new_world an-unpinned-window-is-not-read-as-gone)
+  push_branch "$(queue_task "$w" n1 fm/n1 1000 https://example.invalid/pull/1)" fm/n1
+  push_branch "$(queue_task "$w" n2 fm/n2 2000 https://example.invalid/pull/2)" fm/n2
+  advance_origin "$w"
+  fake_tasks_axi "$w"
+  fake_tmux "$w" yes
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 1 "$status" "an unpinned window must keep today's alarm"
+  assert_contains "$out" "STALE BASE: n1" "an unpinned window must not be read as a gone worker"
+  pass "fm-stale-base: a worker window whose name is not pinned is never read as gone"
+}
+
+test_a_held_caught_up_head_parks_nobody() {
+  local w wt1 out status
+  w=$(new_world a-held-caught-up-head-parks-nobody)
+  wt1=$(queue_task "$w" c1 fm/c1 1000 https://example.invalid/pull/1)
+  push_branch "$wt1" fm/c1
+  push_branch "$(queue_task "$w" c2 fm/c2 2000 https://example.invalid/pull/2)" fm/c2
+  advance_origin "$w"
+  caught_up "$w" "$wt1" fm/c1
+  fake_tasks_axi "$w" c1
+  fake_tmux "$w" no
+
+  out=$(run_sweep_faked "$w"); status=$?
+
+  expect_code 1 "$status" "with the caught-up head held, its sibling must report"
+  assert_contains "$out" "STALE BASE: c2" "a held caught-up head must not hold the queue"
+  pass "fm-stale-base: a held branch that has caught up does not hold the head of the queue"
+}
+
 test_behind_pushed_branch_fires_and_names_the_remedy
 test_branch_containing_the_new_base_is_silent
 test_branch_that_merged_the_new_base_goes_quiet
@@ -695,3 +858,9 @@ test_ack_all_silences_every_current_finding
 test_ack_only_touches_the_named_task
 test_project_filter_limits_the_sweep
 test_empty_home_is_silent
+test_a_held_task_is_never_next
+test_a_held_task_alone_blocks_nothing
+test_a_task_with_no_live_worker_is_never_next
+test_an_unreadable_hold_or_worker_keeps_the_alarm
+test_an_unpinned_window_is_not_read_as_gone
+test_a_held_caught_up_head_parks_nobody
