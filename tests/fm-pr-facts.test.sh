@@ -188,7 +188,31 @@ test_the_rate_rule_slows_and_pauses() {
   pass "the rate rule slows below 1000 points and pauses at 50"
 }
 
+test_a_refused_token_is_resolved_again_next_round() {
+  local st out
+  st=$(new_home refused)
+  record_pr "$st" a "https://github.com/o/r/pull/1"
+  printf 'new-token' >"$PORT_FILE.token"
+  # One long-lived caller, as an open view is: its first round is sent the old
+  # token and refused, then `gh auth` is switched, and its next round must
+  # pick the new token up without the caller restarting.
+  out=$(FACTS_MJS="$ROOT/bin/fm-pr-facts.mjs" STATE="$st" FM_PR_FACTS_TOKEN=old-token node --input-type=module -e '
+    const m = await import(process.env.FACTS_MJS);
+    const first = await m.readFacts(process.env.STATE, { maxAge: 0 });
+    process.env.FM_PR_FACTS_TOKEN = "new-token";
+    const second = await m.readFacts(process.env.STATE, { maxAge: 0, force: true });
+    m.closeTransport();
+    process.stdout.write(JSON.stringify([first.facts.round, second.status, second.facts.round]));' </dev/null)
+  find "$TMP_ROOT" -maxdepth 1 -name 'gh.port.token' -delete
+  printf '%s' "$out" | jq -e '.[0].error == "GitHub refused the token"' >/dev/null \
+    || fail "the old token was not refused, so this test proves nothing: $out"
+  printf '%s' "$out" | jq -e '.[1] == 0 and .[2].ok == true' >/dev/null \
+    || fail "after the token was refused, the same caller kept sending it: $out"
+  pass "a refused token is resolved again on the next round, so an open view recovers without a restart"
+}
+
 test_one_request_covers_every_recorded_pr
+test_a_refused_token_is_resolved_again_next_round
 test_a_fresh_answer_is_not_asked_again
 test_concurrent_callers_cause_one_request
 test_a_failed_round_keeps_the_good_answer

@@ -1229,7 +1229,9 @@ Rows run eight at a time, so a refresh cost one GitHub read for up to eight work
 Every GitHub read waited 10 to 15 s for the machine's name lookup, not for GitHub.
 `getent ahostsv4 api.github.com` answered in 0.015 s and `getent ahostsv6 api.github.com` in 10.02 s; `curl -4` reached `https://api.github.com/zen` in 0.18 s while the default lookup spent 15.0 s in name resolution; `gh api rate_limit` took 10.6 s wall for 0.17 s of processor time, and `GH_DEBUG=api` put the whole 10.5 s inside one request.
 GitHub publishes no IPv6 address for that name, and the resolver at `10.255.255.254` never answers the IPv6 question, so every lookup waits out its timeout; `GODEBUG=netdns=go` and `=cgo` both still took 10.7 s.
-On 2026-12-02 the same reads took 0.5 to 0.6 s, so this started after that and is a property of the machine, which the captain is fixing separately.
+On 2026-12-02 the same reads took 0.5 to 0.6 s, so this started after that and is a property of the machine.
+The captain repaired the machine's name lookup later on 2026-12-29, so the 10 to 15 s wait is gone.
+Nothing below depends on that repair: the view never waits for a GitHub read however long it takes, which `tests/fm-flow-github.test.sh` proves with every read taking 10 s, and the reader connects over IPv4 only so that a lookup failing the same way again cannot slow its rounds either.
 
 What each other explanation was ruled out by:
 

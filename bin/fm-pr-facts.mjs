@@ -284,7 +284,8 @@ export function makeTransport(url = process.env.FM_PR_FACTS_URL || DEFAULT_URL) 
         let json = null;
         try { json = JSON.parse(text); } catch { /* reported below */ }
         if (res.statusCode !== 200) {
-          done({ ok: false, error: res.statusCode === 401 ? "GitHub refused the token" : `GitHub answered HTTP ${res.statusCode}${json?.message ? `: ${oneLine(json.message)}` : ""}` });
+          done({ ok: false, refused: res.statusCode === 401,
+            error: res.statusCode === 401 ? "GitHub refused the token" : `GitHub answered HTTP ${res.statusCode}${json?.message ? `: ${oneLine(json.message)}` : ""}` });
         } else if (!json) done({ ok: false, error: "GitHub's answer could not be read" });
         else done({ ok: true, body: json });
       });
@@ -395,6 +396,10 @@ async function askGitHub(stateDir, facts, { force, extra, transport }) {
       const t = transport ?? (sharedTransport ??= makeTransport());
       const { query, variables, aliases } = buildQuery(targets);
       result = await t.send(cachedToken, { query, variables });
+      // A refused token is forgotten, so the next round resolves it again: a
+      // caller that lives, such as an open view, then recovers by itself once
+      // `gh auth` is refreshed or switched rather than only on a restart.
+      if (result.refused) cachedToken = null;
       if (result.ok) {
         if (!result.body?.data) result = { ok: false, error: oneLine(result.body?.errors?.[0]?.message || "GitHub answered nothing") };
         else result.failed = applyAnswer(facts, aliases, result.body, Math.floor(Date.now() / 1000));

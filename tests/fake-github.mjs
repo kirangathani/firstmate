@@ -8,6 +8,8 @@
 //   <port-file>.delay_ms   milliseconds to wait before answering (default 0)
 //   <port-file>.mode       ok | fail (HTTP 502) | alias-error (p0 errors)
 //   <port-file>.remaining  the rateLimit.remaining to report (default 4900)
+//   <port-file>.token      when present, a request bearing any other token is
+//                          answered 401, as GitHub answers a revoked one
 //   <port-file>.prs        JSON {"<owner>/<repo>#<n>": {state, headRefOid, checks}}
 //                          overriding the default open PR with one green check
 // Each log line is JSON: {at, aliases, auth}.
@@ -41,6 +43,12 @@ const server = http.createServer((req, res) => {
     const aliases = [...new Set(Object.keys(vars).map((k) => k.slice(0, -1)))];
     fs.appendFileSync(logFile, JSON.stringify({ at: Date.now(), aliases, auth: req.headers.authorization ?? "" }) + "\n");
     const mode = read("mode", "ok");
+    const want = read("token", "");
+    if (want && req.headers.authorization !== `bearer ${want}`) {
+      res.writeHead(401);
+      res.end("{\"message\":\"Bad credentials\"}");
+      return;
+    }
     const delay = Number(read("delay_ms", "0"));
     let overrides = {};
     try { overrides = JSON.parse(read("prs", "{}")); } catch { /* defaults */ }
