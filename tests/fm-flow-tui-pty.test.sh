@@ -82,7 +82,7 @@ def pump(until, limit=15.0):
             return True
     return False
 
-pump(b"fleet pipeline", 15.0)
+pump(b"crowsnest", 15.0)
 for k in keys.split(","):
     if not k:
         continue
@@ -487,7 +487,7 @@ def pump(secs, until=None):
             seen += chunk
             if until and until in seen:
                 return
-pump(20, b"fleet pipeline")
+pump(20, b"crowsnest")
 pump(1.0)
 for k in [k for k in keys.split(",") if k]:
     if k == "swap":

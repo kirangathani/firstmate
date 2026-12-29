@@ -1,5 +1,7 @@
 # The fleet pipeline view
 
+Its top line is titled `crowsnest`, the captain's name for the view (2026-12-29); its files and commands keep their names until a later rename.
+
 A captain-facing instrument that renders every live worker as one row: a full horizontal no-mistakes pipeline for a ship task, and a compact identity-and-state row for a worker that runs no pipeline.
 It is not part of the supervision loop: the captain runs it as a plain command, and firstmate never opens it.
 
@@ -334,6 +336,7 @@ The `GITHUB CI` cell turns the same colour with `action needed from upstream` wr
 
 The colour is lilac, `38;5;147`, and it is the ONE value in this view that is not a terminal palette slot - the exception to the colour policy stated at the top of this document.
 Every slot is carrying a meaning already: 94 is failure, skipped and scouting, 95 is unreadable, 96 is identity, 93 is waiting on the captain.
+A second 256-colour value, purple `38;5;140` (#af87d7, softened from a neon `135` to sit with the captain's Gruvbox Dark palette), carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
 A sixteen-colour view cannot grow a seventh meaning without one of those becoming ambiguous.
 The exception is narrow on purpose: the token is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change rather than a hue spread through the frame.
 
@@ -430,27 +433,53 @@ It arrives from a PR link recorded in fleet state and those two rungs splice it 
 `explorer.exe` reports a handover rather than a success.
 It returns 1 on a url it opened perfectly well, so its exit code is not a verdict, and claiming an open on it would be exactly the lie the `--open` outcome line was fixed for.
 
-## The timer is two rows, because two states had a word and no time
+## Five lines under every box: time, then who, model and effort
 
-A finished step has always printed its duration.
-The two states the captain sits and watches printed only a word: `running`, and `6 find` or `parked`.
-Those are exactly the states where the missing number - how long it has been that way - is what decides whether to keep waiting or go and look.
+The captain's final layout of 2026-12-29, replacing every earlier one.
+Under every box, in order: its time (or `skipped`, `FAIL`, `passed`, `your word`) on two rows, then WHO is doing the step, then the model, then the effort.
+Five detail rows, as before, so a block is no taller than it was: `BLOCK` stays 12 and `scrollWindow()` reads that constant.
+A blank row then separates the last detail row from the check tally, always, so the tally reads as the agent's summary rather than as one more per-stage line.
 
-Neither time fits beside its word in a nine-column cell, so the timer is two rows: the word on the first, its elapsed on the second, in the same `dur()` shape the finished steps print, so the whole column reads as one clock rather than three.
-The second row is drawn unconditionally and left blank where a cell has no time, so the frame height does not depend on which states happen to be on screen.
-Two further rows below it carry the model label, on the same unconditional terms and for the same reason.
-All four of those detail rows are left-aligned to their box's own first column, through `padLeft()` rather than the centring `pad()` the box label itself uses: the eye follows one vertical edge down a stage instead of a ragged middle, and each cell still occupies exactly its own columns so neighbours cannot collide.
-A fifth detail row follows, blank under every step box: it exists for the superseded CI cell described below, whose two sentences wrap to five rows, and it is drawn unconditionally for the same reason the others are.
-A blank row then separates the last detail row from the check tally, always, including for an agent whose detail rows are all empty, so the tally reads as the agent's summary rather than as one more per-stage line.
-`BLOCK` is therefore 12 rather than 7, and `scrollWindow()` reads that constant.
+### The time
 
-The two elapsed values come from different places, and neither is computed in the viewer.
-A parked step's is its own `duration_ms`, which the tool freezes when the step produced its findings.
-A running step's `duration_ms` is `0` until it ends, so its elapsed is `active_ms` - the collector's parse of the tool's own `active_for` - and a running step the run states no elapsed for shows nothing.
+A finished step prints its duration.
+A parked step prints its word - `6 find`, `parked`, `2 ask` - on the first row and how long it has been parked on the second, from its own `duration_ms`, which the tool freezes when the step produced its findings.
+A running step prints its elapsed on the FIRST row, where the word `running` used to be: the captain removed that word because the moving band already says it, and the line it freed is the one WHO now takes.
+Its elapsed is `active_ms`, the collector's parse of the tool's own `active_for`, and a running step the run states no elapsed for shows nothing.
+So a frame read without colour or movement still shows which box is under way, a box carrying a moving band - the green one, or the purple catch-up band below - also carries a `▶` mark in its own top border.
 
-The GITHUB CI cell counts on the same second row and off the same `active_ms`, read through the one function that owns that lookup so the two cannot drift.
-It is the pipeline's longest wait, so it is the cell the captain watches most.
-It counts only while CI is actually running AND the fleet still believes the worker is alive: the other verdicts - not read, nothing ran, failed, and the green one waiting on the captain's word - are not counting, and an elapsed under a state that is not counting would be the same lie the five check classes exist to prevent.
+The GITHUB CI cell counts the same way off the same `active_ms`, read through the one function that owns that lookup: `3/11  18h32m` while its checks run, the count beside the elapsed, and `3/11 so far` when no elapsed is stated or the worker is gone.
+It counts only while CI is actually running AND the fleet still believes the worker is alive: an elapsed under a state that is not counting would be the same lie the five check classes exist to prevent.
+
+### Who, model and effort
+
+Every stage names who is doing it, not only the active one, and once a stage has finished its name, model and effort STAY under it for the rest of the run, whether it passed, failed or stopped.
+The names are the captain's where he named them, filled in to match for the rest (`stageWho()` in `bin/fm-flow-tui.mjs` owns the table):
+
+| stage | who | model and effort |
+|---|---|---|
+| building | `crewmate` | the worker's own recorded model and effort |
+| intent | `intent-controller` | the run's own record |
+| merge (the `rebase` step) | `crewmate`, always, conflict or not | none |
+| lint, test | `deterministic` | none |
+| review | `reviewer` when one agent reviews, `reviewer-council` when several do, `reviewing` while the run's records do not say which | the run's own record; none for `reviewing` |
+| screenshots | `ui-checker` | the run's own record |
+| docs | `docs-controller` | the run's own record |
+| push+PR | `crewmate`, because the crewmate writes the PR text; `pr-writer` only for a run whose own records show no-mistakes' agent wrote it | the worker's own, or the run's record for `pr-writer` |
+| GITHUB CI | `GitHub` | none |
+
+A stage that has not run yet names who will run it, dimmed, with no model.
+A skipped stage names nobody, because its time line already says `skipped`.
+A stage this view does not know is `agent`.
+
+The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours.
+Only the role name takes these colours: model is cyan and effort dim, never one of this view's alarm slots, because who runs a stage is an identity, never a fault.
+The header line carries the key, `llm`, `deterministic` and `github-ci` in those three colours, in the place the `N unreadable` and `N hidden, worker gone` counts used to be: the captain replaced them on 2026-12-29.
+Those counts stay in the snapshot's own data (`collection`, `omitted`), and an agent that cannot be read still says so on its own block.
+
+The model is the captain's short form - `sonnet 5.5`, never a cut-off `claude-son…` - from the table in `modelShort()`, which also reads any `claude-<family>-<major>[-<minor>]` id it does not list.
+A name is never cut off: it starts at its own cell's left edge and may run on into the gutter, or shift left into the free space the text before it left, keeping one clear column before the next cell.
+Only a name too long even for that takes its shorter spelling (`council`, `docs-ctrl`, `intent-ctrl`, `ui-check`), and only then the visible ellipsis.
 
 ## Wire format
 
@@ -669,16 +698,26 @@ Guarantees the renderer is entitled to rely on:
   A step that launches none carries NEITHER FIELD, which is a different claim from a null - the question is not asked of the pipeline's own shell work, and the renderer draws no label there rather than a dash.
   A null `model` on a step that does carry the field means the attribution below found no answer, and the renderer draws a dash.
 - Raw model ids reach the wire; mapping one to the captain's short form is the renderer's job, and an id this repo has never seen still reaches the screen as itself.
+- `stage_agents` is on every pipeline agent: `{<step>: {model, mode, effort}}` for each step the run's own records name, each field `null` where they name none and `{}` for a run with no such record or no run at all.
+  `mode` is `single` or `council` for a review. "Which LLM is doing the work" below owns the read order.
+- `catch_up` is on every pipeline agent, `null` unless the task has an open PR and no live pipeline run - a live run brings main in itself, through its own rebase step, and keeps drawing it as before.
+  Otherwise it is `{state, reason, ahead}`; "Catching up with main" below owns the states.
+  `ahead` is how many commits the worker's own copy holds that the PR does not, `null` when `state` is `unknown`, and `reason` is the plain reason for an `unknown`.
 
 ### Which LLM is doing the work, and where each cell's answer comes from
 
-The label rides the CELL, not the row, and only the cell that is currently active.
-That is the captain's own placement, and it follows from what the question is for: "which model is doing this" is asked about work in progress.
-A label on every finished box would be six answers beside the one that matters, so a finished cell keeps its duration and nothing more.
+The label rides every cell, under its WHO name, and stays once the stage finishes ("Five lines under every box" above owns the layout).
+It is two rows, one axis on each: a step cell's text field is eleven columns and the widest pair - `fable 5.1` and `xhigh` - is fifteen, and `opus` is a different claim from `opus 5`.
 
-It is two rows rather than one, one axis on each.
-A step cell's text field is eleven columns and the widest pair - `fable 5.1` and `xhigh` - is fifteen, so a single row would have to shorten one half, and `opus` is a different claim from `opus 5`.
-Both rows are drawn unconditionally and left blank where a cell has no label, for the same reason the timer rows are: the frame height must not depend on which states happen to be on screen.
+**A no-mistakes agent's model, effort, and whether a review is one reviewer or a council come from the run's own records first**, read in the captain's order in the run-index query the snapshot already makes, so a refresh starts no new process:
+
+1. The daemon's `step_agents` table, one row per run and step (`run_id`, `step_name`, `mode` - `single` or `council` -, `reviewers`, `model`, `effort`, `updated_at`), written when a step STARTS, so it answers for a step still running.
+2. Else that run's finished `agent_invocations`, whose rows appear only when an agent finishes: any `review-plan` or `review-assignment` row there is a council and a `review` row a single reviewer, and the model is the step's latest invocation's. It records no effort.
+3. Else nothing, which a review draws as `reviewing` with no model.
+
+Either table may be absent from an older daemon's database; that is the next case down, never an error.
+It is never inferred from log text or diff size.
+The answer reaches the wire as `stage_agents` (below); the transcript attribution that follows is the fallback for a stage still running that neither table names yet.
 
 Three different questions sit behind those rows, with three different machine records.
 
@@ -900,7 +939,7 @@ The captain's ruling, recorded here as the contract:
 | CI cell | colour | first row | why |
 |---|---|---|---|
 | every check finished and one failed | the failure colour | `N/N FAIL` | unchanged |
-| checks still running on the head that will land | white, with the runner | `N/N running` | unchanged, and it now holds whether or not one has already failed - see the section below |
+| checks still running on the head that will land | white, with the runner | `N/N` and its elapsed | unchanged, and it now holds whether or not one has already failed - see the section below |
 | every check passed on the head that will land | green - `PAINT.passed`, the runner band's own centre token | `N/N passed` | the colour is the verdict and nothing else |
 | passed, or running, on a head the live run will replace | yellow | the sentences below | never bright green, so nobody is tempted to merge a head that will not land |
 | a recorded PR reporting no checks, or only the excused one, with a `ci.zero_checks_ok` authority | the skipped colour | `no checks` or `nothing ran`, with the authority beneath | absent by decision, which the merge gate accepts, so neither the unknown colour nor "not reached" |
@@ -913,9 +952,8 @@ The tally line's parenthetical follows the same rule as the counts above it.
 Waiting on the captain's word is a separate fact from the checks' verdict, and it moves to the box that actually waits for it: when the cell is green and the PR is still open, `pre-merge` draws amber with `your word` (see the section above).
 Yellow is unambiguous on the CI cell only because that phrase has left it.
 
-The superseded cell says, in the captain's own words and nothing else, `main moved, must retest` and/or `new branch commit, must retest`, both in that order when both hold, wrapped at word boundaries over the cell's detail rows and never shortened.
-The first wraps to two fifteen-column rows and the second to three, so both together need five, which is why every pipeline block carries a fifth detail row.
-Widening the cell by one column, the alternative the captain named, was measured and still leaves the pair at five rows: `new branch commit,` is eighteen columns.
+The superseded cell says why on its two timer rows, because the rows below them now say who runs the cell (2026-12-29): `main moved,` / `must retest`, `new branch` / `commit, retest`, or `main moved, new` / `commit, retest` when both hold, in the captain's order.
+His full sentences, `main moved, must retest` and `new branch commit, must retest`, needed five rows together, which that layout no longer has, so they were shortened to fit two.
 The checked commit's sha rides the facts line, `checks ran on commit 4a22cbb`, whenever the collector read it.
 When the heads differ but the comparison could not be made, the cell says `branch changed, must retest`, which is the one thing then certain.
 
@@ -972,7 +1010,7 @@ Both facts were true and the cell was telling him only one of them, in the shape
 It is the same on the first pass through the box as on the fifth: nothing about it depends on there having been a previous run.
 
 So a failure is this cell's VERDICT only when there is nothing left to hear from.
-While any check on this head is still pending the cell stays `running` - the runner band, the white box, `N/N running`, and the elapsed under it - and states the failure in its own words on the detail row below: `1 fail so far`, in the failure colour.
+While any check on this head is still pending the cell stays `running` - the runner band, the white box, `N/N` beside its elapsed - and states the failure in its own words on the detail row below: `1 fail so far`, in the failure colour.
 `12 fail so far` is fourteen columns inside a fifteen-column row, so the count never needs shortening.
 
 Neither half of that is optional.
@@ -981,11 +1019,59 @@ The full tally on the facts line is unchanged and has always carried the fail co
 
 A failure on a head the live run will replace is a separate question and is unchanged: a red head is a red head, superseded or not, which is the 2026-09-15 ruling recorded above.
 
+## Catching up with main
+
+ELN PR 144 was green on 2026-12-29 when another PR merged, so its worker was told to merge main in and push.
+No pipeline run starts for that, and the view kept every box green, `8/8 passed` and `your word`, as if nothing was happening; PR 141 showed the same while its branch held 12 unpushed commits.
+The collector now states where such a branch is (`catch_up.state`), and every state is read from git and firstmate's own records, never from a worker's prose:
+
+| state | when | drawn |
+|---|---|---|
+| `behind` | the pushed branch does not contain main's current tip, and nothing has been done about it | `behind main` in purple on the head line, no band |
+| `merging` | a merge is in progress in the worker's copy (`MERGE_HEAD`), or firstmate has told the worker to do it - its `bin/fm-stale-base.sh --ack` at this base - and the branch does not contain main yet | `merging in main` in purple, and a purple band |
+| `merged` | the worker's copy contains main and the PR does not | `merged main, not pushed yet` in purple, and a purple band |
+| `unpushed` | level with main, but the worker's copy holds commits the PR does not | `N commits not pushed yet` in purple, no band |
+| `level` | pushed: the PR holds everything the copy does | nothing; GitHub CI shows the new version's own checks, pending until they finish |
+| `unknown` | anything that could not be read | `up to date with main? not read: <reason>` in the unknown colour, and pre-merge `not read` |
+
+While a branch is `behind`, `merging`, `merged` or `unpushed`, the GITHUB CI cell says `for old version` in purple over its tally, pre-merge does not say `your word`, and the PR is not counted in the header's `ready to merge`, because its checks describe the version before the worker's own.
+The words sit on the head line where a run's end is drawn, ahead of it.
+The band runs round the stage the branch is at, the first box that has not finished - GITHUB CI once its checks are marked old - and a captain-chosen bar colour turns purple while any of these states lasts.
+No new box is drawn and the merge box gets no new state.
+
+`bin/fm-stale-base.sh --records` is the one owner of "is this branch behind main" and of its acknowledgement; the collector reads it rather than asking a second time, and adds only what that question does not cover, read from the worker's copy without writing to it: whether a merge is in progress there, and whether the copy holds commits the PR does not.
+The PR's head is GitHub's when the CI read already brought it and the commit is in the local store, otherwise the pushed branch; no network call is added.
+Freshness of main is the clone's, which `bin/fm-fleet-sync.sh` advances on every merge.
+The records read is started at the beginning of each row and joined after that row's GitHub read, so its git work hides behind a network wait.
+
+## A no-mistakes restart is not a failure
+
+Installing a new no-mistakes restarts its service, and every run in progress is recorded `failed` with exactly the error `daemon shutting down` (59 runs in the captain's database on 2026-12-29).
+The view drew that as `run failed: daemon shutting down` and FAIL on the step it was at, though nothing was wrong with the code.
+That exact error, matched exactly and never by a looser word, now draws `stopped: no-mistakes restarted` on the head line in the terminal's own foreground colour, and the step it was on as `stopped`, in no verdict colour.
+When every step up to the PR had finished and only the pipeline's own CI watching was cut off, there is no run message at all: GitHub's own checks are the truth from there.
+Any other failure, `daemon crashed during execution` included, keeps its FAIL and its own message.
+
+## A local testing skip granted after earlier runs
+
+A local testing skip granted after the branch had already run no-mistakes makes those runs history (the captain's rule, 2026-12-29): ELN's Bureaucrat was granted one after run #10 and kept drawing run #10, its FAIL and "daemon shutting down".
+When the skip's `local_skip_granted_at`, which `bin/fm-authority.sh` writes, is later than the newest run's creation, the collector emits no run for the row - no number, message, times or results - and its `plan` is that run's own stages, so the view draws the whole pipeline with every stage no-mistakes would have run in the skipped blue, `skipped` under it and nothing else.
+Building, push+PR (`by hand`, `crewmate`), GITHUB CI and pre-merge are drawn as usual; GITHUB CI, with no run timing it, reads `N/M running` while its checks run.
+A run created after the grant is drawn as a normal run.
+With no readable grant time, a run still going is drawn as today and a finished one counts as history.
+A local-skip task that never ran no-mistakes draws the short line, building to pre-merge, and a direct-PR project is unchanged.
+`tests/fm-flow-snapshot.test.sh` holds the captain's approved picture of Bureaucrat's case as one end-to-end test.
+
+## The `rebase` box is labelled `merge`
+
+By the captain's order of 2026-12-29 the box for the `rebase` step is labelled `merge` everywhere the view draws it.
+The label only: the step's name in no-mistakes and in the snapshot data stays `rebase`.
+
 ## Pink, not red, and the run counter on every row
 
 Two rulings from 2026-09-24, in his words: "change the run numbers to make them pink instead of red", and "change the githubci FAIL and other failed boxes to the same pink not red".
 
-Pink is what his terminal theme renders for `sgr("94")`, the slot `scouting` and `skipped` already use, so nothing here is a new colour: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
+He called `sgr("94")` pink then, the slot `scouting` and `skipped` already use, so nothing here was a new colour; his screenshots of 2026-12-29 show that slot as blue, the same as `skipped`, and he calls it blue: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
 That is the whole of the change: the `GITHUB CI` cell's `FAIL`, a failed stage box, a compact row's `failed` state word, and the note naming how a run ended.
 `sgr("91")` has no remaining use and is gone, so there is no second failure colour left to drift.
 

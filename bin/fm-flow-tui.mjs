@@ -92,11 +92,14 @@ const magenta = sgr("95");
 // it. Deliberately-not-run and not-yet-run are different facts and must not be
 // told apart by squinting at four characters.
 //
-// This slot renders PINK in the captain's terminal theme, and he asked for it
-// by that name twice on 2026-09-24: "change the run numbers to make them pink
-// instead of red" and "change the githubci FAIL and other failed boxes to the
-// same pink not red". So it now carries `failed` and the run counter as well as
-// `skipped` and `scouting`. `magenta` (95) stays the unreadable slot and is
+// This slot carries `failed` and the run counter as well as `skipped` and
+// `scouting`, since the captain's rulings of 2026-09-24: "change the run numbers
+// to make them pink instead of red" and "change the githubci FAIL and other
+// failed boxes to the same pink not red". That note called the slot pink, but his
+// screenshots of 2026-12-29 show it as BLUE, the same as `skipped`, and he calls
+// it blue: what a terminal palette slot looks like depends on the theme, so this
+// file names it by its code, 94. The one thing he now asks to be pink, the
+// `GitHub` role name and its key, gets a fixed 256-colour pink of its own below. `magenta` (95) stays the unreadable slot and is
 // deliberately NOT merged into it: "nobody could find out" must stay
 // distinguishable from "this failed".
 const blue = sgr("94");
@@ -114,6 +117,18 @@ const blue = sgr("94");
 // same fact, so if it reads wrong against a theme there is one value to change
 // rather than a hue spread through the frame.
 const lilac = sgr("38;5;147");
+// PURPLE, the captain's colour for a branch catching up with main outside a
+// pipeline run (2026-12-29), and the second 256-colour exception for the same
+// reason as lilac: every palette slot already carries a meaning. 140 (#af87d7)
+// rather than the neon 135 it started as, by his correction of the same day:
+// his palette is Gruvbox Dark, and a softened purple still reads as purple
+// beside it while staying clearly apart from the theme's own pink below.
+const PURPLE_CODE = "38;5;140";
+const purple = sgr(PURPLE_CODE);
+const purpleBold = sgr(`1;${PURPLE_CODE}`);
+// Neutral: the terminal's own default foreground, for a run the no-mistakes
+// restart stopped. It is not a verdict, so it wears no verdict colour.
+const neutral = sgr("39");
 
 // The marching trail. Hard rule, learned by looking at it against the
 // captain's skin: NO cell of the trail may be darker than the border it runs
@@ -128,6 +143,14 @@ const lilac = sgr("38;5;147");
 // The captain's rule is that those three are the same colour, and one token
 // spelled once is what keeps them the same when the palette is next tuned.
 const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
+// The same band in purple, drawn around the stage of a branch that is merging
+// main in. No cell of it is darker than the dim border it runs along.
+const PURPLE_TAIL = [purpleBold, purpleBold, purple, purple, purple, purpleBold, purple];
+// The mark a moving band leaves on the box itself, so a frame read without
+// colour or movement still shows which box is under way: the band used to be
+// backed up by the word `running` beneath it, which the captain removed to save
+// a row (2026-12-29).
+const BAND_MARK = "▶";
 
 // THE ROW'S STAGES ARE THE RUN'S OWN. A no-mistakes build decides its own step
 // list and order, and the list moves between builds: one branch recorded intent
@@ -152,7 +175,9 @@ const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
 // checks from GitHub itself.
 const BUILDING = { key: "building", label: "building" };
 const PR_SPEC = { key: "pr", label: "push+PR", folds: ["push", "pr"] };
-const LABELS = new Map([["document", "docs"]]);
+// `rebase` is drawn as `merge`, by the captain's order of 2026-12-29: the label
+// only, so the step keeps its own name everywhere it is data.
+const LABELS = new Map([["document", "docs"], ["rebase", "merge"]]);
 const DELIVERY = new Set(["building", "push", "pr", "ci"]);
 // Whether a stage is part of the LOCAL validation pipeline, which is what a
 // --local-skip or a direct-PR delivery removes: every stage a run names except
@@ -277,6 +302,7 @@ export const PAINT = {
   pending: dim,
   skipped: blue,
   unknown: magenta,
+  stopped: neutral,
   // Not a step state: no pipeline step is ever `upstream`. It is here so the
   // CI cell reaches its colour through the same table every other cell does,
   // rather than painting itself.
@@ -411,8 +437,16 @@ const MODEL_SHORT = new Map([
 // Both axes are named on every render, and an axis with no machine record
 // behind it is a dash - never a zero, never a blank, and never the config
 // file's opinion of what would run next.
+// An id the table does not list still reads short when it has the plain
+// `claude-<family>-<major>[-<minor>][-<date>]` shape: `claude-opus-5-5` is
+// `opus 5.5`. Anything else is still printed verbatim.
+const MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
 export function modelShort(model) {
-  return model ? (MODEL_SHORT.get(model) ?? String(model)) : "-";
+  if (!model) return "-";
+  const known = MODEL_SHORT.get(model);
+  if (known) return known;
+  const m = MODEL_ID.exec(String(model));
+  return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : String(model);
 }
 
 export const effortShort = (effort) => (effort ? String(effort) : "-");
@@ -554,7 +588,7 @@ function perimeter(w) {
 function box(label, state, width, opts = {}) {
   const {
     dashed = false, badge = false, timer = "", timer2 = "",
-    model = "", effort = "", extra = "", anim = 0,
+    who = "", model = "", effort = "", anim = 0, band = null,
   } = opts;
   const base = PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
@@ -568,11 +602,16 @@ function box(label, state, width, opts = {}) {
   ];
   if (badge) grid[0][width] = "*";
 
+  // A live box carries the green band, and a box handed `band` carries that
+  // band instead whatever its state, which is how the purple catch-up band
+  // rides a box that is otherwise finished.
+  const trail = band ?? (state === "live" ? TAIL : null);
+  if (trail) grid[0][width] = BAND_MARK;
   const hi = new Map();
-  if (state === "live") {
+  if (trail) {
     const per = perimeter(width);
     const head = anim % per.length;
-    TAIL.forEach((fn, i) => hi.set(per[(head - i + per.length) % per.length], fn));
+    trail.forEach((fn, i) => hi.set(per[(head - i + per.length) % per.length], fn));
   }
 
   const row = (r) =>
@@ -581,8 +620,9 @@ function box(label, state, width, opts = {}) {
   return {
     top: row(0), mid: row(1), bot: row(2),
     timer: padLeft(timer, width + 2), timer2: padLeft(timer2, width + 2),
-    model: padLeft(model, width + 2), effort: padLeft(effort, width + 2),
-    extra: padLeft(extra, width + 2),
+    // Who, model and effort stay raw text here: agentBlock lays them out, so a
+    // name wider than its cell can use the free gutter to its right.
+    who, model, effort,
   };
 }
 
@@ -791,7 +831,102 @@ function activeMs(agent, spec) {
   return typeof hit?.active_ms === "number" ? hit.active_ms : null;
 }
 
-function stepBox(agent, spec, anim) {
+// Who runs each stage, and on which model and effort: the three lines under
+// every box after its time, for every stage rather than only the active one
+// (the captain's final layout, 2026-12-29). The names are his where he named
+// them - crewmate, reviewer, reviewer-council, ui-checker, docs-controller -
+// and filled in to match for the rest:
+//   building     crewmate, on the worker's own recorded model and effort
+//   intent       intent-controller
+//   merge        crewmate, conflict or not, with no model under it
+//   lint, test   deterministic (the captain's word for code doing the step)
+//   review       reviewer when one agent reviews, reviewer-council when
+//                several do, as the run's own records say; reviewing, with
+//                no model, while they do not say which
+//   screenshots  ui-checker
+//   docs         docs-controller
+//   push+PR      crewmate, on the worker's own model, because the crewmate
+//                writes the PR text; pr-writer, on its own model, only for a
+//                run whose own records show no-mistakes' agent wrote it
+//   GITHUB CI    GitHub (drawn by ciBox)
+// A stage this view does not know is `agent`. `deterministic`, `GitHub` and merge have
+// no model or effort. A no-mistakes agent's model, effort and review mode come
+// from the run's own records as the collector read them (`agent.stage_agents`:
+// its step_agents table, else its finished agent_invocations), else, for a
+// stage still running, from the transcript attribution in `active_steps`;
+// never from a guess, so an agent stage with none shows a dash for its model
+// and no effort. A stage that has not run yet names who will run it, dimmed,
+// with no model; a skipped stage names nobody, because its time line already
+// says `skipped`.
+const STAGE_WHO = new Map([
+  ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "crewmate"],
+  ["lint", "deterministic"], ["test", "deterministic"], ["review", "reviewer"],
+  ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "crewmate"],
+]);
+// The shorter spelling used ONLY where a cell and the gutter beside it are too
+// narrow for the full name, so a name is never cut off mid-word.
+export const WHO_SHORT = new Map([
+  ["reviewer-council", "council"], ["docs-controller", "docs-ctrl"],
+  ["intent-controller", "intent-ctrl"], ["ui-checker", "ui-check"],
+]);
+export function stageWho(agent, spec, state) {
+  const none = { who: "", model: "", effort: "", later: false };
+  if (state === "skipped") return none;
+  const later = state === "pending";
+  const rec = agent?.stage_agents ?? {};
+  const keys = spec.folds ?? [spec.key];
+  const who = STAGE_WHO.get(spec.key) ?? "agent";
+  if (later) return { who, model: "", effort: "", later: true };
+  if (who === "deterministic" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
+  const byPRWriter = spec.key === "pr" && keys.some((k) => rec[k]);
+  if (spec.key === "building" || (spec.key === "pr" && !byPRWriter)) {
+    const w = agent?.worker ?? {};
+    return { who, model: modelShort(w.model), effort: effortShort(w.effort), later: false };
+  }
+  if (spec.key === "review") {
+    const mode = rec.review?.mode;
+    if (mode !== "single" && mode !== "council") return { who: "reviewing", model: "", effort: "", later: false };
+  }
+  const named = (mode) => (spec.key === "review" ? (mode === "council" ? "reviewer-council" : "reviewer")
+    : spec.key === "pr" ? "pr-writer" : who);
+  const pick = (f) => keys.map((k) => rec[k]?.[f]).find((v) => typeof v === "string" && v !== "");
+  const live = stepModel(agent, spec);
+  const model = pick("model") || (live && live.model) || "";
+  const effort = pick("effort") || (live && live.effort ? String(live.effort) : "");
+  return { who: named(rec.review?.mode), model: modelShort(model), effort, later: false };
+}
+
+// The role name's colour, by the captain's rule (2026-12-29): purple when an
+// LLM does the step, green when code does, and the same colour dimmed for a
+// stage that has not run yet. Only the name takes it; model and effort keep
+// cyan and dim, never one of this view's alarm slots.
+// GitHub is the exception, PINK, by his ruling of the same day: his palette is
+// Gruvbox Dark, whose own pink is terminal slot 95 (bright magenta, #d3869b
+// there), so that slot it is - never 94, which his screenshots show as the blue
+// `skipped` wears. Slot 95 is also this view's unknown colour; it is used here
+// only for the role NAME, where nothing is ever unknown. The GITHUB CI box
+// itself keeps its status colours.
+const CODE_ROLES = new Set(["deterministic"]);
+const dimPurple = sgr(`2;${PURPLE_CODE}`);
+const dimGreen = sgr("2;92");
+const PINK_CODE = "95";
+const pink = sgr(PINK_CODE);
+const dimPink = sgr(`2;${PINK_CODE}`);
+export function rolePaint(name, later) {
+  if (name === "GitHub") return later ? dimPink : pink;
+  const code = CODE_ROLES.has(name);
+  if (later) return code ? dimGreen : dimPurple;
+  return code ? green : purple;
+}
+function underRows(w) {
+  return {
+    who: [w.who, rolePaint(w.who, w.later)],
+    model: [w.model, cyan],
+    effort: [w.effort, dim],
+  };
+}
+
+function stepBox(agent, spec, anim, band = null) {
   // The skip is checked BEFORE the unreadable case, because it does not depend
   // on the pipeline read at all: it comes from the task's own record, and under
   // local_skip there is no pipeline run for that read to have failed on. A
@@ -799,75 +934,62 @@ function stepBox(agent, spec, anim) {
   // whatever the read did.
   const forced = skipOverride(agent, spec);
   if (forced) {
+    // A PR opened by hand was opened by the crewmate.
+    const hand = spec.key === "pr" && forced.timer === "by hand"
+      ? stageWho(agent, BUILDING, "done") : stageWho(agent, spec, "skipped");
     const b = box(spec.label, forced.state, W, {
       timer: forced.timer,
       timer2: forced.timer2 ?? "",
+      ...underRows(hand),
+      band, anim,
     });
     // The marker is dim whatever the box's own state is: it reports work still
     // going on, not a verdict on the stage above it.
-    return { ...b, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
+    return { ...b, state: forced.state, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
   }
   if (agent.collection?.ok === false) {
-    return box(spec.label, "unknown", W, { timer: "?" });
+    return { ...box(spec.label, "unknown", W, { timer: "?" }), state: "unknown" };
   }
   const st = stepFor(agent, spec);
   let state = stepState(st?.status ?? "pending");
   if (state === "live" && !liveIsCredible(agent)) state = "unknown";
+  // The step a no-mistakes restart cut off did not fail: nothing was wrong with
+  // the code, so it is drawn stopped, in no verdict colour.
+  if (state === "failed" && restartStopped(agent)) state = "stopped";
 
   let timer = "";
   if (state === "failed") timer = "FAIL";
+  else if (state === "stopped") timer = "stopped";
   // A review parked on its own reviewer's questions is not parked on findings
   // somebody has to fix: it is waiting on the captain's answers, which is a
   // different thing to do about it. The collector states which park it is.
   else if (state === "waiting" && st?.step === "review" && agent.run?.waiting_on === "answers")
     timer = agent.run?.open_questions ? `${agent.run.open_questions} ask` : "answers";
   else if (state === "waiting") timer = st?.findings ? `${st.findings} find` : "parked";
-  else if (state === "live") timer = "running";
+  // A running step states its elapsed time on the first line: the moving band
+  // already says it is running, so the word that used to sit here is gone.
+  else if (state === "live") timer = dur(activeMs(agent, spec));
   else if (state === "done") timer = dur(st?.duration_ms);
   else if (state === "skipped") timer = "skipped";
   // A building phase the collector cannot call ended or not, because the
   // worker reported a PR nothing could verify, is a question, not a stale run.
   else if (state === "unknown") timer = st && !(spec.key === "building" && reportedOnly(agent)) ? "stale" : "?";
 
-  // The second line says how long the word above it has been true. It is drawn
-  // only for the two states that used to carry no time at all: a step that is
-  // running, and one parked on the findings it produced. A finished step states
-  // its own duration on the first line already, and a pending or skipped one has
-  // no elapsed to state.
+  // The second line says how long a parked step's word has been true. A running
+  // step's time is already on the first line, and a finished step states its
+  // own duration there too.
   let timer2 = "";
-  if (state === "live") timer2 = dur(activeMs(agent, spec));
-  else if (state === "waiting") timer2 = st?.duration_ms ? dur(st.duration_ms) : "";
+  if (state === "waiting") timer2 = st?.duration_ms ? dur(st.duration_ms) : "";
 
-  // Which model is pushing this cell through, on the two rows below the timer,
-  // and only while the cell is one the captain is actually watching: a step
-  // that is running, and one parked on its findings. Both axes are named
-  // whenever the label is drawn at all, an axis with no machine record behind
-  // it as a dash, so "nobody recorded it" is never read as "there is none".
-  //
-  // The question is asked only of a cell that launches an agent at all. The
-  // collector states which those are by putting the field there; a step that is
-  // the pipeline's own shell work carries none, and gets no label rather than a
-  // dash - a dash says nobody recorded the model, and here there is none.
-  let model = "";
-  let effort = "";
-  if (state === "live" || state === "waiting") {
-    const m = stepModel(agent, spec);
-    if (m && "model" in m) {
-      model = modelShort(m.model);
-      effort = effortShort(m.effort);
-    }
-  }
-
-  const b = box(spec.label, state, W, { timer, timer2, model, effort, anim });
+  // Who runs this stage and on which model, on the two rows below the timers,
+  // for every stage rather than only the active one (the captain's order of
+  // 2026-12-29). stageWho() owns the words and where each model comes from.
+  const b = box(spec.label, state, W, { timer, timer2, ...underRows(stageWho(agent, spec, state)), anim, band });
   const paint = PAINT[state] ?? dim;
   return {
-    ...b,
+    ...b, state,
     timer: timer ? paint(b.timer) : b.timer,
     timer2: timer2 ? paint(b.timer2) : b.timer2,
-    // Cyan and dim, never one of this view's alarm slots: a label naming which
-    // model is working is an identity, never a fault.
-    model: model ? cyan(b.model) : b.model,
-    effort: effort ? dim(b.effort) : b.effort,
   };
 }
 
@@ -889,6 +1011,10 @@ function stepBox(agent, spec, anim) {
 export function ciVerdict(agent) {
   const ci = agent.ci;
   if (!ci || ci.collection?.ok === false) return agent.pr?.url || reportedOnly(agent) ? "unread" : "none";
+  // The worker's copy is ahead of the PR - it is merging main in, has merged it
+  // and not pushed, or holds commits the PR does not - so these checks describe
+  // the version before that, whatever they say.
+  if (catchUpHolds(agent)) return "old-version";
   const { total = 0, failed = 0, pending = 0, excused = 0 } = ci;
   // A failure is this cell's VERDICT only once there is nothing left to hear
   // from. While checks on this same head are still running, the run has not
@@ -939,16 +1065,17 @@ export function wrapWords(text, width) {
   return lines;
 }
 
-// Which sentences, in the captain's order: main moved first, new commits
-// second, both when both hold. When the heads differ but the collector could
-// not read why, the cell still says what is certain - the branch changed - so
-// the yellow is never left unexplained.
-export function supersededLines(sup, width) {
-  const msgs = [];
-  if (sup?.main_moved) msgs.push("main moved, must retest");
-  if (sup?.new_commits) msgs.push("new branch commit, must retest");
-  if (msgs.length === 0) msgs.push("branch changed, must retest");
-  return msgs.flatMap((m) => wrapWords(m, width));
+// Why, in two fifteen-column rows, the captain's order: main moved first, new
+// commits second, both when both hold. When the heads differ but the collector
+// could not read why, the cell still says what is certain - the branch changed
+// - so the yellow is never left unexplained. Two rows, because the rows below
+// them now say who runs the cell (2026-12-29), so the captain's longer
+// sentences were shortened to fit them.
+export function supersededLines(sup) {
+  if (sup?.main_moved && sup?.new_commits) return ["main moved, new", "commit, retest"];
+  if (sup?.main_moved) return ["main moved,", "must retest"];
+  if (sup?.new_commits) return ["new branch", "commit, retest"];
+  return ["branch changed,", "must retest"];
 }
 
 const shortSha = (s) => (typeof s === "string" && /^[0-9a-f]{7,}$/i.test(s) ? s.slice(0, 7) : "");
@@ -961,25 +1088,45 @@ export function ciCommit(agent) {
   return head ? `checks ran on commit ${head}` : "";
 }
 
-function ciBox(agent, anim) {
+// GITHUB CI is GitHub's, so its who row says so on every frame - dimmed before
+// there is a PR for it to check - and its model row stays blank. Every text the
+// cell has is on its two timer rows.
+function ciBox(agent, anim, band = null) {
+  const c = ciCell(agent, anim, band);
+  return { model: ["", cyan], ...c, who: ["GitHub", rolePaint("GitHub", ciVerdict(agent) === "none")], effort: ["", dim] };
+}
+
+function ciCell(agent, anim, band = null) {
   const ci = agent.ci;
   const { passed = 0, total = 0, failed = 0 } = ci ?? {};
+  // Checks for the version before the worker's own copy. Neutral border, the
+  // words in purple, and the tally kept beneath them: this cell is saying the
+  // checks are about the old version, not replacing what it knows of them.
+  if (ciVerdict(agent) === "old-version") {
+    const tally = total ? `${passed}/${total} passed` : "no checks";
+    const b = box("GITHUB CI", "pending", CIW, {
+      dashed: true, timer: "for old version", timer2: tally, band, anim,
+    });
+    return { ...b, state: "old-version", timer: purple(b.timer), timer2: dim(b.timer2) };
+  }
   // Asked BEFORE the verdict, and only ever reached when the checks are not a
   // failure - upstreamWaitState is what guarantees that, so the invariant is
   // enforced in one place rather than re-derived here. The checks keep their
   // own count on the row below the sentence: this cell is saying who the ball
   // is with, not replacing what it knows about the PR.
   if (upstreamWaitState(agent) === "waiting") {
+    // The sentence takes both timer rows, so the tally it keeps rides the row
+    // under GitHub, which no model ever fills for this cell.
     const [l1 = "", l2 = ""] = wrapWords("action needed from upstream", CIW + 2);
     const tally = total ? `${passed}/${total} passed` : "";
     const b = box("GITHUB CI", "upstream", CIW, {
-      dashed: true, timer: l1, timer2: l2, model: tally,
+      dashed: true, timer: l1, timer2: l2, model: [tally, green],
     });
     return {
       ...b,
+      state: "upstream",
       timer: lilac(b.timer),
       timer2: l2 ? lilac(b.timer2) : b.timer2,
-      model: tally ? green(b.model) : b.model,
     };
   }
   switch (ciVerdict(agent)) {
@@ -1004,7 +1151,9 @@ function ciBox(agent, anim) {
       // the two cannot drift. Only the credibly live case gets a second line: a
       // cell drawn `unknown` because its worker is gone is not counting, and an
       // elapsed under a state that is not counting would be a lie.
-      const timer2 = state === "live" ? dur(activeMs(agent, { key: "ci" })) : "";
+      // The elapsed rides the count on the first line, where the word
+      // `running` used to be: the moving band already says it is running.
+      const elapsed = state === "live" ? dur(activeMs(agent, { key: "ci" })) : "";
       // A check that has already gone red while its siblings are still running
       // is stated here rather than promoted to the box's verdict. Hiding it
       // until the run finishes would cost the captain the fifteen minutes he
@@ -1015,17 +1164,20 @@ function ciBox(agent, anim) {
       const failing = failed > 0 ? `${failed} fail so far` : "";
       const b = box("GITHUB CI", state, CIW, {
         dashed: true,
-        timer: `${passed}/${total} running`,
-        timer2,
-        model: failing,
+        // With no elapsed to state - no pipeline run is timing it - a live
+        // cell says `running`, the captain's own picture for a task whose
+        // local skip leaves GitHub as the only check (2026-12-29); a cell whose
+        // worker is gone is not counting, so it says only how far it got.
+        timer: elapsed ? `${passed}/${total}  ${elapsed}`
+          : state === "live" ? `${passed}/${total} running` : `${passed}/${total} so far`,
+        timer2: failing,
         anim,
       });
       const paint = PAINT[state] ?? dim;
       return {
         ...b,
         timer: paint(b.timer),
-        timer2: timer2 ? paint(b.timer2) : b.timer2,
-        model: failing ? PAINT.failed(b.model) : b.model,
+        timer2: failing ? PAINT.failed(b.timer2) : b.timer2,
       };
     }
     case "no-checks":
@@ -1045,17 +1197,9 @@ function ciBox(agent, anim) {
     case "superseded": {
       // Yellow, and the sentences in yellow with it: the colour is the verdict
       // "passed, but not on the head that will land", and the words say why.
-      // Two sentences wrap to five rows, which is why the block has five.
-      const [l1 = "", l2 = "", l3 = "", l4 = "", l5 = ""] = supersededLines(ci.superseded, CIW + 2);
-      const b = box("GITHUB CI", "waiting", CIW, {
-        dashed: true, timer: l1, timer2: l2, model: l3, effort: l4, extra: l5,
-      });
-      const y = (s, v) => (v ? yellow(s) : s);
-      return {
-        ...b,
-        timer: y(b.timer, l1), timer2: y(b.timer2, l2),
-        model: y(b.model, l3), effort: y(b.effort, l4), extra: y(b.extra, l5),
-      };
+      const [l1 = "", l2 = ""] = supersededLines(ci.superseded);
+      const b = box("GITHUB CI", "waiting", CIW, { dashed: true, timer: l1, timer2: l2 });
+      return { ...b, state: "waiting", timer: yellow(b.timer), timer2: yellow(b.timer2) };
     }
     default: {
       // Every check passed on the head that will land. Green is the verdict and
@@ -1169,6 +1313,9 @@ export function premergeVerdict(agent) {
   const v = ciVerdict(agent);
   const clear = v === "ready" || ((v === "no-checks" || v === "nothing-ran") && zeroChecksOk(agent) !== "");
   if (!clear) return v === "unread" ? "unknown" : "pending";
+  // Whether the worker's copy is level with the PR could not be read, so the
+  // captain's word is not asked for on a PR that may be out of date.
+  if (catchUpState(agent) === "unknown") return "unknown";
   if (state === "OPEN") return "ready";
   return raw === undefined || raw === null ? "ready" : "unknown";
 }
@@ -1283,8 +1430,8 @@ export function enterHint(agent, cell, hints = {}) {
 //   Run ?    the collector could not read this task's pipeline, so it has no
 //            number to state either way
 //
-// Pink rather than red, by his ruling of 2026-09-24 - the same slot `scouting`
-// already uses - except the unreadable class, which wears this view's unknown
+// Slot 94 rather than red, by his ruling of 2026-09-24 - the same slot
+// `scouting` already uses, which his 2026-12-29 screenshots show as blue - except the unreadable class, which wears this view's unknown
 // colour everywhere else and has to stay tellable apart from the two classes
 // that are a real reading.
 function runCounter(agent) {
@@ -1302,10 +1449,66 @@ function runCounter(agent) {
 export function runEnd(agent) {
   const status = agent?.run?.status;
   if (status !== "failed" && status !== "cancelled") return "";
+  if (restartStopped(agent)) return RESTART_NOTE;
+  if (restartCutCIOnly(agent)) return "";
   let reason = String(agent.run?.error ?? "").trim();
   if (reason.toLowerCase().startsWith(`${status}:`)) reason = reason.slice(status.length + 1).trim();
   return reason ? `run ${status}: ${reason}` : `run ${status}`;
 }
+
+// A run the no-mistakes service restart stopped, which is not a failure of the
+// code: installing a new no-mistakes restarts its service, and every run in
+// progress is recorded failed with exactly this error. Matched exactly, never by
+// a loose word, so any other failure keeps its FAIL and its own message.
+const RESTART_ERROR = "daemon shutting down";
+const RESTART_NOTE = "stopped: no-mistakes restarted";
+const restarted = (agent) =>
+  agent?.run?.status === "failed" && String(agent?.run?.error ?? "").trim() === RESTART_ERROR;
+// The restart cut off only the pipeline's own CI watching: every step before it
+// finished, so the PR is out and GitHub's own checks are the truth from there.
+export function restartCutCIOnly(agent) {
+  if (!restarted(agent)) return false;
+  const steps = (agent.steps ?? []).filter((s) => s?.step && s.step !== "building" && s.step !== "ci");
+  return steps.length > 0 && steps.every((s) => ["done", "skipped"].includes(stepState(s.status)));
+}
+export function restartStopped(agent) {
+  return restarted(agent) && !restartCutCIOnly(agent);
+}
+
+// --- catching up with main --------------------------------------------------
+//
+// A branch bringing main's latest code in OUTSIDE a pipeline run, read by the
+// collector into `catch_up` (docs/flow-tui.md "Catching up with main" owns the
+// states). The view draws it in purple: the words on the head line where the
+// run message goes, and - while the merge is under way or done but not pushed -
+// a purple band around the stage the branch is at.
+export function catchUpState(agent) {
+  const st = agent?.catch_up?.state;
+  return typeof st === "string" ? st : "";
+}
+// Whether the worker's copy holds anything the PR does not, so the PR's checks
+// and the captain's word describe an older version.
+export function catchUpHolds(agent) {
+  return ["behind", "merging", "merged", "unpushed"].includes(catchUpState(agent));
+}
+export function catchUpNote(agent) {
+  switch (catchUpState(agent)) {
+    case "behind": return "behind main";
+    case "merging": return "merging in main";
+    case "merged": return "merged main, not pushed yet";
+    case "unpushed": {
+      const n = agent.catch_up?.ahead;
+      return Number.isInteger(n) && n > 0
+        ? `${n} commit${n === 1 ? "" : "s"} not pushed yet`
+        : "commits not pushed yet";
+    }
+    case "unknown": return `up to date with main? not read: ${agent.catch_up?.reason || "no reason recorded"}`;
+    default: return "";
+  }
+}
+// The band rides only while the work is happening: merging, or merged and
+// waiting on the push. Behind main alone is words, with no band.
+const catchUpBand = (agent) => ["merging", "merged"].includes(catchUpState(agent));
 
 // The name the captain gave this worker with `! crewmate-rename`, else its id.
 // Display only: every command this view runs is still handed the id.
@@ -1313,11 +1516,54 @@ function shownName(agent) {
   return typeof agent.name === "string" && agent.name !== "" ? agent.name : agent.id;
 }
 
+// One of the three under-rows, laid out across the cells on screen. Each text
+// starts at its own cell's left edge; one longer than the room up to the next
+// cell (keeping a column clear before it) shifts left into the free space the
+// text before it left, so a name is never cut to its cell's width. Only a name
+// too long even for that takes its shorter spelling (WHO_SHORT), and only then
+// the visible ellipsis fit() leaves.
+export function underLine(shown, lay, shape, row) {
+  const starts = [];
+  let x = 0;
+  shown.forEach((c, i) => {
+    const idx = lay.first + i;
+    if (i > 0) x += gutterWidth(idx, lay.gap, shape);
+    starts.push(x);
+    x += shape.widths[idx];
+  });
+  let out = "";
+  let cursor = 0;
+  shown.forEach((c, i) => {
+    const [raw = "", paint = (v) => v] = Array.isArray(c[row]) ? c[row] : [];
+    let t = String(raw ?? "");
+    if (!t) return;
+    const limit = i < shown.length - 1 ? starts[i + 1] - 1 : x;
+    const room = limit - cursor;
+    if (t.length > room) t = WHO_SHORT.get(t) ?? t;
+    t = fit(t, room);
+    if (!t) return;
+    const at = Math.max(cursor, Math.min(starts[i], limit - t.length));
+    out += " ".repeat(at - visibleLen(out)) + paint(t);
+    cursor = at + t.length + 1;
+  });
+  return out + " ".repeat(Math.max(0, x - visibleLen(out)));
+}
+const visibleLen = (s) => s.replace(ANSI, "").length;
+
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const shape = rowShape(agent);
-  const cells = rowSteps(agent).map((s) => stepBox(agent, s, anim));
+  const specs = rowSteps(agent);
+  const cells = specs.map((s) => stepBox(agent, s, anim));
   cells.push(ciBox(agent, anim));
   cells.push(premergeBox(agent));
+  // The purple band goes round the stage the branch is at: the first stage
+  // that has not finished, which is GITHUB CI once its checks are marked as
+  // being for the old version.
+  if (catchUpBand(agent)) {
+    const at = cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
+    if (at >= 0 && at < specs.length) cells[at] = stepBox(agent, specs[at], anim, PURPLE_TAIL);
+    else if (at === specs.length) cells[at] = ciBox(agent, anim, PURPLE_TAIL);
+  }
 
   // Selection is reverse video, deliberately NOT green: green already means
   // "the agent is here" and must keep exactly one meaning.
@@ -1326,12 +1572,12 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     const mark = (s) => `${ESC}7m${s.replace(ANSI, "")}${R}`;
     cells[cell] = {
       top: mark(c.top), mid: mark(c.mid), bot: mark(c.bot),
-      timer: c.timer, timer2: c.timer2, model: c.model, effort: c.effort, extra: c.extra,
+      timer: c.timer, timer2: c.timer2, who: c.who, model: c.model, effort: c.effort,
     };
   }
 
   const shown = cells.slice(lay.first, lay.first + lay.count);
-  const top = [], mid = [], bot = [], tim = [], tim2 = [], mod = [], eff = [], ext = [];
+  const top = [], mid = [], bot = [], tim = [], tim2 = [];
   shown.forEach((c, i) => {
     const idx = lay.first + i;
     if (i > 0) {
@@ -1345,11 +1591,11 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
       // because not evaluated and absent are different answers and a blank
       // says neither.
       bot.push(idx === shape.prConnector ? dim(pad(prLabel(agent), g)) : blank);
-      tim.push(blank); tim2.push(blank); mod.push(blank); eff.push(blank); ext.push(blank);
+      tim.push(blank); tim2.push(blank);
     }
     top.push(c.top); mid.push(c.mid); bot.push(c.bot);
     tim.push(c.timer); tim2.push(c.timer2);
-    mod.push(c.model); eff.push(c.effort); ext.push(c.extra);
+
   });
 
   const onHead = selected && cell < 0;
@@ -1376,8 +1622,12 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   // died leaves the captain to go and find out. It sits beside `worker gone`
   // rather than replacing it: the run's end and the worker's absence are two
   // facts, and either can hold without the other.
+  // Catching up with main sits in the same place, in purple, ahead of a run's
+  // end: it is what the worker is doing now.
+  const catching = catchUpNote(agent);
+  if (catching) notes.push(catchUpState(agent) === "unknown" ? magenta(catching) : purple(catching));
   const ended = runEnd(agent);
-  if (ended) notes.push(PAINT.failed(ended));
+  if (ended) notes.push(ended === RESTART_NOTE ? neutral(ended) : PAINT.failed(ended));
   // A run the CLI would not render, read straight from the daemon database
   // instead. Muted, because the row is healthy - but stated, because these
   // steps are not the view `no-mistakes axi status` would have printed. It sits
@@ -1423,9 +1673,9 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     "  " + bot.join(""),
     "  " + tim.join(""),
     "  " + tim2.join(""),
-    "  " + mod.join(""),
-    "  " + eff.join(""),
-    "  " + ext.join(""),
+    "  " + underLine(shown, lay, shape, "who"),
+    "  " + underLine(shown, lay, shape, "model"),
+    "  " + underLine(shown, lay, shape, "effort"),
     // One blank row, always, so the tally below is read as a summary of the
     // whole agent rather than as a fifth detail line under the last box.
     "",
@@ -1799,8 +2049,10 @@ export function nextBarColour(cur) {
   return i === BAR_COLOURS.length - 1 ? "" : BAR_COLOURS[i + 1][0];
 }
 
-function withBar(lines, colour) {
-  const code = BAR_SGR.get(colour);
+function withBar(lines, colour, catching = false) {
+  // A bar the captain chose turns purple while the branch is catching up with
+  // main, so his colour never hides it.
+  const code = BAR_SGR.has(colour) && catching ? PURPLE_CODE : BAR_SGR.get(colour);
   if (!code) return lines;
   const bar = `${ESC}${code}m▌${R}`;
   return lines.map((l, i) => {
@@ -1855,12 +2107,10 @@ export function render(snap, opts) {
   // seconds stale is a lie the captain has no way to detect.
   const ageSec = opts.ageSeconds ?? 0;
   const needs = agents.filter((a) => premergeVerdict(a) === "ready").length;
-  const broken = agents.filter((a) => a.collection?.ok === false).length;
-  // Records the collector held back because nothing is running behind them.
-  // Stated, never drawn: they are not agents, so counting them in "N agents"
-  // or giving them a row would put a finished worker on screen beside live
-  // ones. Saying how many were held back is what keeps the omission honest.
-  const hidden = (snap.omitted ?? []).length;
+  // The unreadable and hidden counts left this line on the captain's order of
+  // 2026-12-29, for the colour key below. They stay in the snapshot's own data
+  // (`collection`, `omitted`), and an agent that cannot be read still says so
+  // on its own block.
   // Every live worker is an agent and every agent is drawn, so `N agents` needs
   // no companion count to be honest. What it does need is not to be read as N
   // PIPELINES: the workers without one are named so the two numbers can be told
@@ -1873,11 +2123,14 @@ export function render(snap, opts) {
   // count this view was reported for.
   const wide = agents.some(hasPipeline);
   out.push(headerLine([
-    { s: white("fleet pipeline"), pri: 0 },
+    // The view is the crowsnest, the captain's name for it (2026-12-29).
+    { s: white("crowsnest"), pri: 0 },
     { s: dim(`${agents.length} agents`), pri: 3 },
     { s: needs ? yellow(`${needs} ready to merge`) : dim("0 ready to merge"), pri: needs ? 1 : 4 },
-    { s: broken ? magenta(`${broken} unreadable`) : dim("0 unreadable"), pri: broken ? 1 : 5 },
-    { s: hidden ? dim(`${hidden} hidden, worker gone`) : "", pri: 3 },
+    // The key to the role names' colours under the boxes: who does a step.
+    { s: wide ? rolePaint("crewmate")("llm") : "", pri: 3 },
+    { s: wide ? rolePaint("deterministic")("deterministic") : "", pri: 3 },
+    { s: wide ? rolePaint("GitHub")("github-ci") : "", pri: 3 },
     { s: flat ? dim(`${flat} without a pipeline`) : "", pri: 3 },
     { s: wide && lay.count < lay.n ? yellow(`stages ${lay.first + 1}-${lay.first + lay.count} of ${lay.n}`) : "", pri: 1 },
     // The legend for the one colour a reader cannot decode from the word
@@ -1921,7 +2174,7 @@ export function render(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], colours[a.id]));
+    out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
   });
 
   out.push(rule);
