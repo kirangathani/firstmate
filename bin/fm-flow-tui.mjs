@@ -2325,6 +2325,9 @@ function sectionLabel(agents, i, width, colours = {}) {
 const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
   ["red", "31"], ["orange", "38;5;174"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
+const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
+export const BAR_COLOURS = [
+  ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
   ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);

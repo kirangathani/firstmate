@@ -174,6 +174,7 @@ Every mode requires `tmux` on `PATH` and prints `tmux -V`.
 ## Fleet view bar colours (config/flow-bar-colours.json)
 
 `config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `orange`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
+`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
 A key `repo:<project>`, the task's recorded project path, holds a whole repository section's colour; a task id cannot contain `:`, so the two never clash.
 The viewer writes it, through the `c` and `C` keys, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
 It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Repository sections and the bar colour" owns its behaviour.
