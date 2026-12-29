@@ -681,6 +681,7 @@ if [ -n "$MAIN_TEST_RECORD" ]; then
   else
     record_check=$(jq -rs --arg h "$rec_head" --arg b "$rec_base" '
       if length == 0 or .[0].type != "record" then "no record line"
+      elif (.[0].base_tip // "") == "" then "the run stored no record of main'"'"'s old tests"
       elif .[0].branch_tests_passed != true then "the run says the branch tests did not pass"
       elif any(.[]; .head != $h) then "it holds for head \(.[0].head), not \($h)"
       elif any(.[]; .base_tip != $b) then "it holds for base \(.[0].base_tip), not \($b)"
