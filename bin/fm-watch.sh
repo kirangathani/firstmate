@@ -230,7 +230,7 @@ LIMIT_DIALOG_REGEX=${FM_LIMIT_DIALOG_REGEX:-'Stop and wait for limit|Adjust mont
 # (fm-classify-lib.sh) backs the away-mode daemon; while state/.afk exists the
 # daemon owns triage, so this watcher reverts to one-shot (enqueue + exit on every
 # wake) and never double-triages - and never runs the costly provably-working read.
-STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge, unless its run is still active (wedge_timer_check)
+STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge, unless it is still waiting on its run, its PR's checks or its own command (wedge_timer_check)
 # A crew that declared a pause is idling on a known external wait, so its stale
 # pane is absorbed rather than wedge-escalated.
 # A captain-held or paused crew whose agent has confidently exited uses the same
@@ -393,19 +393,27 @@ FM_WEDGE_DEMAND_INSPECT_COUNT=${FM_WEDGE_DEMAND_INSPECT_COUNT:-3}
 # Repeat-poll wedge-timer bookkeeping for an already-classified stale hash
 # absorbed as provably-working - repairs a missing/corrupt timer (self-heals a
 # watcher restart between recording the hash and recording the timer), or
-# escalates once STALE_ESCALATE_SECS have elapsed. It re-reads the crew state
-# only at that moment, and only once: if the task's own no-mistakes run is
-# still producing output (crew_run_is_active in bin/fm-classify-lib.sh owns the
-# predicate, its quiet limit and its CI exception), the timer restarts and the
-# escalation count resets silently, because a worker waiting on a 20-30 minute
-# review has a pane that never changes (2026-12-28: two healthy reviews reached
-# escalation 7, about one wake every 4 minutes each). A run that has gone quiet,
-# is parked, finished, absent or unreadable escalates exactly as before. Shared by
+# escalates once STALE_ESCALATE_SECS have elapsed. It asks what the worker is
+# waiting on only at that moment, and only once: if its own no-mistakes run is
+# still producing output, its PR's checks are still running, or its own
+# background command is still within its limit, the timer restarts and the
+# escalation count resets silently, because a worker waiting on any of them has
+# a pane that never changes (2026-12-28: two healthy reviews reached escalation
+# 7; 2026-12-29: four direct-PR workers waiting on GitHub, several times each).
+# crew_quiet_wait in bin/fm-classify-lib.sh owns those waits, their limits, the
+# one alert once checks finish, and the per-window record wedge_wait_file names.
+# Anything it cannot read escalates exactly as before. Shared by
 # both places a hash can be absorbed this way: the plain non-terminal path,
 # and the stale_is_terminal-overridden path (a captain-relevant status-log
 # line that an active run/busy pane outranked).
+# The per-window wait record crew_quiet_wait keeps, beside the escalation count
+# it belongs to, and removed wherever that count is reset by a moving pane.
+wedge_wait_file() {  # <escalation-count-file>
+  printf '%s/.wedge-wait-%s' "$(dirname "$1")" "${1##*/.wedge-escalations-}"
+}
+
 wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-file>
-  local win=$1 since_file=$2 label=$3 escalation_file=$4 since age n reason
+  local win=$1 since_file=$2 label=$3 escalation_file=$4 since age n reason wait why
   since=$(cat "$since_file" 2>/dev/null || true)
   case "$since" in
     ''|*[!0-9]*)
@@ -415,17 +423,21 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
     *)
       age=$(( $(date +%s) - since ))
       if [ "$age" -ge "$STALE_ESCALATE_SECS" ]; then
-        if crew_run_is_active "$(window_to_task "$win" "$STATE")"; then
-          date +%s > "$since_file"
-          rm -f "$escalation_file"
-          triage_log "absorbed $label timer restart (run still active): $win"
-          return 0
-        fi
+        wait=$(crew_quiet_wait "$(window_to_task "$win" "$STATE")" "$STATE" "$(wedge_wait_file "$escalation_file")")
+        case "$wait" in
+          wait\ *)
+            date +%s > "$since_file"
+            rm -f "$escalation_file"
+            triage_log "absorbed $label timer restart (${wait#wait }): $win"
+            return 0 ;;
+          alert\ *) why=", ${wait#alert }" ;;
+          *) why='' ;;
+        esac
         n=$(( $(cat "$escalation_file" 2>/dev/null || echo 0) + 1 ))
         echo "$n" > "$escalation_file"
-        reason="stale: $win (idle ${age}s, possible wedge, escalation $n)"
+        reason="stale: $win (idle ${age}s, possible wedge, escalation $n$why)"
         if [ "$n" -ge "$FM_WEDGE_DEMAND_INSPECT_COUNT" ]; then
-          reason="stale: $win (idle ${age}s, possible wedge, escalation $n, demand-deep-inspection: same pane has wedge-escalated $n times in a row - do not re-absorb on the run-step/pane state alone)"
+          reason="stale: $win (idle ${age}s, possible wedge, escalation $n$why, demand-deep-inspection: same pane has wedge-escalated $n times in a row - do not re-absorb on the run-step/pane state alone)"
         fi
         fm_wake_append stale "$win" "$reason" || exit 1
         rm -f "$since_file"
@@ -1521,6 +1533,7 @@ EOF
     sf="$STATE/.stale-$key"
     ssf="$STATE/.stale-since-$key"
     ewf="$STATE/.wedge-escalations-$key"
+    wwf="$STATE/.wedge-wait-$key"     # crew_quiet_wait's record of this window's wait
     pf="$STATE/.paused-$key"   # flag: this key's stale is using the bounded pause cadence
     prev=$(cat "$hf" 2>/dev/null || true)
     if [ "$h" = "$prev" ]; then
@@ -1661,7 +1674,7 @@ EOF
         fi
       else
         # Pane busy or not yet stably stale: reset pending escalation bookkeeping.
-        rm -f "$ssf" "$ewf"
+        rm -f "$ssf" "$ewf" "$wwf"
         if [ -e "$pf" ] && { [ "$n" -ge 2 ] || ! status_is_paused_or_captain_held "$(last_status_line "$STATE/$(window_to_task "$w" "$STATE").status")"; }; then
           clear_pause_tracking "$w"
         fi
@@ -1669,7 +1682,7 @@ EOF
     else
       printf '%s' "$h" > "$hf"
       echo 0 > "$cf"
-      rm -f "$ssf" "$ewf"
+      rm -f "$ssf" "$ewf" "$wwf"
       task=$(window_to_task "$w" "$STATE")
       if ! afk_present && status_is_paused_or_captain_held "$(last_status_line "$STATE/$task.status")" && ! window_is_busy "$w" "$tail40"; then
         case "$(pause_state_class "$w" "$task")" in
