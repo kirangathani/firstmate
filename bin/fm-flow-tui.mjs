@@ -117,15 +117,19 @@ const blue = sgr("94");
 // same fact, so if it reads wrong against a theme there is one value to change
 // rather than a hue spread through the frame.
 const lilac = sgr("38;5;147");
-// PURPLE, the captain's colour for a branch catching up with main outside a
-// pipeline run (2026-12-29), and the second 256-colour exception for the same
-// reason as lilac: every palette slot already carries a meaning. 140 (#af87d7)
-// rather than the neon 135 it started as, by his correction of the same day:
-// his palette is Gruvbox Dark, and a softened purple still reads as purple
-// beside it while staying clearly apart from the theme's own pink below.
-const PURPLE_CODE = "38;5;140";
-const purple = sgr(PURPLE_CODE);
-const purpleBold = sgr(`1;${PURPLE_CODE}`);
+// PURPLE, the captain's colour for a branch catching up with main and for a
+// step an LLM does. It is his theme's own purple, palette slot 35 (#B16286 in
+// his Gruvbox Dark), by his ruling of 2026-12-29: "i like the idea of keeping it
+// using gruvbox own colors". It is close to the GitHub pink (slot 95, #D3869B),
+// so the role name under each box is what tells the two apart without colour.
+// config/crowsnest-colours.json's `llm` may name a #RRGGBB instead, drawn in
+// 24-bit colour, for trying another shade; crowsnestStyle() below owns that.
+// It replaced the fixed 256-colour 140 (and before it 135) everywhere.
+const THEME_PURPLE = "35";
+let PURPLE_CODE = THEME_PURPLE;
+// Painters, not fixed sequences, because the code above is chosen at start.
+const purple = (s) => sgr(PURPLE_CODE)(s);
+const purpleBold = (s) => sgr(`1;${PURPLE_CODE}`)(s);
 // Neutral: the terminal's own default foreground, for a run the no-mistakes
 // restart stopped. It is not a verdict, so it wears no verdict colour.
 const neutral = sgr("39");
@@ -146,11 +150,91 @@ const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
 // The same band in purple, drawn around the stage of a branch that is merging
 // main in. No cell of it is darker than the dim border it runs along.
 const PURPLE_TAIL = [purpleBold, purpleBold, purple, purple, purple, purpleBold, purple];
+// The same band in the GitHub pink, for the GITHUB CI box in `by-role`.
+const pinkBold = sgr("1;95");
+const PINK_TAIL = [pinkBold, pinkBold, pink95, pink95, pink95, pinkBold, pink95];
+function pink95(s) { return sgr("95")(s); }
+
+// --- crowsnest colours: by status or by who does the step --------------------
+//
+// config/crowsnest-colours.json, read at start (docs/configuration.md owns the
+// file): `boxes` is `by-status`, today's look where a finished box is green and
+// a running band green, or `by-role`, the captain's rule of 2026-12-29 where a
+// finished or running box takes the colour of who does its step - purple for
+// an LLM, green for code, pink for GitHub - which is the role name's own colour
+// (rolePaint below), so the box and the name under it can never disagree.
+// Failed, stopped, skipped, waiting, superseded and not-yet-run keep their
+// colours in both modes. `llm` is `theme` (slot 35) or a #RRGGBB.
+export const CROWSNEST_DEFAULT = { boxes: "by-status", llm: "theme" };
+let STYLE = { boxes: "by-status" };
+const HEX = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/;
+// The style a config document asks for, and `error`, the one line the frame
+// shows when part of it could not be used. Any bad part falls back whole to
+// the default, so a half-understood file never draws a half-applied look.
+export function crowsnestStyle(doc) {
+  if (doc === undefined) return { boxes: "by-status", purple: THEME_PURPLE, error: "" };
+  const bad = (why) => ({ boxes: "by-status", purple: THEME_PURPLE, error: `crowsnest colours: ${why}; drawing by-status` });
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return bad("the file is not a JSON object");
+  const boxes = doc.boxes ?? CROWSNEST_DEFAULT.boxes;
+  const llm = doc.llm ?? CROWSNEST_DEFAULT.llm;
+  if (boxes !== "by-status" && boxes !== "by-role") return bad(`unknown boxes ${JSON.stringify(boxes)}`);
+  let code = THEME_PURPLE;
+  if (llm !== "theme") {
+    const m = typeof llm === "string" && HEX.exec(llm);
+    if (!m) return bad(`unknown llm ${JSON.stringify(llm)}`);
+    code = `38;2;${m.slice(1).map((h) => parseInt(h, 16)).join(";")}`;
+  }
+  return { boxes, purple: code, error: "" };
+}
+// Reads the file: absent is the default with nothing to say, unreadable or not
+// JSON is the default with the reason on screen.
+export function loadCrowsnest(file) {
+  if (!file) return crowsnestStyle(undefined);
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) {
+    if (e.code === "ENOENT") return crowsnestStyle(undefined);
+    return { ...crowsnestStyle(undefined), error: `crowsnest colours: ${file} could not be read; drawing by-status` };
+  }
+  try { return crowsnestStyle(JSON.parse(text)); } catch {
+    return { ...crowsnestStyle(undefined), error: `crowsnest colours: ${file} is not JSON; drawing by-status` };
+  }
+}
+function withStyle(style, fn) {
+  const prev = [STYLE, PURPLE_CODE];
+  STYLE = style;
+  PURPLE_CODE = style.purple;
+  try { return fn(); } finally { [STYLE, PURPLE_CODE] = prev; }
+}
+const byRole = () => STYLE.boxes === "by-role";
+// Who does the step, as the role name says it: `llm`, `code` or `github`.
+const roleKind = (who) => (who === "GitHub" ? "github" : CODE_ROLES.has(who) ? "code" : "llm");
+// The paint and band of a finished or running box in `by-role`.
+const ROLE_TONE = {
+  llm: () => ({ paint: purple, tail: PURPLE_TAIL }),
+  code: () => ({ paint: green, tail: TAIL }),
+  github: () => ({ paint: pink95, tail: PINK_TAIL }),
+};
+// The tone a box in `state` takes for a step done by `who`, or null for the
+// default status paint. Only finished and running boxes change.
+function roleTone(state, who) {
+  if (!byRole() || !["done", "passed", "live"].includes(state)) return null;
+  return ROLE_TONE[roleKind(who)]();
+}
+// The band of a branch catching up with main: in `by-role` the colour of the
+// box it runs around, otherwise purple.
+const catchUpTail = (who) => (byRole() ? ROLE_TONE[roleKind(who)]().tail : PURPLE_TAIL);
 // The mark a moving band leaves on the box itself, so a frame read without
 // colour or movement still shows which box is under way: the band used to be
 // backed up by the word `running` beneath it, which the captain removed to save
 // a row (2026-12-29).
 const BAND_MARK = "▶";
+// The snake's two halves: the head, its first SNAKE_HEAD cells, in heavy line
+// characters, and the rest of its length in light dashes. A corner in the tail
+// keeps its light corner, since there is no dashed corner. Every character is
+// one column wide in Cascadia Mono, the captain's font.
+export const SNAKE_HEAD = 2;
+export const HEAVY = new Map([["─", "━"], ["│", "┃"], ["┌", "┏"], ["┐", "┓"], ["└", "┗"], ["┘", "┛"]]);
+export const DASHED = new Map([["─", "╌"], ["│", "┆"]]);
 
 // THE ROW'S STAGES ARE THE RUN'S OWN. A no-mistakes build decides its own step
 // list and order, and the list moves between builds: one branch recorded intent
@@ -593,14 +677,14 @@ function perimeter(w) {
 function box(label, state, width, opts = {}) {
   const {
     dashed = false, badge = false, timer = "", timer2 = "",
-    who = "", model = "", effort = "", anim = 0, band = null,
+    who = "", model = "", effort = "", anim = 0, band = null, tone = null,
   } = opts;
   if (needs) {
     const k = label === "GITHUB CI" ? "ci" : label === "pre-merge" ? "pre" : "step";
     needs[k] = Math.max(needs[k], String(label).length,
       String(timer).length - 2, String(timer2).length - 2);
   }
-  const base = PAINT[state] ?? dim;
+  const base = tone?.paint ?? PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
     ? ["+", "+", "+", "+", "-", ":"]
     : ["┌", "┐", "└", "┘", "─", "│"];
@@ -615,7 +699,7 @@ function box(label, state, width, opts = {}) {
   // A live box carries the green band, and a box handed `band` carries that
   // band instead whatever its state, which is how the purple catch-up band
   // rides a box that is otherwise finished.
-  const trail = band ?? (state === "live" ? TAIL : null);
+  const trail = band ?? (state === "live" ? tone?.tail ?? TAIL : null);
   if (trail) grid[0][width] = BAND_MARK;
   const hi = new Map();
   if (trail) {
@@ -624,6 +708,21 @@ function box(label, state, width, opts = {}) {
     trail.forEach((fn, i) => hi.set(per[(head - i + per.length) % per.length], fn));
   }
 
+  // The snake (the captain's order of 2026-12-29): on a solid border the band's
+  // head is drawn in heavy line characters and its tail breaks up into light
+  // dashes, the way it looks running round the dashed GITHUB CI box. Only the
+  // cells the band covers change, so a box at rest keeps today's border, and
+  // the dashed box keeps its own characters.
+  if (trail && !dashed) {
+    const per = perimeter(width);
+    const head = anim % per.length;
+    trail.forEach((_, i) => {
+      const [r, c] = per[(head - i + per.length) % per.length].split(",").map(Number);
+      const ch = grid[r][c];
+      if (ch === BAND_MARK) return;
+      grid[r][c] = (i < SNAKE_HEAD ? HEAVY : DASHED).get(ch) ?? ch;
+    });
+  }
   const row = (r) =>
     grid[r].map((ch, c) => (hi.get(`${r},${c}`) ?? base)(ch)).join("");
 
@@ -968,7 +1067,7 @@ export function stageWho(agent, spec, state) {
 // only for the role NAME, where nothing is ever unknown. The GITHUB CI box
 // itself keeps its status colours.
 const CODE_ROLES = new Set(["deterministic"]);
-const dimPurple = sgr(`2;${PURPLE_CODE}`);
+const dimPurple = (t) => sgr(`2;${PURPLE_CODE}`)(t);
 const dimGreen = sgr("2;92");
 const PINK_CODE = "95";
 const pink = sgr(PINK_CODE);
@@ -998,15 +1097,16 @@ function stepBox(agent, spec, anim, band = null) {
     // A PR opened by hand was opened by the crewmate.
     const hand = spec.key === "pr" && forced.timer === "by hand"
       ? stageWho(agent, BUILDING, "done") : stageWho(agent, spec, "skipped");
+    const tone = roleTone(forced.state, hand.who);
     const b = box(spec.label, forced.state, W, {
       timer: forced.timer,
       timer2: forced.timer2 ?? "",
       ...underRows(hand),
-      band, anim,
+      band, anim, tone,
     });
     // The marker is dim whatever the box's own state is: it reports work still
     // going on, not a verdict on the stage above it.
-    return { ...b, state: forced.state, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
+    return { ...b, state: forced.state, doer: hand.who, timer: (tone?.paint ?? PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
   }
   if (agent.collection?.ok === false) {
     return { ...box(spec.label, "unknown", W, { timer: "?" }), state: "unknown" };
@@ -1045,10 +1145,12 @@ function stepBox(agent, spec, anim, band = null) {
   // Who runs this stage and on which model, on the two rows below the timers,
   // for every stage rather than only the active one (the captain's order of
   // 2026-12-29). stageWho() owns the words and where each model comes from.
-  const b = box(spec.label, state, W, { timer, timer2, ...underRows(stageWho(agent, spec, state)), anim, band });
-  const paint = PAINT[state] ?? dim;
+  const who = stageWho(agent, spec, state);
+  const tone = roleTone(state, who.who);
+  const b = box(spec.label, state, W, { timer, timer2, ...underRows(who), anim, band, tone });
+  const paint = tone?.paint ?? PAINT[state] ?? dim;
   return {
-    ...b, state,
+    ...b, state, doer: who.who,
     timer: timer ? paint(b.timer) : b.timer,
     timer2: timer2 ? paint(b.timer2) : b.timer2,
   };
@@ -1168,7 +1270,9 @@ function ciCell(agent, anim, band = null) {
     const b = box("GITHUB CI", "pending", CIW, {
       dashed: true, timer: "for old version", timer2: tally, band, anim,
     });
-    return { ...b, state: "old-version", timer: purple(b.timer), timer2: dim(b.timer2) };
+    // In `by-role` the words take GitHub's pink, the colour of the band round
+    // this box; `merging in main` on the head line stays purple.
+    return { ...b, state: "old-version", timer: (byRole() ? pink95 : purple)(b.timer), timer2: dim(b.timer2) };
   }
   // Asked BEFORE the verdict, and only ever reached when the checks are not a
   // failure - upstreamWaitState is what guarantees that, so the invariant is
@@ -1223,8 +1327,9 @@ function ciCell(agent, anim, band = null) {
       // far` is 14 columns inside the 15-column detail row, so the count never
       // needs shortening.
       const failing = failed > 0 ? `${failed} fail so far` : "";
+      const tone = roleTone(state, "GitHub");
       const b = box("GITHUB CI", state, CIW, {
-        dashed: true,
+        dashed: true, tone,
         // With no elapsed to state - no pipeline run is timing it - a live
         // cell says `running`, the captain's own picture for a task whose
         // local skip leaves GitHub as the only check (2026-12-29); a cell whose
@@ -1234,7 +1339,7 @@ function ciCell(agent, anim, band = null) {
         timer2: failing,
         anim,
       });
-      const paint = PAINT[state] ?? dim;
+      const paint = tone?.paint ?? PAINT[state] ?? dim;
       return {
         ...b,
         timer: paint(b.timer),
@@ -1268,11 +1373,12 @@ function ciCell(agent, anim, band = null) {
       // is a different fact and is drawn on the pre-merge box, which is the
       // gate that actually waits for it. "N/N passed" is 12 columns at
       // two-digit counts and 14 at three, inside the 15-column timer field.
+      const tone = roleTone("passed", "GitHub");
       const b = box("GITHUB CI", "passed", CIW, {
-        dashed: true,
+        dashed: true, tone,
         timer: `${passed}/${total} passed`,
       });
-      return { ...b, timer: green(b.timer) };
+      return { ...b, timer: (tone?.paint ?? green)(b.timer) };
     }
   }
 }
@@ -1611,6 +1717,11 @@ export function underLine(shown, lay, shape, row) {
 }
 const visibleLen = (s) => s.replace(ANSI, "").length;
 
+// The cell a catching-up branch's band runs around: the first stage that has
+// not finished, which is GITHUB CI once its checks are for the old version.
+const catchUpAt = (cells) => cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
+
+
 // How old this row's GitHub answer is, in seconds, when that is worth saying
 // on the row itself: older than STALE_GITHUB_S AND older than the newest
 // round by as much, so a row the header already speaks for stays quiet and
@@ -1641,10 +1752,11 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
   // The purple band goes round the stage the branch is at: the first stage
   // that has not finished, which is GITHUB CI once its checks are marked as
   // being for the old version.
+  // In `by-role` the band takes the colour of the box it runs around.
   if (catchUpBand(agent)) {
-    const at = cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
-    if (at >= 0 && at < specs.length) cells[at] = stepBox(agent, specs[at], anim, PURPLE_TAIL);
-    else if (at === specs.length) cells[at] = ciBox(agent, anim, PURPLE_TAIL);
+    const at = catchUpAt(cells);
+    if (at >= 0 && at < specs.length) cells[at] = stepBox(agent, specs[at], anim, catchUpTail(cells[at].doer));
+    else if (at === specs.length) cells[at] = ciBox(agent, anim, catchUpTail("GitHub"));
   }
 
   // Selection is reverse video, deliberately NOT green: green already means
@@ -2133,9 +2245,14 @@ function sectionLabel(agents, i, width, colours = {}) {
 // the same whatever bar an agent wears. Chosen per task id and saved by the
 // watch loop to the file --colours-file names (bin/fm-flow.sh passes
 // config/flow-bar-colours.json), so it survives refreshes and restarts.
+// `purple` is the captain's addition of 2026-12-29: `magenta` is already his
+// theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
+// colour where the terminal announces it (COLORTERM) and otherwise the nearest
+// 256-colour value, 103 (#8787af).
+const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
   ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
-  ["magenta", "35"], ["cyan", "36"], ["white", "37"],
+  ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
 // A repository's colour, chosen with `C`, is saved in the same file under
@@ -2162,10 +2279,12 @@ export function nextBarColour(cur) {
   return i === BAR_COLOURS.length - 1 ? "" : BAR_COLOURS[i + 1][0];
 }
 
-function withBar(lines, colour, catching = false) {
-  // A bar the captain chose turns purple while the branch is catching up with
-  // main, so his colour never hides it.
-  const code = BAR_SGR.has(colour) && catching ? PURPLE_CODE : BAR_SGR.get(colour);
+// The bar always wears the colour chosen with c or C, in every state: the
+// captain's ruling of 2026-12-29, after a branch behind main overrode it with
+// purple and C on a section changed only one bar of four. Catching up with
+// main is shown by the band and the words, never by the bar.
+function withBar(lines, colour) {
+  const code = BAR_SGR.get(colour);
   if (!code) return lines;
   const bar = `${ESC}${code}m▌${R}`;
   return lines.map((l, i) => {
@@ -2217,9 +2336,20 @@ const sizesFor = (snap, cols) => frameSizes(groupByRepo(snap.agents ?? []), cols
   premergeBox(a);
 });
 
+// `opts.crowsnest` is the style crowsnestStyle() or loadCrowsnest() returned;
+// absent, the frame is drawn by-status in the theme purple.
+//
+// The frame never draws in the terminal's last column: Windows Terminal partly
+// hides it, which cut the right border off the pre-merge boxes at 255 columns
+// (the captain, 2026-12-29). usable() is that one column less, everywhere.
+const usable = (cols) => Math.max(1, Math.floor(cols) - 1);
 export function render(snap, opts) {
-  const z = sizesFor(snap, opts.cols);
-  return withSizes(z, () => drawFrame(snap, { ...opts, maxGap: z.gap }));
+  const style = opts.crowsnest ?? crowsnestStyle(undefined);
+  const cols = usable(opts.cols);
+  return withStyle(style, () => {
+    const z = sizesFor(snap, cols);
+    return withSizes(z, () => drawFrame(snap, { ...opts, cols, maxGap: z.gap, styleError: style.error }));
+  });
 }
 
 // Where each of an agent's cells sits on this frame, as [start column, width]
@@ -2239,7 +2369,8 @@ export function cellSpans(snap, cols, agent, focus = 0) {
 
 // One agent's row shape and layout as render() draws it on this frame, so a
 // test addresses a cell by the frame's own widths rather than the base ones.
-export function frameRow(snap, cols, agent, focus = 0) {
+export function frameRow(snap, termCols, agent, focus = 0) {
+  const cols = usable(termCols);
   const z = sizesFor(snap, cols);
   return withSizes(z, () => {
     const shape = rowShape(agent);
@@ -2317,6 +2448,8 @@ function drawFrame(snap, opts) {
     // Belongs beside the age, not in the key hints: an age that keeps climbing
     // while nothing on screen changes needs its reason on the same line.
     { s: note ? magenta(note) : "", pri: 1 },
+    // A colours file that could not be used says so once, here, naming why.
+    { s: opts.styleError ? magenta(opts.styleError) : "", pri: 1 },
   ], cols));
 
   // The rule spans the pipeline only when a pipeline is on screen. A fleet of
@@ -2347,7 +2480,7 @@ function drawFrame(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint, gh)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
+    out.push(...withBar([...block, ""], barColourOf(colours, a)));
   });
 
   out.push(rule);
@@ -2376,7 +2509,7 @@ function parseArgs(argv) {
   const o = {
     watch: false, cols: null, rows: null, tick: 0, tickGiven: false,
     refreshCmd: "", refreshMs: 10000, openCmd: "", openHint: "",
-    openPrCmd: "", openPrHint: "", coloursFile: "", prFacts: "",
+    openPrCmd: "", openPrHint: "", coloursFile: "", crowsnestFile: "", prFacts: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -2391,6 +2524,7 @@ function parseArgs(argv) {
     else if (a === "--open-pr-cmd") o.openPrCmd = String(argv[++i] ?? "");
     else if (a === "--open-pr-hint") o.openPrHint = String(argv[++i] ?? "");
     else if (a === "--colours-file") o.coloursFile = String(argv[++i] ?? "");
+    else if (a === "--crowsnest-file") o.crowsnestFile = String(argv[++i] ?? "");
     else if (a === "--pr-facts") o.prFacts = String(argv[++i] ?? "");
     else if (a === "-h" || a === "--help") o.help = true;
     else { o.bad = a; }
@@ -2438,6 +2572,8 @@ async function main() {
       "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
         "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
+        "       [--crowsnest-file PATH]\n" +
+        "       --crowsnest-file chooses how boxes are coloured (by-status or by-role).\n" +
         "       --pr-facts reads GitHub every 3 s through bin/fm-pr-facts.sh's shared\n" +
         "       answer in STATE_DIR, beside the refresh rather than inside it.\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
@@ -2488,6 +2624,7 @@ async function main() {
       anim: opts.tick,
       ageSeconds: opts.tickGiven ? 0 : ageOf(snap),
       colours: loadColours(opts.coloursFile),
+      crowsnest: loadCrowsnest(opts.crowsnestFile),
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -2571,6 +2708,8 @@ async function watch(snap0, cols0, rows0, opts) {
   let top = 0;
   // Each agent's bar colour, read once and written back on every change.
   let colours = loadColours(opts.coloursFile);
+  // How boxes are coloured, read once at start (docs/configuration.md).
+  const crowsnest = loadCrowsnest(opts.crowsnestFile);
   // The frame's own order, which is what `sel` indexes: agents grouped by
   // repository (groupByRepo), never the snapshot's order.
   const ordered = () => groupByRepo(snap.agents ?? []);
@@ -2600,6 +2739,7 @@ async function watch(snap0, cols0, rows0, opts) {
       openHint: opts.openHint,
       openPrHint: opts.openPrHint,
       colours,
+      crowsnest,
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -2675,6 +2815,7 @@ async function watch(snap0, cols0, rows0, opts) {
       ageSeconds: ageOf(snap),
       refreshing: keyWait,
       colours,
+      crowsnest,
       github: githubFrame(),
     });
     let buf = "\x1b[?2026h";

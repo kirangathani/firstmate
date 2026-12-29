@@ -86,7 +86,8 @@ No source edit is needed when the installed build changes its stages: the next r
 Agents are grouped under one labelled section per repository, the task's own recorded project, in the order each repository's first agent arrives, and agents keep their order within a section.
 The cursor indexes that grouped order, and after every refresh the watch loop finds the selected agent again by its task id, so a refresh that regroups or reorders rows leaves the cursor, and what enter opens, on the same worker.
 
-`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, cyan, white and back to none.
+`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, purple, cyan, white and back to none.
+`purple` is #9A7FB0, a clearly different shade from `magenta`, which in the captain's theme is #B16286: it is drawn in 24-bit colour when the terminal announces `COLORTERM=truecolor`, and otherwise as the nearest 256-colour value, 103.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
 `bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
 `C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
@@ -94,7 +95,8 @@ It paints every agent's bar in that section, the section's title and its line, w
 The colour belongs to the repository, so an agent that joins the section later wears it too.
 A press first clears every single-agent colour in that section, so a section of mixed colours becomes one colour at once, and the colour it moves to is the one after the repository's own, or red when it has none, whichever row is selected.
 `c` still colours one agent, and that colour wins over its repository's until the next `C` on that section.
-Neither key changes the bands that carry meaning: a bar turns purple while its branch catches up with main, and the running stage keeps its own band.
+Neither key changes the bands that carry meaning, and nothing changes the bar: it always shows the colour chosen with `c` or `C`, in every state, by the captain's ruling of 2026-12-29, after a branch behind main overrode it with purple and `C` on a section changed only one bar of four.
+A branch catching up with main is shown by its band and its words instead, and the running stage keeps its own band.
 The footer names both keys, and each change is confirmed on screen with the agent or repository it changed, including when it could not be saved.
 
 ## Fitting the terminal
@@ -108,8 +110,10 @@ An over-tall frame does the same thing by scrolling the whole terminal.
 
 `render()` therefore guarantees two invariants, asserted directly in `tests/fm-flow-tui.test.sh` across a sweep of sizes:
 
-- no line is wider than `cols`;
+- no line reaches the terminal's last column, so no line is wider than `cols - 1`;
 - no frame is taller than `rows`.
+
+The last column is left empty at every width because Windows Terminal partly hides it: a frame that filled it cut the right border off the pre-merge boxes at 255 columns (the captain, 2026-12-29).
 
 Width is recovered without ever cutting a box in half, in this order:
 
@@ -355,7 +359,7 @@ The `GITHUB CI` cell turns the same colour with `action needed from upstream` wr
 
 The colour is lilac, `38;5;147`, and it is the ONE value in this view that is not a terminal palette slot - the exception to the colour policy stated at the top of this document.
 Every slot is carrying a meaning already: 94 is failure, skipped and scouting, 95 is unreadable, 96 is identity, 93 is waiting on the captain.
-A second 256-colour value, purple `38;5;140` (#af87d7, softened from a neon `135` to sit with the captain's Gruvbox Dark palette), carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
+Purple, which carries a branch catching up with main and a step an LLM does, is the theme's own slot 35 (#B16286 in the captain's Gruvbox Dark) by his ruling of 2026-12-29, replacing the fixed `38;5;140` (and before it `135`); `config/crowsnest-colours.json` may name a `#RRGGBB` shade instead.
 A sixteen-colour view cannot grow a seventh meaning without one of those becoming ambiguous.
 The exception is narrow on purpose: the token is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change rather than a hue spread through the frame.
 
@@ -465,10 +469,26 @@ A finished step prints its duration.
 A parked step prints its word - `6 find`, `parked`, `2 ask` - on the first row and how long it has been parked on the second, from its own `duration_ms`, which the tool freezes when the step produced its findings.
 A running step prints its elapsed on the FIRST row, where the word `running` used to be: the captain removed that word because the moving band already says it, and the line it freed is the one WHO now takes.
 Its elapsed is `active_ms`, the collector's parse of the tool's own `active_for`, and a running step the run states no elapsed for shows nothing.
-So a frame read without colour or movement still shows which box is under way, a box carrying a moving band - the green one, or the purple catch-up band below - also carries a `▶` mark in its own top border.
+So a frame read without colour or movement still shows which box is under way, a box carrying a moving band - the running one, or the catch-up band below - also carries a `▶` mark in its own top border.
 
 The GITHUB CI cell counts the same way off the same `active_ms`, read through the one function that owns that lookup: `3/11  18h32m` while its checks run, the count beside the elapsed, and `3/11 so far` when no elapsed is stated or the worker is gone.
 It counts only while CI is actually running AND the fleet still believes the worker is alive: an elapsed under a state that is not counting would be the same lie the five check classes exist to prevent.
+
+### Colours by who does the step
+
+`config/crowsnest-colours.json` (docs/configuration.md "Fleet view box colours") chooses between two looks, and with no file the view draws `by-status`, today's look.
+In `by-role`, the captain's rule of 2026-12-29, a finished box and a running one take the colour of who does the step, which is the role name's own colour, so the box and the name under it never disagree: purple for an LLM (building, intent, merge, review, screenshots, docs, push+PR, and a step the run's records show an agent doing), green for code (lint, test), pink for GITHUB CI.
+Only finished and running change.
+Failed, stopped, skipped, waiting, superseded and not-yet-run keep their colours and words in both looks, and pre-merge, which has no doer, keeps its own.
+A branch catching up with main runs its band in the colour of the box it is at, so round GITHUB CI the band and `for old version` are pink, while `merging in main` on the head line stays purple.
+
+GITHUB CI's border by state, `by-status` / `by-role`, from `tests/fm-flow-tui.test.sh`: no PR dim / dim, not read 95 / 95, failed 94 / 94, running green band / pink band, running with its worker gone 95 / 95, superseded 93 / 93, no checks without authority 95 / 95, passed 92 / 95.
+A failed GITHUB CI (94, #83A598) never wears the passed colour in either look.
+In `by-role` a passed or running GITHUB CI shares slot 95 with the cells that could not be read, so those are told apart by their words - `8/8 passed` against `not read`, `no checks` or `so far` - and by the band, which only a running cell carries.
+
+The band runs round every solid box as a snake, the way it looks round the dashed GITHUB CI box: its first two cells are drawn in heavy line characters (`━ ┃ ┏ ┓ ┗ ┛`) and the rest of its length in light dashes (`╌ ┆`), keeping its speed, direction, length and `▶` mark.
+Only the cells the band covers change, so a box at rest draws today's border, and GITHUB CI keeps its own dashed box.
+The rule that no cell of the trail is darker than its border holds in both looks.
 
 ### Who, model and effort
 
@@ -491,7 +511,7 @@ A stage that has not run yet names who will run it, dimmed, with no model.
 A skipped stage names nobody, because its time line already says `skipped`.
 A stage this view does not know is `agent`.
 
-The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours.
+The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours in `by-status`.
 Only the role name takes these colours: model is cyan and effort dim, never one of this view's alarm slots, because who runs a stage is an identity, never a fault.
 The header line carries the key, `llm`, `deterministic` and `github-ci` in those three colours, in the place the `N unreadable` and `N hidden, worker gone` counts used to be: the captain replaced them on 2026-12-29.
 Those counts stay in the snapshot's own data (`collection`, `omitted`), and an agent that cannot be read still says so on its own block.
@@ -1064,7 +1084,7 @@ The collector now states where such a branch is (`catch_up.state`), and every st
 
 While a branch is `behind`, `merging`, `merged` or `unpushed`, the GITHUB CI cell says `for old version` in purple over its tally, pre-merge does not say `your word`, and the PR is not counted in the header's `ready to merge`, because its checks describe the version before the worker's own.
 The words sit on the head line where a run's end is drawn, ahead of it.
-The band runs round the stage the branch is at, the first box that has not finished - GITHUB CI once its checks are marked old - and a captain-chosen bar colour turns purple while any of these states lasts.
+The band runs round the stage the branch is at, the first box that has not finished - GITHUB CI once its checks are marked old; a captain-chosen bar colour keeps its colour throughout.
 No new box is drawn and the merge box gets no new state.
 
 `bin/fm-stale-base.sh --records` is the one owner of "is this branch behind main" and of its acknowledgement; the collector reads it rather than asking a second time, and adds only what that question does not cover, read from the worker's copy without writing to it: whether a merge is in progress there, and whether the copy holds commits the PR does not.

@@ -173,10 +173,20 @@ Every mode requires `tmux` on `PATH` and prints `tmux -V`.
 
 ## Fleet view bar colours (config/flow-bar-colours.json)
 
-`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`).
+`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
 A key `repo:<project>`, the task's recorded project path, holds a whole repository section's colour; a task id cannot contain `:`, so the two never clash.
 The viewer writes it, through the `c` and `C` keys, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
 It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Repository sections and the bar colour" owns its behaviour.
+
+## Fleet view box colours (config/crowsnest-colours.json)
+
+`config/crowsnest-colours.json` is a local, gitignored JSON object choosing how the fleet view colours its boxes: `{"boxes": "by-status" | "by-role", "llm": "theme" | "#RRGGBB"}`.
+`by-status` is the original look, where a finished box is green and a running one carries the green band.
+`by-role` colours a finished or running box by who does its step - the LLM purple, green for code, pink for GitHub - and leaves every other state as it is.
+`llm` is the purple: `theme`, the default, is terminal slot 35, and a `#RRGGBB` value is drawn in 24-bit colour for trying another shade.
+`bin/fm-flow.sh` passes its path with `--crowsnest-file` and the viewer reads it once at start.
+An absent file means `by-status` in the theme purple; an unreadable file or an unknown value means the same, with one line in the header naming what could not be used.
+It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Colours by who does the step" owns its behaviour.
 
 ## The standing merge rule (config/merge-green)
 
