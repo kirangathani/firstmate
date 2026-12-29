@@ -73,6 +73,7 @@ config/wedge-alarm  optional away-mode wedge-alarm active-alert directives; LOCA
 config/statusline-base  optional override of the operator's own status-line command, composed above bin/fm-statusline.sh's fleet-control line; LOCAL, gitignored; absent means the harness's own user-level status line is composed instead, so no home needs this file; inherited by secondmate homes and forwarded to task worktrees as FM_STATUSLINE_BASE (docs/configuration.md "Status-line composition")
 config/x-mode.env    generated X-mode watcher cadence; LOCAL, gitignored; source before arming watcher when present
 config/flow-bar-colours.json  optional per-agent bar colours for the fleet view, written by its `c` key; LOCAL, gitignored; not inherited (docs/configuration.md "Fleet view bar colours")
+config/crowsnest-colours.json  optional fleet view box colouring, by status or by who does the step; LOCAL, gitignored; not inherited (docs/configuration.md "Fleet view box colours")
 config/merge-green   optional captain standing merge rule; LOCAL, gitignored; present means a task PR going green wakes firstmate to run bin/fm-merge-green.sh, absent means today's ask-each-time behaviour; not inherited by secondmate homes (docs/configuration.md "The standing merge rule")
 config/ci-waiver-secret  optional captain-held MASTER signing key, used by the CI testing waiver, by the per-task monitoring exemption, and by the supersession attestation; LOCAL, gitignored, mode 600; created by bin/fm-ci-waiver.sh init, never printed, published, given to a worker, or inherited by secondmate homes (docs/configuration.md "The CI testing waiver secret")
 data/                personal fleet records; LOCAL, gitignored as a whole
@@ -134,6 +135,7 @@ state/               volatile runtime signals; gitignored
   .hash-* .count-* .stale-* .stale-since-* .paused-* .wedge-escalations-* .seen-* .hb-surfaced-* .last-* .heartbeat-streak   watcher internals; never touch
   .watch-triage.log  watcher's absorbed-wake debug log (size-capped); never relied on, safe to delete
   .watch-arm.log     the handover lines a dormant arm does not print, so a pool wake costs exactly one notification (size-capped, diagnostic only, safe to delete); docs/watcher-continuity.md owns the contract
+  .pr-facts.json .pr-facts.lock .pr-facts.targets.<pid>  the one shared GitHub answer about this home's PRs, its round lock, and live callers' extra questions; bin/fm-pr-facts.sh is the only way to read or refresh it, and bin/fm-pr-facts.mjs owns the format
   .last-watcher-beat watcher liveness beacon, touched every poll (including while absorbing benign wakes); guard scripts read it
   .latency-last .latency-turn  last harness hook event and last turn end, in epoch ms, so the latency ledger can measure the gap between them; bin/fm-latency-lib.sh owns both
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch

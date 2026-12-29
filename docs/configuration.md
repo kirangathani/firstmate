@@ -173,9 +173,20 @@ Every mode requires `tmux` on `PATH` and prints `tmux -V`.
 
 ## Fleet view bar colours (config/flow-bar-colours.json)
 
-`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`).
-The viewer writes it, through the `c` key, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
+`config/flow-bar-colours.json` is a local, gitignored JSON object mapping a task id to the bar colour the captain chose for that agent in the fleet view (`red`, `orange`, `green`, `yellow`, `blue`, `magenta`, `purple`, `cyan`, `white`).
+A key `repo:<project>`, the task's recorded project path, holds a whole repository section's colour; a task id cannot contain `:`, so the two never clash.
+The viewer writes it, through the `c` and `C` keys, and `bin/fm-flow.sh` passes its path with `--colours-file`; an absent or unreadable file means no bars, and an unknown colour name is ignored.
 It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Repository sections and the bar colour" owns its behaviour.
+
+## Fleet view box colours (config/crowsnest-colours.json)
+
+`config/crowsnest-colours.json` is a local, gitignored JSON object choosing how the fleet view colours its boxes: `{"boxes": "by-status" | "by-role", "llm": "theme" | "#RRGGBB"}`.
+`by-status` is the original look, where a finished box is green and a running one carries the green band.
+`by-role` colours a finished or running box by who does its step - the LLM purple, green for code, pink for GitHub - and leaves every other state as it is.
+`llm` is the purple: `theme`, the default, is terminal slot 35, and a `#RRGGBB` value is drawn in 24-bit colour for trying another shade.
+`bin/fm-flow.sh` passes its path with `--crowsnest-file` and the viewer reads it once at start.
+An absent file means `by-status` in the theme purple; an unreadable file or an unknown value means the same, with one line in the header naming what could not be used.
+It is a display preference only and is not inherited by secondmate homes; [`docs/flow-tui.md`](flow-tui.md) "Colours by who does the step" owns its behaviour.
 
 ## The standing merge rule (config/merge-green)
 
@@ -764,6 +775,9 @@ FM_CLASSIFY_PAUSED_VERB=paused     # leading status verb for a declared external
 FM_STALE_ESCALATE_SECS=240         # idle seconds before a provably-working stale pane escalates; stale panes whose crew is not provably working surface immediately unless they declare the pause verb
 FM_RUN_QUIET_SECS=600              # seconds a running pipeline step may go without output before the wedge escalation stops treating its run as active; the CI step waiting on checks is exempt (bin/fm-classify-lib.sh crew_run_is_active)
 FM_RUN_ACTIVITY_READ_TIMEOUT=30    # wall-clock bound on that one run read; expiry escalates as a possible wedge
+FM_WAIT_SUBPROCESS_SECS=1800       # seconds a quiet worker's own background command is treated as a wait before the wedge escalation resumes (bin/fm-classify-lib.sh crew_quiet_wait)
+FM_PR_FACTS_MAX_AGE=30             # oldest shared PR answer (bin/fm-pr-facts.sh) that wait accepts before the reader asks GitHub again
+FM_PR_FACTS_READ_TIMEOUT=30        # wall-clock bound on that PR read; expiry escalates as a possible wedge
 FM_PAUSE_RESURFACE_SECS=3600       # seconds before an idle declared external wait re-surfaces for a recheck in the watcher or away-mode daemon
 FM_WEDGE_DEMAND_INSPECT_COUNT=3    # consecutive provably-working stale escalations on the same unchanged pane before demand-deep-inspection is added
 FM_WATCH_TRIAGE_LOG_MAX_BYTES=262144   # size cap for the watcher's absorbed-wake debug log

@@ -2514,6 +2514,51 @@ got=$(sa_read "$TMP_ROOT/sa3.sqlite")
 [ "$got" = '{}' ] || fail "with neither table the row claimed agents: $got"
 pass "with no record of a run's agents nothing is claimed"
 
+# --- the PR text the crewmate writes while Docs runs ---------------------------
+#
+# The captain's approved design (2026-12-29): the start and finish of the text
+# come from no-mistakes' own record, its run_pr_texts table, read in the same
+# statement as the rest of the run. An older daemon has no such table and a run
+# with no request has no row; both are null, which the view draws as today.
+PT_TABLE="CREATE TABLE run_pr_texts (run_id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, branch TEXT NOT NULL,
+  described_head TEXT NOT NULL, code_digest TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]',
+  requested_at INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '',
+  accepted_at INTEGER NOT NULL DEFAULT 0, reused_from TEXT NOT NULL DEFAULT '');"
+pt_read() {  # <db> -> the row's pr_text
+  sa_read "$1" >/dev/null
+  PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$1" \
+    FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+    "$SNAPSHOT" --no-ci 2>/dev/null | jq -c '.agents[0].pr_text'
+}
+sa_db "$TMP_ROOT/pt0.sqlite" 0 0 ""
+[ "$(pt_read "$TMP_ROOT/pt0.sqlite")" = null ] || fail "a database with no run_pr_texts table gave a PR text record"
+sa_db "$TMP_ROOT/pt1.sqlite" 0 0 "$PT_TABLE"
+[ "$(pt_read "$TMP_ROOT/pt1.sqlite")" = null ] || fail "a run with no PR text request gave a record"
+sa_db "$TMP_ROOT/pt2.sqlite" 0 0 "$PT_TABLE
+INSERT INTO run_pr_texts (run_id, repo_id, branch, described_head, code_digest, requested_at) VALUES ('RUN1','r1','fm/sa-task','h','d',2100);"
+got=$(pt_read "$TMP_ROOT/pt2.sqlite")
+[ "$got" = '{"requested_at":2100,"accepted_at":null,"reused_from":null}' ] || fail "an open PR text request read wrong: $got"
+sa_db "$TMP_ROOT/pt3.sqlite" 0 0 "$PT_TABLE
+INSERT INTO run_pr_texts (run_id, repo_id, branch, described_head, code_digest, requested_at, accepted_at, reused_from)
+  VALUES ('RUN1','r1','fm/sa-task','h','d',2100,2200,'');"
+got=$(pt_read "$TMP_ROOT/pt3.sqlite")
+[ "$got" = '{"requested_at":2100,"accepted_at":2200,"reused_from":null}' ] || fail "an accepted PR text read wrong: $got"
+sa_db "$TMP_ROOT/pt4.sqlite" 0 0 "$PT_TABLE
+INSERT INTO run_pr_texts (run_id, repo_id, branch, described_head, code_digest, requested_at, accepted_at, reused_from)
+  VALUES ('RUN1','r1','fm/sa-task','h','d',2100,2101,'RUN0');"
+got=$(pt_read "$TMP_ROOT/pt4.sqlite")
+[ "$got" = '{"requested_at":2100,"accepted_at":2101,"reused_from":"RUN0"}' ] || fail "a reused PR text read wrong: $got"
+# The rest of the run still reads beside it: the error text stays last.
+sa_db "$TMP_ROOT/pt5.sqlite" 0 0 "$PT_TABLE
+UPDATE runs SET error = 'a|b' WHERE id = 'RUN1';
+INSERT INTO run_pr_texts (run_id, repo_id, branch, described_head, code_digest, requested_at) VALUES ('RUN1','r1','fm/sa-task','h','d',2100);"
+sa_read "$TMP_ROOT/pt5.sqlite" >/dev/null
+got=$(PATH="$FAKEBIN:$PATH" FM_HOME="$LIVE_HOME" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/pt5.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/sa-fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci 2>/dev/null | jq -r '.agents[0].run.error')
+[ "$got" = 'a|b' ] || fail "the run's error text was cut by the PR text column: $got"
+pass "the PR text record is read from run_pr_texts when present, and a missing table or row reads as none"
+
 # --- a local testing skip granted after earlier runs makes them history -------
 #
 # The captain's rule (2026-12-29): ELN's Bureaucrat was granted a local skip
@@ -2627,16 +2672,14 @@ cat > "$BC/picture.mjs" <<'JS'
 const m = await import(process.argv[2]);
 const snap = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[3], "utf8"));
 const a = snap.agents[0];
-const shape = m.rowShape(a);
 const specs = m.rowSteps(a);
-const lay = m.layout(200, 0, shape);
 const raw = m.render(snap, { rows: 60, cols: 200, sel: -1, cell: -1 });
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 const frame = raw.map(plain);
 const head = frame.findIndex((l) => l.includes(a.id));
-const offsets = [];
-{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
-const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
+// Each cell where this frame drew it: a wide terminal widens the boxes.
+const spans = m.cellSpans(snap, 200, a);
+const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
 const paint = (i) => {
   const out = new Set();
   const line = raw[head + 2];
@@ -2645,7 +2688,7 @@ const paint = (i) => {
     const mm = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
     if (mm) { cur = mm[1] === "0" ? "" : mm[1]; k += mm[0].length; continue; }
     const ch = line[k++];
-    if (col >= offsets[i] && col < offsets[i] + shape.widths[i] && ch !== " " && cur) out.add(cur);
+    if (col >= spans[i][0] && col < spans[i][0] + spans[i][1] && ch !== " " && cur) out.add(cur);
     col++;
   }
   return [...out].sort().join(" ");
@@ -2674,7 +2717,7 @@ for (const word of ["Run #", "run failed", "daemon shutting down"]) if (h.includ
 if (bad) process.exit(1);
 // The rendered picture, for the PR description, with each box's colour named.
 console.log([frame[0], ...frame.slice(head, head + 11)].map((l) => l.replace(/[ \t]+$/, "")).join("\n"));
-console.log(shape.widths.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
+console.log(spans.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
 JS
 node "$BC/picture.mjs" "$ROOT/bin/fm-flow-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
   fail "the Bureaucrat picture is not the one the captain approved:
