@@ -737,6 +737,87 @@ BASE_REVERIFY_AUTHORITY=
 # authority, which excused no entry because there was none.
 BASE_REVERIFY_ENTRIES=
 
+# --- GitHub's check as the old-tests verdict (contract in this script's header,
+# --- "GitHub's own base re-verification as evidence") ------------------------
+BASE_REVERIFY_WORKFLOW_PATH=.github/workflows/reverify-base.yml
+
+# reverify_check_proof <head-sha> <base-tip>: 0, with GHRV_USED describing the
+# evidence, iff the repository's own reverify workflow passed that check on
+# exactly <head-sha> AND its job log shows it fetched exactly <base-tip>.
+# Otherwise 1, with GHRV_NOTE saying which link of the proof failed. Every read
+# that fails or answers anything unexpected is a failed link, never a pass.
+reverify_check_proof() {
+  local head=$1 base=$2 api="repos/$PR_OWNER/$PR_REPO" rows row_count
+  local id _app name sha status conclusion run_id run_path run_repo run_sha run_event
+  local log bases verdicts
+  GHRV_USED='' GHRV_NOTE=''
+  # Check runs, not the rollup: a commit status can carry any name anyone
+  # posts, and a check run can be created by any app, so only the one created
+  # by GitHub Actions is read on, and the job behind it is what proves it.
+  rows=$(fm_pr_bounded gh api -X GET "$api/commits/$head/check-runs" \
+    -f check_name="$BASE_REVERIFY_CHECK_NAME" -f filter=latest \
+    --jq '.check_runs[] | [.id, .app.slug, .name, .head_sha, .status, .conclusion] | map(. // "-" | tostring) | @tsv' \
+    2>/dev/null) || { GHRV_NOTE="its check runs could not be read"; return 1; }
+  rows=$(printf '%s\n' "$rows" | awk -F '\t' -v n="$BASE_REVERIFY_CHECK_NAME" '$2 == "github-actions" && $3 == n')
+  row_count=$(printf '%s' "$rows" | grep -c . || true)
+  if [ "$row_count" -ne 1 ]; then
+    GHRV_NOTE="GitHub Actions reports $row_count such check run(s) on head $head, not exactly one"
+    return 1
+  fi
+  IFS=$'\t' read -r id _app name sha status conclusion <<< "$rows"
+  if [ "$sha" != "$head" ] || [ "$status" != completed ] || [ "$conclusion" != success ]; then
+    GHRV_NOTE="it is $status/$conclusion on head $sha"
+    return 1
+  fi
+  case "$id" in ''|*[!0-9]*) GHRV_NOTE="its check run id is unreadable"; return 1 ;; esac
+  # The check run id of an Actions job is the job's id. A check run some
+  # workflow merely POSTED under this name has no such job and stops here.
+  IFS=$'\t' read -r run_id name sha status conclusion < <(fm_pr_bounded gh api "$api/actions/jobs/$id" \
+    --jq '[.run_id, .name, .head_sha, .status, .conclusion] | map(. // "-" | tostring) | @tsv' 2>/dev/null || true) || true
+  if [ "${name:-}" != "$BASE_REVERIFY_CHECK_NAME" ] || [ "${sha:-}" != "$head" ] \
+    || [ "${status:-}" != completed ] || [ "${conclusion:-}" != success ]; then
+    GHRV_NOTE="check run $id is not a passed Actions job of that name on head $head"
+    return 1
+  fi
+  case "$run_id" in ''|*[!0-9]*) GHRV_NOTE="job $id names no readable workflow run"; return 1 ;; esac
+  IFS=$'\t' read -r run_path run_repo run_sha run_event < <(fm_pr_bounded gh api "$api/actions/runs/$run_id" \
+    --jq '[.path, .repository.full_name, .head_sha, .event] | map(. // "-" | tostring) | @tsv' 2>/dev/null || true) || true
+  if [ "${run_path:-}" != "$BASE_REVERIFY_WORKFLOW_PATH" ] \
+    || [ "$(printf '%s' "${run_repo:-}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$PR_OWNER/$PR_REPO" | tr '[:upper:]' '[:lower:]')" ] \
+    || [ "${run_sha:-}" != "$head" ] || [ "${run_event:-}" != pull_request ]; then
+    GHRV_NOTE="job $id did not come from this repository's own $BASE_REVERIFY_WORKFLOW_PATH on a pull_request for head $head"
+    return 1
+  fi
+  # The base it ran against is the one its "Fetch the base branch as it is NOW"
+  # step printed as `base <sha> <subject>`, which is what it then compared. The
+  # log carries colour codes, which gh prints only when asked to; a gh too old
+  # to know the flag prints them anyway.
+  log=$(fm_pr_bounded gh api --allow-escape-sequences "$api/actions/jobs/$id/logs" 2>/dev/null \
+    || fm_pr_bounded gh api "$api/actions/jobs/$id/logs" 2>/dev/null) || {
+    GHRV_NOTE="the log of job $id could not be read, so the base it ran against cannot be proved"
+    return 1
+  }
+  log=$(printf '%s\n' "$log" | tr -d '\r')
+  bases=$(printf '%s\n' "$log" | sed -nE 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z base ([0-9a-f]{40})( .*)?$/\1/p' | sort -u)
+  verdicts=$(printf '%s\n' "$log" | sed -nE 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z reverify: ([a-z-]+)$/\1/p' | sort -u)
+  if [ -z "$bases" ] || [ "$(printf '%s\n' "$bases" | wc -l | tr -d ' ')" -ne 1 ]; then
+    GHRV_NOTE="the log of job $id does not name exactly one base it ran against"
+    return 1
+  fi
+  if [ "$bases" != "$base" ]; then
+    GHRV_NOTE="it ran against base $bases, but the base is now $base"
+    return 1
+  fi
+  # Only a verdict over assertions it actually checked: a waiver report or a
+  # captain-signed supersession is left to the local run, which reads the
+  # captain's own records.
+  case "$verdicts" in
+    verified|nothing-to-verify) ;;
+    *) GHRV_NOTE="its log reports '$(printf '%s' "$verdicts" | tr '\n' ' ' | sed 's/ $//')' rather than one verified verdict"; return 1 ;;
+  esac
+  GHRV_USED="job $id, $verdicts, head $head, base $base"
+}
+
 base_reverify_banner() {  # <where>
   [ -n "$BASE_REVERIFY_AUTHORITY" ] || return 0
   local line
@@ -1229,6 +1310,7 @@ fi
 KEPT_ARGS=()
 FULL_RERUN_REASON=
 kept_rc=0
+ghrv_used=0
 if [ "$CI_SKIP_SIGNED" -eq 1 ]; then
   # The three gates above only noted a missing local copy, because this gate
   # refused it; with this gate skipped, nothing else would (header contract).
@@ -1246,9 +1328,20 @@ else
     KEPT_ARGS+=(--assume-branch-suite-green)
   fi
 
-  # No-mistakes' own record of main's old tests (contract in this script's
-  # header). Any failure to read it only means it is not used.
+  # The evidence for main's old tests, in the order this script's header owns:
+  # no-mistakes' record, then GitHub's own re-verification check, then a local
+  # run. Any failure to read either piece of evidence only means it is not used.
+  # The PR's head is read from GitHub once, here, for both.
+  ev_pr_head=
+  ev_head=
+  ev_base_tip=
+  if [ -n "${attr_compare:-}" ]; then
+    ev_pr_head=$(fm_pr_bounded gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null || true)
+    ev_head=$(git -C "$ATTR_WT" rev-parse --verify --quiet "$attr_compare^{commit}" 2>/dev/null || true)
+    ev_base_tip=$(git -C "$ATTR_WT" rev-parse --verify --quiet "${utd_base_ref:-}^{commit}" 2>/dev/null || true)
+  fi
   mtr_note=
+  mtr_used=0
   if [ -z "${attr_compare:-}" ]; then
     mtr_note="this task has no resolvable local copy to read it from"
   elif ! command -v no-mistakes >/dev/null 2>&1; then
@@ -1257,34 +1350,67 @@ else
     mtr_note="no-mistakes holds no run for this branch"
   else
     mtr_head=$(jq -r 'select(.type == "record") | .head // empty' "$MAIN_TEST_RECORD" 2>/dev/null | head -1 || true)
-    mtr_pr_head=$(fm_pr_bounded gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null || true)
+    mtr_base=$(jq -r 'select(.type == "record") | .base_tip // empty' "$MAIN_TEST_RECORD" 2>/dev/null | head -1 || true)
     if [ -z "$mtr_head" ]; then
       mtr_note="the branch's latest run stored no record of main's old tests"
-    elif [ -z "$mtr_pr_head" ]; then
+    elif [ -z "$ev_pr_head" ]; then
       mtr_note="the PR's head could not be read from GitHub to match it against"
-    elif [ "$mtr_head" != "$mtr_pr_head" ]; then
-      mtr_note="it holds for head $mtr_head, but the PR's head is $mtr_pr_head"
+    elif [ "$mtr_head" != "$ev_pr_head" ]; then
+      mtr_note="it holds for head $mtr_head, but the PR's head is $ev_pr_head"
+    elif [ -n "$ev_base_tip" ] && [ "$mtr_base" != "$ev_base_tip" ]; then
+      # Settled here rather than left to bin/fm-assert-tests-kept.sh, which
+      # refuses it too, so a stale record does not keep GitHub's check unasked.
+      mtr_note="it holds for base ${mtr_base:-none}, not $ev_base_tip"
     else
       KEPT_ARGS+=(--main-test-record "$MAIN_TEST_RECORD")
+      mtr_used=1
     fi
   fi
 
-  set +e
-  "$SCRIPT_DIR/fm-assert-tests-kept.sh" ${KEPT_ARGS[@]+"${KEPT_ARGS[@]}"} "$ID" > "$KEPT_OUT"
-  kept_rc=$?
-  set -e
-  cat "$KEPT_OUT"
-  mtr_line=$(grep -m1 '^main-test-record: ' "$KEPT_OUT" || true)
-  record_covered=$(grep -c '^record-covered: ' "$KEPT_OUT" || true)
-  case "$mtr_line" in
-    'main-test-record: used '*)
-      echo "note: main's old tests: used the no-mistakes record (${mtr_line#main-test-record: used }); ${record_covered:-0} base assertion(s) it vouches for were not re-run here, and everything it does not cover was checked as before" >&2 ;;
-    'main-test-record: not used: '*)
-      echo "note: main's old tests: no matching no-mistakes record (${mtr_line#main-test-record: not used: }), so they were checked here as before" >&2 ;;
-    *)
-      echo "note: main's old tests: no matching no-mistakes record ($mtr_note), so they were checked here as before" >&2 ;;
-  esac
-  if [ -n "$FULL_RERUN_REASON" ]; then
+  # GitHub's check is asked only when no record is in play, and only when the
+  # local run would itself lean on the branch's green suite: the check's verdict
+  # rests on that same premise.
+  ghrv_note=
+  if [ "$mtr_used" -eq 1 ]; then
+    :
+  elif [ -n "$FULL_RERUN_REASON" ]; then
+    ghrv_note="not consulted, because the base's tests must be re-run in full here"
+  elif [ -z "$ev_pr_head" ] || [ "$ev_pr_head" != "$ev_head" ]; then
+    ghrv_note="the PR's head on GitHub (${ev_pr_head:-unreadable}) is not the commit checked here (${ev_head:-unresolved})"
+  elif [ -z "$ev_base_tip" ]; then
+    ghrv_note="the current base tip could not be resolved"
+  elif reverify_check_proof "$ev_pr_head" "$ev_base_tip"; then
+    ghrv_used=1
+  else
+    ghrv_note=$GHRV_NOTE
+  fi
+
+  if [ "$ghrv_used" -eq 1 ]; then
+    : > "$KEPT_OUT"
+    record_covered=0
+    echo "note: main's old tests: used GitHub's '$BASE_REVERIFY_CHECK_NAME' check ($GHRV_USED), so nothing was run here" >&2
+  else
+    set +e
+    "$SCRIPT_DIR/fm-assert-tests-kept.sh" ${KEPT_ARGS[@]+"${KEPT_ARGS[@]}"} "$ID" > "$KEPT_OUT"
+    kept_rc=$?
+    set -e
+    cat "$KEPT_OUT"
+    mtr_line=$(grep -m1 '^main-test-record: ' "$KEPT_OUT" || true)
+    record_covered=$(grep -c '^record-covered: ' "$KEPT_OUT" || true)
+    ghrv_tail=
+    [ -z "$ghrv_note" ] || ghrv_tail=" and no usable GitHub '$BASE_REVERIFY_CHECK_NAME' check ($ghrv_note)"
+    case "$mtr_line" in
+      'main-test-record: used '*)
+        echo "note: main's old tests: used the no-mistakes record (${mtr_line#main-test-record: used }); ${record_covered:-0} base assertion(s) it vouches for were not re-run here, and everything it does not cover was checked as before" >&2 ;;
+      'main-test-record: not used: '*)
+        echo "note: main's old tests: no matching no-mistakes record (${mtr_line#main-test-record: not used: })$ghrv_tail, so they were checked here as before" >&2 ;;
+      *)
+        echo "note: main's old tests: no matching no-mistakes record ($mtr_note)$ghrv_tail, so they were checked here as before" >&2 ;;
+    esac
+  fi
+  if [ "$ghrv_used" -eq 1 ]; then
+    :
+  elif [ -n "$FULL_RERUN_REASON" ]; then
     echo "note: the base's test assertions were re-run in full: $FULL_RERUN_REASON" >&2
   else
     assumed_covered=$(grep -c '^assumed-covered: ' "$KEPT_OUT" || true)
@@ -1371,6 +1497,10 @@ fi
 # A skipped gate produced no verdict, so under a signed CI skip neither applies.
 if [ "$excused" -gt 0 ]; then
   BASE_REVERIFY_AUTHORITY="all $excused counted base-assertion finding(s) were covered by captain-approved entries in $SUPERSESSIONS_FILE, read and applied by this merge"
+elif [ "$ghrv_used" -eq 1 ]; then
+  # GitHub's own check passed, so there is no red one of that name to excuse,
+  # and this run checked nothing that could excuse one.
+  :
 elif [ "$kept_rc" -eq 0 ] && [ "$CI_SKIP_SIGNED" -eq 0 ] && [ "${record_covered:-0}" -gt 0 ]; then
   BASE_REVERIFY_AUTHORITY="the base's own assertions were just checked here against this branch, those no-mistakes' record for this exact head and base vouches for taken from that record, and reported no finding at all, so the runner's red result is the staler of the two readings"
 elif [ "$kept_rc" -eq 0 ] && [ "$CI_SKIP_SIGNED" -eq 0 ]; then
