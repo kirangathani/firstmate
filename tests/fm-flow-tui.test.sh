@@ -1350,9 +1350,11 @@ pass "every check count survives at any width the tally itself fits in"
 # The HEAD line is excluded from both reads, and deliberately: the run counter
 # lives there and wears this same slot, so a whole-frame grep would find the
 # skipped colour on every row whatever its stages are drawn as, and pass for a
-# reason that has nothing to do with the stages this case is about.
+# reason that has nothing to do with the stages this case is about. The
+# header's colour key and the who row's `GitHub` wear that slot too, the
+# captain's pink (2026-12-29), so both lines are excluded for the same reason.
 without_head() {  # <id>
-  grep -v -- "$1"
+  grep -v -e "$1" -e "github-ci" -e "GitHub"
 }
 skipcolour=$(render "$(snap "[$(agent_with sk4 '[]' "$LOCALSKIP")]")" |
   without_head sk4 | grep -o $'\x1b\\[94m' | head -1)
