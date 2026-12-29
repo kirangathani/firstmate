@@ -235,7 +235,7 @@ const MW = 9;
 // unconditionally for the same reason every other detail row is.
 // A blank row then separates those detail rows from the check tally, so the
 // tally reads as the agent's summary rather than as one more per-stage line.
-export const BLOCK = 11;
+export const BLOCK = 12;
 export const COMPACT_BLOCK = 3;
 
 // Whether this agent has a no-mistakes pipeline to draw. The snapshot STATES
@@ -432,8 +432,16 @@ const MODEL_SHORT = new Map([
 // Both axes are named on every render, and an axis with no machine record
 // behind it is a dash - never a zero, never a blank, and never the config
 // file's opinion of what would run next.
+// An id the table does not list still reads short when it has the plain
+// `claude-<family>-<major>[-<minor>][-<date>]` shape: `claude-opus-5-5` is
+// `opus 5.5`. Anything else is still printed verbatim.
+const MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
 export function modelShort(model) {
-  return model ? (MODEL_SHORT.get(model) ?? String(model)) : "-";
+  if (!model) return "-";
+  const known = MODEL_SHORT.get(model);
+  if (known) return known;
+  const m = MODEL_ID.exec(String(model));
+  return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : String(model);
 }
 
 export const effortShort = (effort) => (effort ? String(effort) : "-");
@@ -575,7 +583,7 @@ function perimeter(w) {
 function box(label, state, width, opts = {}) {
   const {
     dashed = false, badge = false, timer = "", timer2 = "",
-    model = "", effort = "", anim = 0, band = null,
+    who = "", model = "", effort = "", anim = 0, band = null,
   } = opts;
   const base = PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
@@ -607,7 +615,9 @@ function box(label, state, width, opts = {}) {
   return {
     top: row(0), mid: row(1), bot: row(2),
     timer: padLeft(timer, width + 2), timer2: padLeft(timer2, width + 2),
-    model: padLeft(model, width + 2), effort: padLeft(effort, width + 2),
+    // Who, model and effort stay raw text here: agentBlock lays them out, so a
+    // name wider than its cell can use the free gutter to its right.
+    who, model, effort,
   };
 }
 
@@ -816,57 +826,78 @@ function activeMs(agent, spec) {
   return typeof hit?.active_ms === "number" ? hit.active_ms : null;
 }
 
-// Who runs each stage, in the captain's words (2026-12-29), and the model it
-// runs on in the short form above, or "" where no model runs:
-//   building            crewmate, on the worker's own model and effort
-//   intent, screenshots, docs, and any stage this view does not know
-//                       agent, on the model the run's own records name
-//   lint, test          code
-//   merge               code, or crewmate while it is parked for the worker
-//                       to resolve a conflict
-//   review              reviewer when one agent reviews, council - the
-//                       captain's reviewer-council, shortened to fit the cell -
-//                       when several do; reviewer, dimmed, before the run's
-//                       records say which
-//   push+PR             code+agent, on the PR agent's model
-// A no-mistakes agent's model comes from that run's agent_invocations records
-// (`agent.invocations`), else, for a stage still running, the transcript
-// attribution in `active_steps`; never from a guess. A stage that has not run
-// yet names who will run it with no model, and a skipped stage names nobody.
+// Who runs each stage, and on which model and effort: the three lines under
+// every box after its time, for every stage rather than only the active one
+// (the captain's final layout, 2026-12-29). The names are his where he named
+// them - crewmate, reviewer, reviewer-council, ui-checker, docs-controller -
+// and filled in to match for the rest:
+//   building     crewmate, on the worker's own recorded model and effort
+//   intent       intent-controller
+//   merge        code, or crewmate while it is parked for the worker to
+//                resolve a conflict
+//   lint, test   code
+//   review       reviewer when one agent reviews, reviewer-council when
+//                several do; reviewer, dimmed, until the run records which
+//   screenshots  ui-checker
+//   docs         docs-controller
+//   push+PR      pr-writer
+//   GITHUB CI    GitHub (drawn by ciBox)
+// A stage this view does not know is `agent`. `code` and `GitHub` have no model
+// or effort. A no-mistakes agent's model comes from that run's
+// agent_invocations records (`agent.invocations`), else, for a stage still
+// running, from the transcript attribution in `active_steps`, which is also the
+// only real record of such an agent's effort; never from a guess, so an agent
+// stage with neither shows a dash for its model and no effort. A stage that has
+// not run yet names who will run it, dimmed, with no model; a skipped stage
+// names nobody, because its time line already says `skipped`.
 const STAGE_WHO = new Map([
-  ["building", "crewmate"], ["intent", "agent"], ["screenshots", "agent"],
-  ["document", "agent"], ["lint", "code"], ["test", "code"], ["rebase", "code"],
-  ["review", "reviewer"], ["pr", "code+agent"],
+  ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "code"],
+  ["lint", "code"], ["test", "code"], ["review", "reviewer"],
+  ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "pr-writer"],
+]);
+// The shorter spelling used ONLY where a cell and the gutter beside it are too
+// narrow for the full name, so a name is never cut off mid-word.
+export const WHO_SHORT = new Map([
+  ["reviewer-council", "council"], ["docs-controller", "docs-ctrl"],
+  ["intent-controller", "intent-ctrl"], ["ui-checker", "ui-check"],
 ]);
 export function stageWho(agent, spec, state) {
-  if (state === "skipped") return { who: "", model: "", later: false };
+  const none = { who: "", model: "", effort: "", later: false };
+  if (state === "skipped") return none;
   const later = state === "pending";
   const inv = agent?.invocations ?? {};
-  const crewmate = () => {
-    const w = agent?.worker ?? {};
-    const both = modelLabel(w.model, w.effort);
-    return both.length <= W + 2 ? both : modelShort(w.model);
-  };
   const keys = spec.folds ?? [spec.key];
-  const recorded = keys.map((k) => inv[k]?.model).find((m) => typeof m === "string" && m !== "");
-  const agentModel = () => {
-    if (recorded) return modelShort(recorded);
-    const live = stepModel(agent, spec);
-    return live && "model" in live && live.model ? modelShort(live.model) : "";
-  };
   let who = STAGE_WHO.get(spec.key) ?? "agent";
-  let model = "";
-  if (spec.key === "building") model = crewmate();
-  else if (spec.key === "rebase" && state === "waiting") { who = "crewmate"; model = crewmate(); }
-  else if (spec.key === "review") {
+  if (spec.key === "rebase" && state === "waiting") who = "crewmate";
+  let known = true;
+  if (spec.key === "review") {
     const n = inv.review?.count;
-    if (Number.isInteger(n) && n > 1) who = "council";
-    model = agentModel();
-    // Which kind of review it is is not known until the run records it.
-    if (!Number.isInteger(n)) return { who, model: later ? "" : model, later: true };
-  } else if (who === "agent" || who === "code+agent") model = agentModel();
-  if (later) model = "";
-  return { who, model, later };
+    if (Number.isInteger(n) && n > 1) who = "reviewer-council";
+    else if (!Number.isInteger(n)) known = false;
+  }
+  if (later) return { who, model: "", effort: "", later: true };
+  if (who === "code") return { who, model: "", effort: "", later: false };
+  if (who === "crewmate") {
+    const w = agent?.worker ?? {};
+    return { who, model: modelShort(w.model), effort: effortShort(w.effort), later: false };
+  }
+  const recorded = keys.map((k) => inv[k]?.model).find((m) => typeof m === "string" && m !== "");
+  const live = stepModel(agent, spec);
+  const model = recorded || (live && live.model) || "";
+  const effort = live && live.effort ? String(live.effort) : "";
+  return { who, model: modelShort(model), effort, later: !known };
+}
+
+// The three under-rows as [text, painter] pairs. Cyan for who and model and dim
+// for effort, never one of this view's alarm slots: who runs a stage is an
+// identity, never a fault. A name not yet earned - a stage that has not run, a
+// review whose kind is not recorded yet - is dimmed.
+function underRows(w) {
+  return {
+    who: [w.who, w.later ? dim : cyan],
+    model: [w.model, cyan],
+    effort: [w.effort, dim],
+  };
 }
 
 function stepBox(agent, spec, anim, band = null) {
@@ -877,20 +908,18 @@ function stepBox(agent, spec, anim, band = null) {
   // whatever the read did.
   const forced = skipOverride(agent, spec);
   if (forced) {
+    // A PR opened by hand was opened by the crewmate.
     const hand = spec.key === "pr" && forced.timer === "by hand"
-      ? stageWho(agent, BUILDING, "done") : { who: "", model: "" };
+      ? stageWho(agent, BUILDING, "done") : stageWho(agent, spec, "skipped");
     const b = box(spec.label, forced.state, W, {
       timer: forced.timer,
       timer2: forced.timer2 ?? "",
-      model: hand.who, effort: hand.model,
+      ...underRows(hand),
       band, anim,
     });
     // The marker is dim whatever the box's own state is: it reports work still
     // going on, not a verdict on the stage above it.
-    return {
-      ...b, state: forced.state, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2),
-      model: hand.who ? cyan(b.model) : b.model, effort: hand.model ? dim(b.effort) : b.effort,
-    };
+    return { ...b, state: forced.state, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
   }
   if (agent.collection?.ok === false) {
     return { ...box(spec.label, "unknown", W, { timer: "?" }), state: "unknown" };
@@ -929,18 +958,12 @@ function stepBox(agent, spec, anim, band = null) {
   // Who runs this stage and on which model, on the two rows below the timers,
   // for every stage rather than only the active one (the captain's order of
   // 2026-12-29). stageWho() owns the words and where each model comes from.
-  const who = stageWho(agent, spec, state);
-  const b = box(spec.label, state, W, { timer, timer2, model: who.who, effort: who.model, anim, band });
+  const b = box(spec.label, state, W, { timer, timer2, ...underRows(stageWho(agent, spec, state)), anim, band });
   const paint = PAINT[state] ?? dim;
   return {
     ...b, state,
     timer: timer ? paint(b.timer) : b.timer,
     timer2: timer2 ? paint(b.timer2) : b.timer2,
-    // Cyan and dim, never one of this view's alarm slots: who runs a stage is an
-    // identity, never a fault. A stage that has not run yet names who will run
-    // it, dimmed.
-    model: who.who ? (who.later ? dim(b.model) : cyan(b.model)) : b.model,
-    effort: who.model ? dim(b.effort) : b.effort,
   };
 }
 
@@ -1044,8 +1067,7 @@ export function ciCommit(agent) {
 // cell has is on its two timer rows.
 function ciBox(agent, anim, band = null) {
   const c = ciCell(agent, anim, band);
-  const who = padLeft("GitHub", CIW + 2);
-  return { ...c, model: ciVerdict(agent) === "none" ? dim(who) : cyan(who), effort: padLeft("", CIW + 2) };
+  return { ...c, who: ["GitHub", ciVerdict(agent) === "none" ? dim : cyan], model: ["", cyan], effort: ["", dim] };
 }
 
 function ciCell(agent, anim, band = null) {
@@ -1113,7 +1135,7 @@ function ciCell(agent, anim, band = null) {
       const failing = failed > 0 ? `${failed} fail so far` : "";
       const b = box("GITHUB CI", state, CIW, {
         dashed: true,
-        timer: elapsed ? `${passed}/${total}  ${elapsed}` : `${passed}/${total} done`,
+        timer: elapsed ? `${passed}/${total}  ${elapsed}` : `${passed}/${total} so far`,
         timer2: failing,
         anim,
       });
@@ -1460,6 +1482,29 @@ function shownName(agent) {
   return typeof agent.name === "string" && agent.name !== "" ? agent.name : agent.id;
 }
 
+// One of the three under-rows, laid out across the cells on screen. Each text
+// starts at its own cell's left edge and may run on into the gutter to its
+// right, keeping one column clear before the next cell, so a name is never cut
+// to the cell's own width. A name too long even for that takes its shorter
+// spelling (WHO_SHORT), and only then the visible ellipsis fit() leaves.
+export function underLine(shown, lay, shape, row) {
+  let out = "";
+  let carry = 0;
+  shown.forEach((c, i) => {
+    const idx = lay.first + i;
+    if (i > 0) out += " ".repeat(Math.max(0, gutterWidth(idx, lay.gap, shape) - carry));
+    const cw = shape.widths[idx];
+    const room = i < shown.length - 1 ? cw + gutterWidth(idx + 1, lay.gap, shape) - 1 : cw;
+    const [raw = "", paint = (x) => x] = Array.isArray(c[row]) ? c[row] : [];
+    let t = String(raw ?? "");
+    if (t.length > room) t = WHO_SHORT.get(t) ?? t;
+    t = fit(t, room);
+    carry = Math.max(0, t.length - cw);
+    out += (t ? paint(t) : "") + " ".repeat(Math.max(0, cw - t.length));
+  });
+  return out;
+}
+
 function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   const shape = rowShape(agent);
   const specs = rowSteps(agent);
@@ -1482,12 +1527,12 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     const mark = (s) => `${ESC}7m${s.replace(ANSI, "")}${R}`;
     cells[cell] = {
       top: mark(c.top), mid: mark(c.mid), bot: mark(c.bot),
-      timer: c.timer, timer2: c.timer2, model: c.model, effort: c.effort,
+      timer: c.timer, timer2: c.timer2, who: c.who, model: c.model, effort: c.effort,
     };
   }
 
   const shown = cells.slice(lay.first, lay.first + lay.count);
-  const top = [], mid = [], bot = [], tim = [], tim2 = [], mod = [], eff = [];
+  const top = [], mid = [], bot = [], tim = [], tim2 = [];
   shown.forEach((c, i) => {
     const idx = lay.first + i;
     if (i > 0) {
@@ -1501,11 +1546,11 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
       // because not evaluated and absent are different answers and a blank
       // says neither.
       bot.push(idx === shape.prConnector ? dim(pad(prLabel(agent), g)) : blank);
-      tim.push(blank); tim2.push(blank); mod.push(blank); eff.push(blank);
+      tim.push(blank); tim2.push(blank);
     }
     top.push(c.top); mid.push(c.mid); bot.push(c.bot);
     tim.push(c.timer); tim2.push(c.timer2);
-    mod.push(c.model); eff.push(c.effort);
+
   });
 
   const onHead = selected && cell < 0;
@@ -1583,8 +1628,9 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     "  " + bot.join(""),
     "  " + tim.join(""),
     "  " + tim2.join(""),
-    "  " + mod.join(""),
-    "  " + eff.join(""),
+    "  " + underLine(shown, lay, shape, "who"),
+    "  " + underLine(shown, lay, shape, "model"),
+    "  " + underLine(shown, lay, shape, "effort"),
     // One blank row, always, so the tally below is read as a summary of the
     // whole agent rather than as a fifth detail line under the last box.
     "",
