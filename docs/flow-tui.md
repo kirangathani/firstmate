@@ -1,5 +1,7 @@
 # The fleet pipeline view
 
+Its top line is titled `crowsnest`, the captain's name for the view (2026-12-29); its files and commands keep their names until a later rename.
+
 A captain-facing instrument that renders every live worker as one row: a full horizontal no-mistakes pipeline for a ship task, and a compact identity-and-state row for a worker that runs no pipeline.
 It is not part of the supervision loop: the captain runs it as a plain command, and firstmate never opens it.
 
@@ -86,8 +88,14 @@ The cursor indexes that grouped order, and after every refresh the watch loop fi
 
 `c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, cyan, white and back to none.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
-`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
-The footer names the key, and each change is confirmed on screen, including when it could not be saved.
+`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
+`C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
+It paints every agent's bar in that section, the section's title and its line, while the agent count beside the title stays dim.
+The colour belongs to the repository, so an agent that joins the section later wears it too.
+A press first clears every single-agent colour in that section, so a section of mixed colours becomes one colour at once, and the colour it moves to is the one after the repository's own, or red when it has none, whichever row is selected.
+`c` still colours one agent, and that colour wins over its repository's until the next `C` on that section.
+Neither key changes the bands that carry meaning: a bar turns purple while its branch catches up with main, and the running stage keeps its own band.
+The footer names both keys, and each change is confirmed on screen with the agent or repository it changed, including when it could not be saved.
 
 ## Fitting the terminal
 
@@ -107,6 +115,15 @@ Width is recovered without ever cutting a box in half, in this order:
 
 1. tighten the arrow gutter, 5 to 3 to 1 columns, until all the cells fit - this alone fits the whole pipeline into 125 columns;
 2. only if the tightest spacing still overflows, draw a contiguous window of whole cells and name it in the header (`stages 1-6 of 10`), with left/right moving the window.
+
+A terminal wider than the full spacing needs, typically one the captain has zoomed out with ctrl and minus, spends its spare columns in the opposite order, as he asked on 2026-12-29:
+
+1. each kind of box (stage, GITHUB CI, pre-merge) grows, one width per kind for the whole frame so every agent's boxes stay in the same columns, until no label or detail line in it is cut - `screenshots` rather than `screensh…`;
+2. then every arrow lengthens by the same amount toward the right edge, which also gives the who and model names under the boxes the room they flow into.
+
+A box grows to at most `MAX_BOX` (24) columns and an arrow to at most `MAX_GAP` (12), both in `bin/fm-flow-tui.mjs`, so a very wide window leaves its last columns empty rather than spreading a row too thin to follow.
+`frameSizes()` measures the text every box on the frame holds at today's widths and picks the sizes from it, so a terminal with no columns to spare at full spacing draws exactly the frame it always did.
+The watch loop reads the terminal's size on every repaint, so a zoom or resize takes effect within one animation tick, with no key press; `tests/fm-flow-tui-pty.test.sh` resizes a live viewer from 120 to 250 columns and back.
 
 The header itself drops segments by stated priority rather than being clipped from the right, because the rightmost segment is the data age and that is the one fact the view exists to keep honest.
 
@@ -339,6 +356,7 @@ The `GITHUB CI` cell turns the same colour with `action needed from upstream` wr
 The colour is lilac, `38;5;147`, and it is the ONE value in this view that is not a terminal palette slot - the exception to the colour policy stated at the top of this document.
 Every slot is carrying a meaning already: 94 is failure, skipped and scouting, 95 is unreadable, 96 is identity, 93 is waiting on the captain.
 A second 256-colour value, purple `38;5;135`, carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
+A second 256-colour value, purple `38;5;140` (#af87d7, softened from a neon `135` to sit with the captain's Gruvbox Dark palette), carries a branch catching up with main and the role name of a step an LLM does, deeper than lilac so the two read apart.
 A sixteen-colour view cannot grow a seventh meaning without one of those becoming ambiguous.
 The exception is narrow on purpose: the token is used by exactly two places drawing the same fact, so if it reads wrong against a theme there is one value to change rather than a hue spread through the frame.
 
@@ -475,6 +493,7 @@ A skipped stage names nobody, because its time line already says `skipped`.
 A stage this view does not know is `agent`.
 
 The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, the slot that renders pink in the captain's theme, by his ruling of the same day, while the GITHUB CI box keeps its status colours.
+The role name is PURPLE when an LLM does the step and GREEN when code does (`deterministic`), and the same colour dimmed for a stage that has not run yet; `GitHub` is pink, by his ruling of the same day: his palette's own pink, terminal slot 95 (Gruvbox Dark's #d3869b, dimmed before CI is reached), never slot 94, which his screenshots show as the blue `skipped` wears - slot 95 is also the unknown colour, used here only for a role name, where nothing is unknown; the GITHUB CI box keeps its status colours.
 Only the role name takes these colours: model is cyan and effort dim, never one of this view's alarm slots, because who runs a stage is an identity, never a fault.
 The header line carries the key, `llm`, `deterministic` and `github-ci` in those three colours, in the place the `N unreadable` and `N hidden, worker gone` counts used to be: the captain replaced them on 2026-12-29.
 Those counts stay in the snapshot's own data (`collection`, `omitted`), and an agent that cannot be read still says so on its own block.
@@ -1063,6 +1082,16 @@ That exact error, matched exactly and never by a looser word, now draws `stopped
 When every step up to the PR had finished and only the pipeline's own CI watching was cut off, there is no run message at all: GitHub's own checks are the truth from there.
 Any other failure, `daemon crashed during execution` included, keeps its FAIL and its own message.
 
+## A local testing skip granted after earlier runs
+
+A local testing skip granted after the branch had already run no-mistakes makes those runs history (the captain's rule, 2026-12-29): ELN's Bureaucrat was granted one after run #10 and kept drawing run #10, its FAIL and "daemon shutting down".
+When the skip's `local_skip_granted_at`, which `bin/fm-authority.sh` writes, is later than the newest run's creation, the collector emits no run for the row - no number, message, times or results - and its `plan` is that run's own stages, so the view draws the whole pipeline with every stage no-mistakes would have run in the skipped blue, `skipped` under it and nothing else.
+Building, push+PR (`by hand`, `crewmate`), GITHUB CI and pre-merge are drawn as usual; GITHUB CI, with no run timing it, reads `N/M running` while its checks run.
+A run created after the grant is drawn as a normal run.
+With no readable grant time, a run still going is drawn as today and a finished one counts as history.
+A local-skip task that never ran no-mistakes draws the short line, building to pre-merge, and a direct-PR project is unchanged.
+`tests/fm-flow-snapshot.test.sh` holds the captain's approved picture of Bureaucrat's case as one end-to-end test.
+
 ## The `rebase` box is labelled `merge`
 
 By the captain's order of 2026-12-29 the box for the `rebase` step is labelled `merge` everywhere the view draws it.
@@ -1072,7 +1101,7 @@ The label only: the step's name in no-mistakes and in the snapshot data stays `r
 
 Two rulings from 2026-09-24, in his words: "change the run numbers to make them pink instead of red", and "change the githubci FAIL and other failed boxes to the same pink not red".
 
-Pink is what his terminal theme renders for `sgr("94")`, the slot `scouting` and `skipped` already use, so nothing here is a new colour: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
+He called `sgr("94")` pink then, the slot `scouting` and `skipped` already use, so nothing here was a new colour; his screenshots of 2026-12-29 show that slot as blue, the same as `skipped`, and he calls it blue: `PAINT.failed` moved into that slot and every failure on the view follows, because they all read the table rather than painting themselves.
 That is the whole of the change: the `GITHUB CI` cell's `FAIL`, a failed stage box, a compact row's `failed` state word, and the note naming how a run ended.
 `sgr("91")` has no remaining use and is gone, so there is no second failure colour left to drift.
 

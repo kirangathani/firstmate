@@ -149,7 +149,9 @@ pass "skipped is not folded into pending"
 
 # An invented status must reach the screen as unknown, not as pending.
 weird=$(jq -n '[{step:"intent",status:"quantum_flux",findings:0,duration_ms:5}]')
-out=$(render "$(snap "[$(agent_with s3 "$weird")]")")
+# The header key and the who row's GitHub wear slot 95 as the palette's pink
+# (2026-12-29), so they are left out: the stage box itself must carry it.
+out=$(render "$(snap "[$(agent_with s3 "$weird")]")" | grep -v -e github-ci -e GitHub)
 assert_contains "$out" $'\x1b[95m' "unrecognised status not drawn in the unknown colour"
 pass "an unrecognised status renders as unknown rather than pending"
 
@@ -310,7 +312,7 @@ pass "every timing row on screen belongs to an agent row on screen"
 
 out=$(setsid node "$TUI" --watch --cols 130 --rows 24 --tick 0 <<<"$BIG" 2>"$TMP_ROOT/watch.err"); rc=$?
 expect_code 0 $rc "a --watch run with no controlling terminal must exit 0"
-assert_contains "$out" "fleet pipeline" "the non-interactive fallback emitted no frame"
+assert_contains "$out" "crowsnest" "the non-interactive fallback emitted no frame"
 assert_contains "$(cat "$TMP_ROOT/watch.err")" "one frame" "the fallback did not say why it is not watching"
 printf '%s' "$out" | grep -q $'\x1b\[?1049h' &&
   fail "the non-interactive fallback entered the alternate screen"
@@ -1082,24 +1084,17 @@ const lay = layout(COLS, 0, __shape);
 if (lay.first !== 0 || lay.count !== CELL_WIDTHS.length) {
   say(`the probe width shows only stages ${lay.first + 1}-${lay.first + lay.count}`);
 }
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  CELL_WIDTHS.forEach((w, i) => {
-    x += i === 0 ? 0 : gutterWidth(i, lay.gap, __shape);
-    offsets.push(x);
-    x += w;
-  });
-}
 
 // One agent per frame: the row indices stay trivial and a failure names the
 // stage rather than a line number. head, top, mid, bot, timer, facts.
 const timerCells = (agent) => {
-  const frame = render({ ...base, agents: [agent] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [agent] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(agent.id));
   const row = frame[head + 4] ?? "";
-  return CELL_WIDTHS.map((w, i) => row.slice(offsets[i], offsets[i] + w).trim());
+  // The frame's own geometry: a wide terminal widens the boxes and arrows.
+  return __m.cellSpans(doc, COLS, agent).map(([x, w]) => row.slice(x, x + w).trim());
 };
 
 const withSkips = (skips) => ({
@@ -1208,12 +1203,6 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
 const RUNNING_MS = 179000;   // "2m59s", as the collector parsed it off active_for
 const PARKED_MS = 1085436;   // the review step's own duration when its findings landed
@@ -1241,11 +1230,12 @@ const agent = {
 // head, top, mid, bot, word, time. The word row and the time row are read
 // through the same layout arithmetic, so a width change moves both together.
 const rowsFor = (a) => {
-  const frame = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [a] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) =>
-    CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return { words: cellsOf(head + 4), times: cellsOf(head + 5) };
 };
 
@@ -1353,6 +1343,8 @@ pass "every check count survives at any width the tally itself fits in"
 # reason that has nothing to do with the stages this case is about. The
 # header's colour key and the who row's `GitHub` wear that slot too, the
 # captain's pink (2026-12-29), so both lines are excluded for the same reason.
+# header's colour key and the who row's `GitHub` are excluded too: they once
+# wore that slot, and the lines carry no stage box either way.
 without_head() {  # <id>
   grep -v -e "$1" -e "github-ci" -e "GitHub"
 }
@@ -1467,7 +1459,6 @@ const __shape = __m.rowShape(__classic);
 const CELL_WIDTHS = __shape.widths;
 const doc = JSON.parse(process.argv[3]);
 const cols = Number(process.argv[4]);
-const lay = layout(cols, 0, __shape);
 const frame = render(doc, { rows: 60, cols, sel: 0, cell: -1 })
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
 const head = frame.findIndex((l) => l.includes(doc.agents[0].id));
@@ -1480,6 +1471,12 @@ const offsets = [];
 const cells = (row) => CELL_WIDTHS
   .slice(lay.first, lay.first + lay.count)
   .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+// head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
+const spans = __m.cellSpans(doc, cols, doc.agents[0]);
+// Padded to the classic row's cell count, the shape every expectation is written in.
+const cells = (row) => Array.from({ length: CELL_WIDTHS.length }, (_, i) => spans
+  .filter(Boolean)
+  .map(([x, w]) => (frame[head + row] ?? "").slice(x, x + w).trim())[i] ?? "");
 console.log(JSON.stringify({ model: cells(7), effort: cells(8) }));
 JS
 
@@ -1764,16 +1761,14 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
-const frameFor = (agents) =>
-  render({ ...base, agents }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+const frameFor = (agents) => {
+  const doc = { ...base, agents };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  frame.spans = __m.cellSpans(doc, COLS, agents[0]);
+  return frame;
+};
 
 // head, top, mid, bot, then the four detail rows, then the spacer, then facts.
 const DETAIL_ROWS = [4, 5, 6, 7];
@@ -1782,8 +1777,8 @@ const checkAlign = (frame, id) => {
   const head = frame.findIndex((l) => l.includes(id));
   for (const r of DETAIL_ROWS) {
     const line = frame[head + r] ?? "";
-    CELL_WIDTHS.forEach((w, i) => {
-      const cell = line.slice(offsets[i], offsets[i] + w);
+    frame.spans.forEach(([x, w], i) => {
+      const cell = line.slice(x, x + w);
       if (cell.trim() === "") return;
       if (cell[0] === " ") {
         say(`${id} row ${r} cell ${i} is not left-aligned to its box: "${cell}"`);
@@ -1961,13 +1956,10 @@ const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{ let x = 2; for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; } }
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 // The SGR codes painting the visible glyphs of cell i on one raw row, so a
 // box's colour is read off the bytes rather than inferred from a word.
-const paints = (raw, i) => {
+const paints = (raw, i, sp) => {
   const out = new Set();
   const re = /\x1b\[([0-9;]*)m/g;
   let cur = "", col = 0;
@@ -1976,23 +1968,25 @@ const paints = (raw, i) => {
     const m = re.exec(raw);
     if (m && m.index === k) { cur = m[1] === "0" ? "" : m[1]; k += m[0].length; continue; }
     const ch = raw[k++];
-    if (col >= offsets[i] && col < offsets[i] + CELL_WIDTHS[i] && ch !== " " && cur) out.add(cur);
+    if (col >= sp[i][0] && col < sp[i][0] + sp[i][1] && ch !== " " && cur) out.add(cur);
     col++;
   }
   return [...out].sort().join(" ");
 };
 const rowsFor = (a) => {
-  const raw = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
   const frame = raw.map(plain);
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) => CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return {
     header: frame[0], head: frame[head], headRaw: raw[head],
     // head, top, mid, bot, then the five detail rows, a blank, and the facts.
     words: cellsOf(head + 4), times: cellsOf(head + 5),
     r3: cellsOf(head + 6), r4: cellsOf(head + 7), r5: cellsOf(head + 8),
     blank: frame[head + 9], facts: frame[head + 10],
-    mid: (i) => paints(raw[head + 2], i),
+    mid: (i) => paints(raw[head + 2], i, spans),
   };
 };
 const at = (key) => STEPS.findIndex((s) => s.key === key);
@@ -2444,6 +2438,9 @@ const want = {
   "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
   "new-b1": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
   "pre-a2": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  // 230 columns has room to spare, so the box grows to its whole label.
+  "new-b1": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
   "pre-b2": "building push+PR GITHUB CI pre-merge",
 };
 for (const [id, w] of Object.entries(want)) {
@@ -2490,6 +2487,182 @@ node "$TMP_ROOT/shapes.mjs" "$TUI" </dev/null ||
 pass "each row draws its own run's stages, unfamiliar and skipped ones included, under its repository's label"
 pass "an agent's bar colour marks only its own block and leaves every state colour as it was"
 
+# --- the repository colour, C ---------------------------------------------------
+#
+# The captain's 2026-12-29 rule: C colours every bar in the selected agent's
+# section, its title and its line, all one colour, with the count kept dim; the
+# colour is the repository's, so a later agent wears it; c still wins for one
+# agent until the next C on that section clears it; a mixed section becomes
+# one colour at the first press, the one after the repository's own.
+cat >"$TMP_ROOT/repo-colour.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const fs = await import("node:fs");
+const { render, cycleRepoColour, loadColours, saveColours } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const agent = (id, project) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "scout",
+  mode: "no-mistakes", pipeline: false, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null }, collection: { ok: true, reason: "" },
+  run: { present: false }, steps: [], active_steps: [], plan: [],
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 },
+});
+let agents = [agent("e1", "/p/eln"), agent("e2", "/p/eln"), agent("e3", "/p/eln"), agent("f1", "/p/fm")];
+const draw = (colours) => render({ schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents },
+  { rows: 200, cols: 160, sel: 0, cell: -1, colours });
+// Each agent's bar colour code, read off the frame: the SGR of the first ▌
+// between its head line and the next head or section line.
+const barsOf = (colours) => {
+  const f = draw(colours);
+  const out = {};
+  for (const a of agents) {
+    const h = f.findIndex((l) => plain(l).includes(` ${a.id}`));
+    let code = "none";
+    for (let i = h + 1; i < f.length && !/Agent \d|^── /.test(plain(f[i])); i++) {
+      const m = f[i].match(/^\x1b\[([0-9;]+)m▌/);
+      if (m) { code = m[1]; break; }
+    }
+    out[a.id] = code;
+  }
+  return out;
+};
+const labelOf = (colours, name) => draw(colours).find((l) => plain(l).startsWith(`── ${name} `));
+const eq = (got, want, what) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) say(`${what}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+};
+
+// Several agents: the first press colours the section red, title and line too,
+// the count kept dim, and the other repository untouched.
+let c = cycleRepoColour({}, agents, "/p/eln");
+eq(c.next, "red", "first C on a section with no colour");
+eq(c.colours, { "repo:/p/eln": "red" }, "first C saves the repository's colour");
+eq(barsOf(c.colours), { e1: "31", e2: "31", e3: "31", f1: "none" }, "C on a section of three");
+const lab = labelOf(c.colours, "eln");
+if (!lab.startsWith("\x1b[31m── eln \x1b[0m\x1b[2m3 agents \x1b[0m\x1b[31m─")) say(`eln's label is not red with a dim count: ${JSON.stringify(lab)}`);
+if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's label changed");
+// Each further press moves the whole section on, and the last returns to none.
+c = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
+let w = c.colours;
+for (let i = 0; i < 5; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, { "repo:/p/eln": "white" }, "C through to white");
+w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, {}, "C past white is none");
+eq(draw(w).join("\n"), draw({}).join("\n"), "C to none returns the section to its normal look");
+
+// One agent: the section of one is coloured the same way.
+eq(barsOf(cycleRepoColour({}, agents, "/p/fm").colours), { e1: "none", e2: "none", e3: "none", f1: "31" }, "C on a section of one");
+
+// c before C: the single colour wins until C, which clears it.
+const before = { e2: "blue", "repo:/p/eln": "red" };
+eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colour over its repository's");
+// The mixed case: whichever row is selected, the first press clears the mix
+// and takes the colour after the repository's own; with no repository colour
+// it takes the first.
+c = cycleRepoColour(before, agents, "/p/eln");
+eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+// Each further press moves the whole once-mixed section on together.
+const after = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(after.next, "yellow", "a second C on a once-mixed section");
+eq(barsOf(after.colours), { e1: "33", e2: "33", e3: "33", f1: "none" }, "a once-mixed section moves on as one");
+eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
+  { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
+// c after C: one agent again wins over the section.
+eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "32", e2: "32", e3: "36", f1: "none" }, "c after C");
+
+// A new agent joining the section wears the repository's colour.
+agents = [...agents, agent("e4", "/p/eln")];
+eq(barsOf({ "repo:/p/eln": "yellow" }).e4, "33", "a new agent in a coloured section");
+
+// Two repositories with different colours keep their own.
+eq(barsOf({ "repo:/p/eln": "yellow", "repo:/p/fm": "cyan" }), { e1: "33", e2: "33", e3: "33", f1: "36", e4: "33" }, "two coloured repositories");
+if (!labelOf({ "repo:/p/fm": "cyan" }, "fm").startsWith("\x1b[36m── fm ")) say("fm's label is not cyan");
+
+// Saved and read back: a restart keeps the repository's colour, and a file from
+// before repository colours reads exactly as it did.
+const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
+const file = dir + "/c.json";
+saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
+eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
+fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
+eq(loadColours(file), { e1: "red" }, "an old colours file");
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/repo-colour.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
+  fail "C did not colour a repository section as the captain asked"
+pass "C colours a whole section, title and line, clears its single colours, and a later agent wears it"
+
+# --- a wide terminal: boxes grow, then arrows ----------------------------------
+#
+# The captain's 2026-12-29 ask, for a terminal zoomed out with ctrl and minus:
+# first no text is cut, then the arrows lengthen evenly toward the right edge,
+# within a stated limit; a terminal without columns to spare is drawn as today.
+cat >"$TMP_ROOT/wide.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const { render, cellSpans, rowShape, layout, MAX_GAP, MAX_BOX } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status, d = 70000) => ({ step, status, findings: 0, duration_ms: d });
+const agent = (id, project, names, extra = {}) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: "https://github.com/o/r/pull/173", number: 173 }, collection: { ok: true, reason: "" },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...names.map((s) => st(s, s === "review" ? "running" : "completed"))],
+  active_steps: [{ step: "review", status: "running", active_ms: 179000, active_for: "2m59s" }], plan: [],
+  ci: { collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 5, failed: 0, pending: 3, skipped: 0, excused: 0 },
+  ...extra,
+});
+const LONG = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const SHORT = "intent rebase review test document lint push pr ci".split(" ");
+const a1 = agent("long-a1", "/p/eln", LONG), a2 = agent("short-a2", "/p/fm", SHORT);
+const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
+const boxRows = (f, id) => { const h = f.findIndex((l) => l.includes(` ${id}`)); return f.slice(h + 1, h + 6); };
+for (const cols of [80, 120, 143, 200, 300]) {
+  const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
+  const f = raw.map(plain);
+  if (f.some((l) => l.length > cols)) say(`${cols}: a line is wider than the terminal`);
+  const sz = T.frameRow(snap, cols, a1);
+  // The two rows' boxes sit in the same columns, the short row's ending early.
+  const s1 = cellSpans(snap, cols, a1).filter(Boolean), s2 = cellSpans(snap, cols, a2).filter(Boolean);
+  const firstSteps = s2.slice(0, Math.min(s1.length, s2.length) - 2);
+  firstSteps.forEach(([x], i) => { if (s1[i][0] !== x) say(`${cols}: box ${i} is in column ${x} on one row and ${s1[i][0]} on the other`); });
+  if (cols <= 143) {
+    // No room to spare at full spacing: today's widths and today's spacing.
+    const today = layout(cols, 0, rowShape(a1));
+    if (JSON.stringify(sz.shape.widths) !== JSON.stringify(rowShape(a1).widths)) say(`${cols}: the boxes changed width`);
+    if (sz.lay.gap !== today.gap || sz.lay.first !== today.first || sz.lay.count !== today.count) say(`${cols}: the spacing or stage window changed`);
+  } else {
+    // Room to spare: every box label is whole, then the arrows are longer.
+    for (const id of [a1.id, a2.id]) {
+      const rows = boxRows(f, id);
+      if (rows.some((l) => l.includes("…"))) say(`${cols}: ${id} still cuts text in its boxes: ${rows.find((l) => l.includes("…"))}`);
+    }
+    if (!f.some((l) => l.includes("│screenshots│"))) say(`${cols}: screenshots is not whole`);
+    if (sz.lay.gap > MAX_GAP) say(`${cols}: an arrow passed its limit: ${sz.lay.gap}`);
+    if (Math.max(...sz.shape.widths) > MAX_BOX + 2) say(`${cols}: a box passed its limit`);
+    // The PR number still rides its arrow, and the running stage keeps its band.
+    if (!f.some((l) => /#173/.test(l))) say(`${cols}: the PR number left its arrow`);
+    if (!raw.some((l) => l.includes("▶"))) say(`${cols}: the running stage lost its band`);
+  }
+  if (cols === 200) {
+    // The arrows lengthen until the row reaches the right edge: within one
+    // column per arrow of it, since every arrow grows by the same amount.
+    const end = Math.max(...s1.map(([x, w]) => x + w));
+    if (cols - end > s1.length) say(`200: the long row stops ${cols - end} columns short of the edge`);
+  }
+  // Boxes first: at 200 they take the spare columns; at 300 the arrows have
+  // grown to their limit and the rest of the width is left empty.
+  if (cols === 300 && sz.lay.gap !== MAX_GAP) say(`300: the arrows stopped short of their limit: ${sz.lay.gap}`);
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/wide.mjs" "$TUI" </dev/null || fail "a wide terminal did not grow the boxes and then the arrows"
+pass "a wide terminal grows each box until its text is whole, then lengthens the arrows to a limit, and a narrow one is unchanged"
+
 # --- catching up with main, and who runs each stage --------------------------
 #
 # The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
@@ -2506,6 +2679,7 @@ let bad = 0;
 const say = (msg) => { console.error(msg); bad++; };
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 const PURPLE = "\x1b[38;5;135m";
+const PURPLE = "\x1b[38;5;140m";
 const T = base.agents[0];
 const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
 const green = {
@@ -2530,6 +2704,14 @@ const frameOf = (a, opts = {}) => {
   const head = frame.findIndex((l) => l.includes(a.id));
   const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
   return { raw, frame, head, cell, headRaw: raw[head], headLine: frame[head], header: frame[0],
+const frameOf = (a, opts = {}) => {
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(a.id));
+  const spans = m.cellSpans(doc, COLS, a);
+  const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
+  return { raw, frame, head, cell, spans, headRaw: raw[head], headLine: frame[head], header: frame[0],
            banded: shape.widths.map((_, i) => cell(1, i).includes("▶")) };
 };
 const at = (state, extra = {}) => ({ ...green, id: `cu-${state}`, catch_up: { state, reason: "", ahead: 0, ...extra } });
@@ -2568,6 +2750,14 @@ for (const [state, words, band, extra] of [
   // The captain's own bar colour gives way to purple while this lasts.
   const barred = frameOf(a, { colours: { [a.id]: "red" } });
   if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
+  if (band && !f.raw[f.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: the band is not purple`);
+  // The captain's own bar colour gives way to purple while this lasts.
+  const barred = frameOf(a, { colours: { [a.id]: "red" } });
+  if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
+  // And so does a repository's colour, and the band stays purple under it.
+  const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
+  if (!repoBarred.raw[repoBarred.head + 1].startsWith(PURPLE)) say(`${state}: the repository's bar did not turn purple`);
+  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: a repository colour changed the band`);
 }
 // The band rides the first unfinished stage, not always CI.
 {
@@ -2597,6 +2787,7 @@ for (const [state, words, band, extra] of [
 const who = (a) => {
   const f = frameOf(a);
   return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6] };
+  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6], spans: f.spans };
 };
 const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
 // Read order 1: step_agents (the collector folds it first), single and council.
@@ -2622,11 +2813,17 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   }
   if (!w.raw.includes("\x1b[92mdeterministic")) say("deterministic is not green");
   if (!w.raw.includes("\x1b[94mGitHub")) say("GitHub is not pink");
+  // The palette's own pink, slot 95 (Gruvbox Dark's #d3869b), never slot 94,
+  // which the captain's screenshots of 2026-12-29 show as the blue `skipped`
+  // wears, and never a fixed 256-colour value.
+  if (!w.raw.includes("\x1b[95mGitHub")) say("GitHub is not the palette's pink");
+  if (w.raw.includes("\x1b[94mGitHub")) say("GitHub is drawn in slot 94, the skipped blue");
   if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
   if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
   // merge is always the crewmate, with no model under it.
   const mergeAt = offsets[rowSteps(green).findIndex((s) => s.key === "rebase")];
+  const mergeAt = w.spans[rowSteps(green).findIndex((s) => s.key === "rebase")][0];
   if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
   if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
   const pr = who(rec({ pr: { model: "claude-opus-5", mode: null, effort: null } }));
@@ -2639,6 +2836,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
     : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
   const w = who(a);
   if (!w.raw.includes("\x1b[2;38;5;135mdocs-controller")) say("a stage not yet run is not its colour dimmed");
+  if (!w.raw.includes("\x1b[2;38;5;140mdocs-controller")) say("a stage not yet run is not its colour dimmed");
   if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
 }
 process.exit(bad ? 1 : 0);
@@ -2655,6 +2853,10 @@ HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {
 assert_contains "$HDR" $'\x1b[38;5;135mllm' "the colour key lacks llm in purple"
 assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
 assert_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key lacks github-ci in pink"
+assert_contains "$HDR" $'\x1b[38;5;140mllm' "the colour key lacks llm in purple"
+assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
+assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"
+assert_not_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key draws github-ci in the skipped blue"
 assert_not_contains "$HDR" "unreadable" "the header still counts unreadable agents"
 assert_not_contains "$HDR" "hidden, worker gone" "the header still counts hidden records"
 pass "the header carries the role colour key in place of its unreadable and hidden counts"

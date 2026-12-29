@@ -234,6 +234,26 @@ exit 0
 SH
   cat > "$case_dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
+# GitHub's own re-verification check, read through the REST API: the answer
+# each read gives after its --jq, from the case's gh-api/ directory when present
+# and nothing otherwise, which is a commit with no such check run. A
+# gh-api/<file>.fail marker makes that read fail.
+if [ "\${1:-}" = api ] && [ "\${2:-}" != graphql ]; then
+  for a in "\$@"; do
+    case "\$a" in
+      */check-runs) f=check-runs.tsv ;;
+      */actions/jobs/*/logs) f=job.log ;;
+      */actions/jobs/*) f=job.tsv ;;
+      */actions/runs/*) f=run.tsv ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "\$f" >> '$case_dir/gh-api.log'
+    [ ! -e '$case_dir/gh-api/'"\$f.fail" ] || exit 1
+    [ ! -f '$case_dir/gh-api/'"\$f" ] || cat '$case_dir/gh-api/'"\$f"
+    exit 0
+  done
+  exit 0
+fi
 case "\${1:-} \${2:-}" in
   "api graphql")
     # The attribution gate's upstream read: the PR repository's GitHub fork
@@ -2783,6 +2803,123 @@ test_base_reverify_check_name_matches_the_workflow_job() {
   pass "the second excused check name still equals the workflow job name that reports it"
 }
 
+
+### no-mistakes' own record of main's old tests ###############################
+#
+# These run the REAL test-keep check over the Z/K project with a fake
+# no-mistakes serving `axi main-tests` from the case's main-tests.jsonl, in the
+# shape of the Line struct in kunchenguid/no-mistakes@33677d6d
+# internal/maintests/lines.go. The branch rewrites main's assertion, so the gate
+# refuses unless an approved override in a record for this exact head and base
+# excuses it.
+
+# add_main_tests_record <case_dir> <status> <override:yes|no> [head]: write the
+# record and the fake no-mistakes that serves it. Head defaults to the branch tip.
+add_main_tests_record() {
+  local case_dir=$1 status=$2 override=$3 head=${4:-} base blob
+  [ -n "$head" ] || head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  base=$(git -C "$case_dir/project" rev-parse main)
+  blob=$(git -C "$case_dir/project" rev-parse main:tests/x.test.sh)
+  {
+    printf '{"type":"record","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","branch_tests_passed":true}\n' "$head" "$base"
+    printf '{"type":"old-test","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"X behaves","status":"%s","main_blob":"%s"}\n' "$head" "$base" "$status" "$blob"
+    if [ "$override" = yes ]; then
+      printf '{"type":"override","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"X behaves","status":"%s","main_blob":"%s","reason":"the task made it outdated","decision":"k-behaves","review_reason":"holds","approved_by":"reviewer"}\n' "$head" "$base" "$status" "$blob"
+    fi
+  } > "$case_dir/main-tests.jsonl"
+  add_fake_no_mistakes "$case_dir"
+}
+
+add_fake_no_mistakes() {  # <case_dir>: serves main-tests.jsonl, or no run
+  cat > "$1/fakebin/no-mistakes" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "axi main-tests" ] && [ -f '$1/main-tests.jsonl' ]; then
+  cat '$1/main-tests.jsonl'
+  exit 0
+fi
+echo 'error: no run found for this branch'
+exit 1
+SH
+  chmod +x "$1/fakebin/no-mistakes"
+}
+
+# run_record_merge <case_dir> <pr-number>: merge with GitHub reporting the
+# branch tip as the PR's head, so the record's head can match it.
+run_record_merge() {
+  local case_dir=$1 n=$2
+  add_gh_mocks "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  : > "$case_dir/gh-axi.log"
+  RECORD_MERGE_RC=0
+  run_pr_merge "$case_dir" task-x1 "https://github.com/example/repo/pull/$n" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || RECORD_MERGE_RC=$?
+}
+
+test_merge_relies_on_a_matching_main_test_record() {
+  local case_dir
+  case_dir=$(make_zk_case record-used)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes
+  run_record_merge "$case_dir" 150
+  expect_code 0 "$RECORD_MERGE_RC" "record-used: an approved override for this exact head and base must let the merge land"
+  assert_grep 'used the no-mistakes record' "$case_dir/stderr" "record-used: the merge must say it used the record"
+  assert_grep 'record-covered: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-used: the overridden test must be record-covered"
+  assert_grep 'executed-files=0' "$case_dir/stdout" "record-used: the merge must not have run the vouched test itself"
+  grep -qxF 'pr merge 150 --repo example/repo --squash' "$case_dir/gh-axi.log" || fail "record-used: the merge did not land"
+  pass "the merge relies on a no-mistakes record for its exact head and base and runs none of those tests"
+}
+
+test_merge_refuses_a_failing_old_test_with_no_override() {
+  local case_dir
+  case_dir=$(make_zk_case record-no-override)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing no
+  run_record_merge "$case_dir" 151
+  expect_code 1 "$RECORD_MERGE_RC" "record-no-override: a failing old test with no approved override must refuse"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-no-override: the failing test must be named"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-no-override: the merge must not land"
+  pass "the merge refuses a failing old test the record holds no approved override for"
+}
+
+test_merge_never_accepts_a_record_for_another_head() {
+  local case_dir
+  case_dir=$(make_zk_case record-other-head)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes "$(git -C "$case_dir/project" rev-parse main)"
+  run_record_merge "$case_dir" 152
+  expect_code 1 "$RECORD_MERGE_RC" "record-other-head: a record for another head must not excuse anything"
+  assert_grep "no matching no-mistakes record (it holds for head" "$case_dir/stderr" "record-other-head: the merge must say why it used no record"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-other-head: the gate must run as before"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-other-head: the merge must not land"
+  pass "the merge never accepts a no-mistakes record for another head"
+}
+
+test_merge_never_accepts_a_record_for_another_base() {
+  local case_dir head
+  case_dir=$(make_zk_case record-other-base)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  sed -i "s/\"base_tip\":\"[0-9a-f]*\"/\"base_tip\":\"$head\"/" "$case_dir/main-tests.jsonl"
+  run_record_merge "$case_dir" 153
+  expect_code 1 "$RECORD_MERGE_RC" "record-other-base: a record for another base must not excuse anything"
+  assert_grep "no matching no-mistakes record (it holds for base" "$case_dir/stderr" "record-other-base: the merge must say why it used no record"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-other-base: the merge must not land"
+  pass "the merge never accepts a no-mistakes record for another base"
+}
+
+test_merge_without_a_record_behaves_as_before() {
+  local case_dir
+  case_dir=$(make_zk_case record-absent)
+  rewrite_zk_branch "$case_dir"
+  add_fake_no_mistakes "$case_dir"
+  run_record_merge "$case_dir" 154
+  expect_code 1 "$RECORD_MERGE_RC" "record-absent: with no record the rewritten assertion must refuse as before"
+  assert_grep 'no matching no-mistakes record (no-mistakes holds no run for this branch)' "$case_dir/stderr" \
+    "record-absent: the merge must say it used no record"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-absent: the gate must run as before"
+  pass "a merge with no no-mistakes record checks main's old tests exactly as before"
+}
+
 test_records_pr_and_head_before_merging
 test_merge_failure_propagates_after_recording
 test_merge_asserts_the_branch_suite_premise_to_the_kept_gate
@@ -3505,6 +3642,248 @@ test_yolo_does_not_bypass_the_open_review_question_gate() {
   pass "yolo does not bypass the open-review-question gate"
 }
 
+### GitHub's own base re-verification as the old-tests verdict ##############
+#
+# Contract in bin/fm-pr-merge.sh's header, "GitHub's own base re-verification as
+# evidence". Every case starts from the Z/K branch, which fails main's old test
+# whenever that test is actually run, so a merge that lands proves nothing ran
+# here and a refusal naming the failing test proves the local run decided.
+#
+# The job log is the exact bytes of lines 478-502 of a real one, captured on
+# 2026-12-29 from job 162182496108 (run 52428698491, PR 170 of this repository),
+# with only its head and base commits substituted with the case's own.
+REVERIFY_LOG_FIXTURE="$ROOT/tests/fixtures/reverify-job-log/verified.log"
+
+# add_github_reverify <case_dir>: a passed check of the repository's own
+# workflow on the branch tip, whose log shows it fetched main's current tip.
+add_github_reverify() {
+  local case_dir=$1 head base d
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  base=$(git -C "$case_dir/project" rev-parse main)
+  d="$case_dir/gh-api"
+  mkdir -p "$d"
+  printf '777\tgithub-actions\tBase assertions re-verified\t%s\tcompleted\tsuccess\n' "$head" > "$d/check-runs.tsv"
+  printf '555\tBase assertions re-verified\t%s\tcompleted\tsuccess\n' "$head" > "$d/job.tsv"
+  printf '.github/workflows/reverify-base.yml\texample/repo\t%s\tpull_request\n' "$head" > "$d/run.tsv"
+  sed -e "s/20a0c7cc3f5c959c43ccee5e1440a38c70453967/$base/" \
+    -e "s/d9bd1806398ef3b0803db0451235ecd24c77d116/$head/" "$REVERIFY_LOG_FIXTURE" > "$d/job.log"
+}
+
+# github_case <name>: a Z/K case with a passing GitHub check. Echoes the dir.
+github_case() {
+  local case_dir
+  case_dir=$(make_zk_case "$1")
+  rewrite_zk_branch "$case_dir"
+  add_fake_no_mistakes "$case_dir"
+  add_github_reverify "$case_dir"
+  printf '%s\n' "$case_dir"
+}
+
+# expect_local_run <case_dir> <label> <why>: the merge did not take GitHub's
+# check, said why on its one evidence line, ran main's old test here, and
+# refused on it.
+expect_local_run() {
+  local case_dir=$1 label=$2 why=$3
+  expect_code 1 "$RECORD_MERGE_RC" "$label: the merge must fall back to a local run and refuse"
+  assert_grep "no usable GitHub 'Base assertions re-verified' check ($why" "$case_dir/stderr" "$label: the merge must say why it did not use the check"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "$label: main's old test must have been run here"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "$label: the merge must not land"
+}
+
+# add_reverify_job <case_dir>: put a workflow on main whose run step names
+# bin/fm-job.sh, which sources bin/fm-job-lib.sh, so the job's own scripts exist
+# in the tree the guard reads. The branch is merged forward onto it.
+add_reverify_job() {
+  local case_dir=$1
+  mkdir -p "$case_dir/project/.github/workflows" "$case_dir/project/bin"
+  printf 'jobs:\n  reverify-base:\n    steps:\n      # bin/fm-commented.sh is only mentioned\n      - run: bin/fm-job.sh --assume-branch-suite-green\n      - run: .fm-base/bin/fm-base-only.sh\n' \
+    > "$case_dir/project/.github/workflows/reverify-base.yml"
+  # shellcheck disable=SC2016 # The script's own text, expanded only if it ran.
+  printf '#!/usr/bin/env bash\n. "$SCRIPT_DIR/fm-job-lib.sh"\n' > "$case_dir/project/bin/fm-job.sh"
+  printf 'job_lib=1\n' > "$case_dir/project/bin/fm-job-lib.sh"
+  printf 'other=1\n' > "$case_dir/project/bin/fm-other.sh"
+  printf 'base_only=1\n' > "$case_dir/project/bin/fm-base-only.sh"
+  printf 'commented=1\n' > "$case_dir/project/bin/fm-commented.sh"
+  git -C "$case_dir/project" add -A
+  git -C "$case_dir/project" commit -qm 'the reverify job and its scripts'
+  git -C "$case_dir/wt" merge -q --no-edit main
+}
+
+# job_case <name> <path-the-branch-changes>: a GitHub case whose branch also
+# changes that one file. Echoes the case dir.
+job_case() {
+  local case_dir
+  case_dir=$(make_zk_case "$1")
+  rewrite_zk_branch "$case_dir"
+  add_reverify_job "$case_dir"
+  printf 'changed=1\n' >> "$case_dir/wt/$2"
+  git -C "$case_dir/wt" add -A
+  git -C "$case_dir/wt" commit -qm "change $2"
+  add_fake_no_mistakes "$case_dir"
+  add_github_reverify "$case_dir"
+  printf '%s\n' "$case_dir"
+}
+
+test_github_reverification_is_not_used_when_the_pr_edits_its_workflow() {
+  local case_dir
+  case_dir=$(job_case gh-reverify-edits-workflow .github/workflows/reverify-base.yml)
+  run_record_merge "$case_dir" 180
+  expect_local_run "$case_dir" gh-reverify-edits-workflow "not used, because this PR changes what that check runs from its own tree: .github/workflows/reverify-base.yml"
+  [ ! -e "$case_dir/gh-api.log" ] || fail "gh-reverify-edits-workflow: GitHub's check must not have been read"
+  pass "GitHub's check is not used when the PR edits the workflow behind it"
+}
+
+test_github_reverification_is_not_used_when_the_pr_edits_a_script_its_job_runs() {
+  local case_dir
+  case_dir=$(job_case gh-reverify-edits-job bin/fm-job.sh)
+  run_record_merge "$case_dir" 181
+  expect_local_run "$case_dir" gh-reverify-edits-job "not used, because this PR changes what that check runs from its own tree: bin/fm-job.sh"
+  case_dir=$(job_case gh-reverify-edits-sourced bin/fm-job-lib.sh)
+  run_record_merge "$case_dir" 182
+  expect_local_run "$case_dir" gh-reverify-edits-sourced "not used, because this PR changes what that check runs from its own tree: bin/fm-job-lib.sh"
+  pass "GitHub's check is not used when the PR edits a script its job runs or sources from the PR's tree"
+}
+
+test_github_reverification_is_used_when_the_pr_edits_only_other_scripts() {
+  local case_dir f
+  for f in bin/fm-other.sh bin/fm-base-only.sh bin/fm-commented.sh; do
+    case_dir=$(job_case "gh-reverify-edits-${f#bin/}" "$f")
+    run_record_merge "$case_dir" 183
+    expect_code 0 "$RECORD_MERGE_RC" "gh-reverify-edits-${f#bin/}: a script the job does not run from the PR's tree must not stop the check being used"
+    assert_grep "used GitHub's 'Base assertions re-verified' check" "$case_dir/stderr" "gh-reverify-edits-${f#bin/}: the check must have been used"
+  done
+  pass "GitHub's check is still used when the PR edits only scripts its job does not run from the PR's tree"
+}
+
+test_merge_relies_on_github_reverification() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-used)
+  run_record_merge "$case_dir" 160
+  expect_code 0 "$RECORD_MERGE_RC" "gh-reverify-used: a passed check on this head and base must let the merge land"
+  assert_grep "main's old tests: used GitHub's 'Base assertions re-verified' check (job 777, verified" "$case_dir/stderr" "gh-reverify-used: the merge must say it used the check"
+  assert_no_grep 'failing: ' "$case_dir/stdout" "gh-reverify-used: nothing must have been run here"
+  [ "$(grep -c "main's old tests: " "$case_dir/stderr")" -eq 1 ] || fail "gh-reverify-used: the evidence must be named on exactly one line"
+  grep -qxF 'pr merge 160 --repo example/repo --squash' "$case_dir/gh-axi.log" || fail "gh-reverify-used: the merge did not land"
+  pass "the merge takes GitHub's passed re-verification of this exact head and base and runs no test"
+}
+
+test_github_reverification_red_falls_back() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-red)
+  sed -i 's/\tsuccess$/\tfailure/' "$case_dir/gh-api/check-runs.tsv"
+  run_record_merge "$case_dir" 161
+  expect_local_run "$case_dir" gh-reverify-red "it is completed/failure"
+  pass "a red GitHub re-verification leaves the verdict to a local run"
+}
+
+test_github_reverification_pending_falls_back() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-pending)
+  sed -i 's/\tcompleted\tsuccess$/\tin_progress\t-/' "$case_dir/gh-api/check-runs.tsv"
+  run_record_merge "$case_dir" 162
+  expect_local_run "$case_dir" gh-reverify-pending "it is in_progress/-"
+  pass "a pending GitHub re-verification leaves the verdict to a local run"
+}
+
+test_github_reverification_on_an_older_head_falls_back() {
+  local case_dir main
+  case_dir=$(github_case gh-reverify-old-head)
+  main=$(git -C "$case_dir/project" rev-parse main)
+  sed -i "s/\t[0-9a-f]\{40\}\tcompleted/\t$main\tcompleted/" "$case_dir/gh-api/check-runs.tsv"
+  run_record_merge "$case_dir" 163
+  expect_local_run "$case_dir" gh-reverify-old-head "it is completed/success on head $main"
+  pass "a GitHub re-verification of an older head leaves the verdict to a local run"
+}
+
+test_github_reverification_on_an_older_base_falls_back() {
+  local case_dir older
+  case_dir=$(github_case gh-reverify-old-base)
+  older=$(git -C "$case_dir/project" rev-parse main)
+  printf 'base moves\n' > "$case_dir/project/BASE.md"
+  git -C "$case_dir/project" add BASE.md
+  git -C "$case_dir/project" commit -qm 'base moves on'
+  git -C "$case_dir/wt" merge -q --no-edit main
+  add_github_reverify "$case_dir"
+  sed -i "s/ base [0-9a-f]\{40\} / base $older /" "$case_dir/gh-api/job.log"
+  run_record_merge "$case_dir" 164
+  expect_local_run "$case_dir" gh-reverify-old-base "it ran against base $older"
+  pass "a GitHub re-verification against an older base leaves the verdict to a local run"
+}
+
+test_github_reverification_with_an_unreadable_base_falls_back() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-no-log)
+  touch "$case_dir/gh-api/job.log.fail"
+  run_record_merge "$case_dir" 165
+  expect_local_run "$case_dir" gh-reverify-no-log "the log of job 777 could not be read"
+  case_dir=$(github_case gh-reverify-no-base-line)
+  grep -v ' base [0-9a-f]\{40\} ' "$case_dir/gh-api/job.log" > "$case_dir/gh-api/job.log.new"
+  mv "$case_dir/gh-api/job.log.new" "$case_dir/gh-api/job.log"
+  run_record_merge "$case_dir" 166
+  expect_local_run "$case_dir" gh-reverify-no-base-line "the log of job 777 does not name exactly one base"
+  pass "a GitHub re-verification whose base cannot be proved leaves the verdict to a local run"
+}
+
+test_github_reverification_look_alikes_fall_back() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-other-app)
+  sed -i 's/\tgithub-actions\t/\tsome-app\t/' "$case_dir/gh-api/check-runs.tsv"
+  run_record_merge "$case_dir" 167
+  expect_local_run "$case_dir" gh-reverify-other-app "GitHub Actions reports 0 such check run(s)"
+  case_dir=$(github_case gh-reverify-posted)
+  touch "$case_dir/gh-api/job.tsv.fail"
+  run_record_merge "$case_dir" 168
+  expect_local_run "$case_dir" gh-reverify-posted "check run 777 is not a passed Actions job"
+  case_dir=$(github_case gh-reverify-other-workflow)
+  sed -i 's#^\.github/workflows/reverify-base\.yml#.github/workflows/other.yml#' "$case_dir/gh-api/run.tsv"
+  run_record_merge "$case_dir" 169
+  expect_local_run "$case_dir" gh-reverify-other-workflow "job 777 did not come from this repository's own"
+  pass "a check of that name from anything but the repository's own workflow job leaves the verdict to a local run"
+}
+
+test_github_reverification_waiver_report_falls_back() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-waived)
+  sed -i 's/ reverify: verified$/ reverify: waived/' "$case_dir/gh-api/job.log"
+  run_record_merge "$case_dir" 170
+  expect_local_run "$case_dir" gh-reverify-waived "its log reports 'waived' rather than one verified verdict"
+  pass "a GitHub check that reported a waiver instead of a verdict leaves the verdict to a local run"
+}
+
+test_no_mistakes_record_is_read_before_github_reverification() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-record-first)
+  add_main_tests_record "$case_dir" failing yes
+  run_record_merge "$case_dir" 171
+  expect_code 0 "$RECORD_MERGE_RC" "gh-reverify-record-first: the matching record must let the merge land"
+  assert_grep 'used the no-mistakes record' "$case_dir/stderr" "gh-reverify-record-first: the record must be the evidence used"
+  [ ! -e "$case_dir/gh-api.log" ] || fail "gh-reverify-record-first: GitHub's check must not have been asked"
+  pass "no-mistakes' record is used before GitHub's re-verification check is asked"
+}
+
+test_github_reverification_is_not_asked_when_the_tests_must_rerun_in_full() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-no-pr-ci)
+  enable_no_pr_ci "$case_dir"
+  run_record_merge "$case_dir" 172
+  expect_local_run "$case_dir" gh-reverify-no-pr-ci "not consulted, because the base's tests must be re-run in full here"
+  pass "GitHub's check is not taken when the local run would re-run main's tests in full"
+}
+
+test_a_moved_base_refuses_before_any_test_evidence_is_read() {
+  local case_dir
+  case_dir=$(github_case gh-reverify-stale)
+  printf 'base moves\n' > "$case_dir/project/BASE.md"
+  git -C "$case_dir/project" add BASE.md
+  git -C "$case_dir/project" commit -qm 'base moves on'
+  run_record_merge "$case_dir" 173
+  expect_code 1 "$RECORD_MERGE_RC" "gh-reverify-stale: a head behind its base must refuse"
+  assert_grep 'fm-pr-merge-refusal: up-to-date' "$case_dir/stderr" "gh-reverify-stale: the up-to-date gate must be what refused"
+  [ ! -e "$case_dir/gh-api.log" ] || fail "gh-reverify-stale: GitHub's check was read before the up-to-date refusal"
+  assert_no_grep 'X behaves' "$case_dir/stdout" "gh-reverify-stale: a test ran before the up-to-date refusal"
+  pass "a moved base refuses before any test evidence is read or any test is run"
+}
+
 if command -v sqlite3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   test_open_review_question_refuses_the_merge
   test_answered_review_question_merges_normally
@@ -3514,3 +3893,22 @@ else
   printf 'ok - skipped the open-review-question gate cases (sqlite3 or jq absent)\n'
 fi
 
+test_merge_relies_on_a_matching_main_test_record
+test_merge_refuses_a_failing_old_test_with_no_override
+test_merge_never_accepts_a_record_for_another_head
+test_merge_never_accepts_a_record_for_another_base
+test_merge_without_a_record_behaves_as_before
+test_merge_relies_on_github_reverification
+test_github_reverification_red_falls_back
+test_github_reverification_pending_falls_back
+test_github_reverification_on_an_older_head_falls_back
+test_github_reverification_on_an_older_base_falls_back
+test_github_reverification_with_an_unreadable_base_falls_back
+test_github_reverification_look_alikes_fall_back
+test_github_reverification_waiver_report_falls_back
+test_no_mistakes_record_is_read_before_github_reverification
+test_github_reverification_is_not_asked_when_the_tests_must_rerun_in_full
+test_a_moved_base_refuses_before_any_test_evidence_is_read
+test_github_reverification_is_not_used_when_the_pr_edits_its_workflow
+test_github_reverification_is_not_used_when_the_pr_edits_a_script_its_job_runs
+test_github_reverification_is_used_when_the_pr_edits_only_other_scripts

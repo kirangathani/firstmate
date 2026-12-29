@@ -86,3 +86,18 @@ It is composed because no real intent-step gate has been captured yet; the insta
 [F] `axi-status-parked-branch-sync.toon` is `axi-status-parked.toon` with a `head_sha:` line and that same `branch_sync:` block inserted before `gate:`, which is where the real status read after that refusal printed it.
 Every identifier is replaced: the branch is this suite's fixture task, the run id is `axi-status-parked.toon`'s, the remote URL is a placeholder, and the heads are the `@LOCAL@`, `@SUBMITTED@`, `@CURRENT@` and `@CURRENT8@` tokens that `tests/fm-nm-attach.test.sh`'s `refusal_case` fills from each case's own throwaway repository.
 The captured project's content and findings are private and are not copied here.
+
+## A run stopped on main's old tests alone
+
+`axi-status-old-main-tests-only.toon` is `axi-status-failed.toon` with its test step failed and its terminal fields replaced, for `bin/fm-nm-attach.sh`'s handling of the `OLD_MAIN_TESTS_ONLY` outcome.
+It is composed because no run on this machine has stopped that way: the outcome arrived with no-mistakes v1.85.2-25-g33677d6d (PR 23), installed 2026-12-29.
+
+| Composed part | Source |
+| --- | --- |
+| `outcome: OLD_MAIN_TESTS_ONLY` on a failed run, and the `old_main_tests` and `help` fields after `error:` | [F] `33677d6d:internal/cli/axi_drive.go` `outcomeForRun` and `33677d6d:internal/cli/axi_query.go` line 115, which appends `oldMainTestsFields` after `outcome` and `error` |
+| the `old_main_tests` columns `file,name,status,main_blob` | [F] `33677d6d:internal/cli/axi_main_tests.go` `oldMainTestRow` |
+| the five `help` strings | [F] `33677d6d:internal/maintests/maintests.go` `Protocol()`, copied verbatim |
+| the inline quoted form of a `help[N]:` array | [F] a real `axi run` capture from v1.85.2-11-ged1a908, line 25 of an ELN drive capture from 2026-11-26 |
+| the test row's file and name | [F] the override example in `33677d6d:docs/src/content/docs/concepts/main-tests.md` |
+
+The handling under test copies the `old_main_tests` and `help` blocks verbatim, so it does not depend on the quoting inside them.

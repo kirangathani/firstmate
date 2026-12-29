@@ -2565,3 +2565,117 @@ ls_row() { jq -r --arg id "$1" '.agents[] | select(.id == $id)
 [ "$(ls_row ls-notime-done)" = "false|null|" ] || fail "with no grant time a finished run was not history: $(ls_row ls-notime-done)"
 [ "$(ls_row ls-notime-live)" = "true|1|" ] || fail "with no grant time a live run was not drawn as today: $(ls_row ls-notime-live)"
 pass "a local skip granted after a run makes it history, drawn as its stages skipped, and a newer or live run is drawn as a run"
+
+# --- the captain's approved picture for a skip that follows earlier runs ------
+#
+# One test, end to end, built from ELN's Bureaucrat as it stood on 2026-12-29:
+# ten earlier runs, the last failed at review with "daemon shutting down", a
+# local testing skip granted after it, a new commit pushed by hand, and 5 of 8
+# GitHub checks finished. The collector's document is drawn by the real viewer
+# and every box is checked against the picture the captain approved.
+BC="$TMP_ROOT/bureaucrat"
+BC_ID=eln-bureaucrat-integration
+mkdir -p "$BC/home/state" "$BC/bin"
+git -C "$CU_PROJECT" worktree add -q -b "fm/$BC_ID" "$CU/wt-$BC_ID" origin/main
+git -C "$CU/wt-$BC_ID" commit -q --allow-empty -m "work pushed by hand after the skip"
+git -C "$CU/wt-$BC_ID" push -q origin "fm/$BC_ID"
+BC_HEAD=$(git -C "$CU/wt-$BC_ID" rev-parse HEAD)
+{
+  printf '%s\n' "CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+    default_branch TEXT DEFAULT 'main', created_at INTEGER);
+  CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+    status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+    updated_at INTEGER, worktree_dir TEXT);
+  CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+    status TEXT, exit_code INTEGER, duration_ms INTEGER);
+  INSERT INTO repos VALUES ('r1','$CU_PROJECT','u',NULL,'main',1);"
+  for n in 1 2 3 4 5 6 7 8 9; do
+    printf "INSERT INTO runs VALUES ('RUN%02d','r1','fm/%s','h','b','failed',NULL,'step test failed',NULL,%d,%d,NULL);\n" \
+      "$n" "$BC_ID" "$((n * 100))" "$((n * 100 + 50))"
+  done
+  printf "INSERT INTO runs VALUES ('RUN10','r1','fm/%s','h','b','failed',NULL,'daemon shutting down',NULL,1000,1050,NULL);\n" "$BC_ID"
+  o=0
+  for step in intent:completed rebase:completed lint:completed test:completed review:failed \
+              screenshots:pending document:pending push:pending pr:pending ci:pending; do
+    o=$((o + 1))
+    printf "INSERT INTO step_results VALUES ('s%d','RUN10','%s',%d,'%s',NULL,60000);\n" "$o" "${step%%:*}" "$o" "${step#*:}"
+  done
+} | sqlite3 "$BC/db.sqlite"
+fm_write_meta "$BC/home/state/$BC_ID.meta" kind=ship mode=no-mistakes "project=$CU_PROJECT" \
+  "worktree=$CU/wt-$BC_ID" "window=fm:$BC_ID" "spawned_at=$(( $(date +%s) - 5400 ))" harness=claude model=claude-sonnet-5-5 effort=medium \
+  local_skip=on local_skip_granted_at=2000 "pr=https://github.com/kirangathani/eln/pull/141"
+jq -n --arg p "$CU_PROJECT" --arg h "$BC/home" --arg wt "$CU/wt-$BC_ID" --arg id "$BC_ID" '{tasks: [{
+  id: $id, kind: "ship", mode: "no-mistakes", project: $p,
+  paths: {worktree: {path: $wt}, meta: {path: ($h + "/state/" + $id + ".meta"), present: true}},
+  endpoint: {target: ("fm:" + $id), exists: true},
+  pr: {url: "https://github.com/kirangathani/eln/pull/141"}}]}' > "$BC/fleet.json"
+# GitHub as `gh pr view` reports it: 5 of 8 checks finished, on the new head.
+jq -n --arg head "$BC_HEAD" --arg id "$BC_ID" '{
+  statusCheckRollup: ([range(5) | {__typename: "CheckRun", workflowName: "CI", name: "job \(.)",
+      status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-29T09:00:00Z"}]
+    + [range(5; 8) | {__typename: "CheckRun", workflowName: "CI", name: "job \(.)",
+      status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-29T09:00:00Z"}]),
+  headRefOid: $head, headRefName: ("fm/" + $id),
+  headRepository: {nameWithOwner: "kirangathani/eln"}, createdAt: "2026-12-28T09:00:00Z", state: "OPEN"}' \
+  > "$BC/rollup.json"
+printf '#!/usr/bin/env bash\ncat %q\n' "$BC/rollup.json" > "$BC/bin/gh"
+chmod +x "$BC/bin/gh"
+PATH="$BC/bin:$FAKEBIN:$PATH" FM_HOME="$BC/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$BC/db.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$BC/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" > "$BC/out.json" 2>"$BC/err.txt" || fail "the Bureaucrat snapshot failed: $(cat "$BC/err.txt")"
+cat > "$BC/picture.mjs" <<'JS'
+const m = await import(process.argv[2]);
+const snap = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[3], "utf8"));
+const a = snap.agents[0];
+const specs = m.rowSteps(a);
+const raw = m.render(snap, { rows: 60, cols: 200, sel: -1, cell: -1 });
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+const frame = raw.map(plain);
+const head = frame.findIndex((l) => l.includes(a.id));
+// Each cell where this frame drew it: a wide terminal widens the boxes.
+const spans = m.cellSpans(snap, 200, a);
+const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
+const paint = (i) => {
+  const out = new Set();
+  const line = raw[head + 2];
+  let cur = "", col = 0;
+  for (let k = 0; k < line.length;) {
+    const mm = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
+    if (mm) { cur = mm[1] === "0" ? "" : mm[1]; k += mm[0].length; continue; }
+    const ch = line[k++];
+    if (col >= spans[i][0] && col < spans[i][0] + spans[i][1] && ch !== " " && cur) out.add(cur);
+    col++;
+  }
+  return [...out].sort().join(" ");
+};
+const NAMES = { 94: "blue", 92: "green", 97: "white", 93: "yellow", 95: "magenta", 2: "dim" };
+let bad = 0;
+const say = (msg) => { console.error(msg); bad++; };
+const at = (k) => specs.findIndex((s) => s.key === k);
+for (const k of ["intent", "rebase", "lint", "test", "review", "screenshots", "document"]) {
+  const i = at(k);
+  if (i < 0) { say(`${k} is not drawn`); continue; }
+  if (paint(i) !== "94") say(`${k} is not blue alone: ${paint(i)}`);
+  if (cell(4, i) !== "skipped") say(`${k} reads "${cell(4, i)}", want skipped`);
+  for (const r of [5, 6, 7, 8]) if (cell(r, i) !== "") say(`${k} carries "${cell(r, i)}" under skipped`);
+}
+const pr = at("pr");
+if (paint(pr) !== "92") say(`push+PR is not green: ${paint(pr)}`);
+if (cell(4, pr) !== "by hand" || cell(6, pr) !== "crewmate") say(`push+PR reads "${cell(4, pr)}" / "${cell(6, pr)}"`);
+const CI = specs.length, PRE = specs.length + 1;
+if (cell(4, CI) !== "5/8 running") say(`GITHUB CI reads "${cell(4, CI)}"`);
+// Running is the white box a live cell wears, with its band.
+if (!paint(CI).split(" ").includes("97")) say(`GITHUB CI is not running: ${paint(CI)}`);
+if (cell(4, PRE) === "your word") say("pre-merge asks for the word");
+const h = frame[head];
+for (const word of ["Run #", "run failed", "daemon shutting down"]) if (h.includes(word)) say(`the header says "${word}": ${h}`);
+if (bad) process.exit(1);
+// The rendered picture, for the PR description, with each box's colour named.
+console.log([frame[0], ...frame.slice(head, head + 11)].map((l) => l.replace(/[ \t]+$/, "")).join("\n"));
+console.log(spans.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
+JS
+node "$BC/picture.mjs" "$ROOT/bin/fm-flow-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
+  fail "the Bureaucrat picture is not the one the captain approved:
+$(cat "$BC/picture.txt")"
+[ -z "${FM_BUREAUCRAT_PICTURE:-}" ] || cp "$BC/picture.txt" "$FM_BUREAUCRAT_PICTURE"
+pass "a local skip after ten runs draws the captain's approved picture: every no-mistakes stage blue and skipped, push+PR by hand, CI running, no old run"

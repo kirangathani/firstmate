@@ -87,6 +87,25 @@
 # it holds the head of the queue NO branch is NEXT: every behind branch is
 # PARKED behind it, nothing blocks, and nobody is steered until it lands.
 #
+# NEVER NEXT: HELD, OR WITHOUT A WORKER. A task held in the backlog, or whose
+# worker is not running, is not going to land, so it is never NEXT and never
+# holds the head of its project's queue: the branch behind it is NEXT instead. It
+# stays visible as `PARKED BASE:` naming why, and blocks nothing. Before this,
+# nm-upstream-port-test-gate-g2, held by the captain since 2026-09-29 with its
+# worker gone, was named next to land after every no-mistakes merge and its
+# alarm blocked a turn end each time.
+#   - Held is the backlog's own answer, `held: yes` from
+#     `tasks-axi show <id> --file $FM_HOME/data/backlog.md`.
+#   - No worker is bin/fm-backend.sh's fm_backend_agent_alive reading `dead`,
+#     the same probe bin/fm-merge-green.sh steers by. It is read only when the
+#     endpoint's label is pinned (fm_backend_expected_label_of_meta), because an
+#     unpinned gone tmux window can resolve to a neighbour's.
+#   - Any read that cannot be made - no tasks-axi, an item the backlog does not
+#     hold, no endpoint, an unpinned label, an `alive` or `unknown` verdict -
+#     leaves the task in the queue exactly as before.
+#   - Both are read only when something is behind, so a turn end with nothing
+#     behind pays neither.
+#
 # ACKNOWLEDGEMENT. A finding is silenced by `--ack <id>`, which records the
 # finding's situation key in state/<id>.stale-base-ack. The key embeds the base
 # commit, so the same finding stays quiet while firstmate's steer is in flight
@@ -141,6 +160,11 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # reported (bin/fm-monitor.sh, bin/fm-bootstrap.sh, the fleet view), not here.
 # shellcheck source=bin/fm-ack-lib.sh
 . "$SCRIPT_DIR/fm-ack-lib.sh"
+
+# fm_backend_agent_alive(), fm_backend_expected_label_of_meta() - the one owner
+# of whether a task's worker is running (see "NEVER NEXT" above).
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
 
 TAB=$'\t'
 # A project path can never equal this, so the first task always opens a group.
@@ -556,11 +580,50 @@ fi
 # and level alike - so a branch that has already caught up and is waiting to
 # land keeps the head it holds. When it does, no branch is NEXT.
 
+# sidelined <id>: 0, with SIDELINED_WHY set, when the task is held in the
+# backlog or its worker is not running (contract in the header, "NEVER NEXT").
+# 1 when neither is established, including when a read cannot be made.
+SIDELINED_WHY=
+sidelined() {  # <task-id>
+  local id=$1 meta=$STATE/$1.meta show backend target label verdict
+  SIDELINED_WHY=
+  if command -v tasks-axi >/dev/null 2>&1 \
+    && show=$(tasks-axi show "$id" --file "$FM_HOME/data/backlog.md" 2>/dev/null) \
+    && [ "$(printf '%s\n' "$show" | sed -n 's/^  held: //p' | head -1)" = yes ]; then
+    SIDELINED_WHY="it is held in the backlog"
+    return 0
+  fi
+  target=$(fm_backend_target_of_meta "$meta")
+  label=$(fm_backend_expected_label_of_meta "$meta" "$id")
+  [ -n "$target" ] && [ -n "$label" ] || return 1
+  backend=$(fm_backend_of_meta "$meta")
+  verdict=$(fm_backend_agent_alive "$backend" "$target" "$label" 2>/dev/null) || return 1
+  [ "$verdict" = dead ] || return 1
+  SIDELINED_WHY="it has no live worker"
+}
+
+# One `<task-id><TAB><why>` line per sidelined task, read only when a branch is
+# behind, since only then does the queue decide anything.
+SIDELINED=
+if printf '%s\n' "$RECORDS" | grep -q "^behind$TAB"; then
+  while IFS=$TAB read -r s_status s_id _s_rest; do
+    case "$s_status" in behind|level) ;; *) continue ;; esac
+    if sidelined "$s_id"; then
+      SIDELINED="$SIDELINED$s_id$TAB$SIDELINED_WHY"$'\n'
+    fi
+  done <<< "$RECORDS"
+fi
+
+sidelined_why() {  # <task-id> -> the reason, or nothing
+  printf '%s' "$SIDELINED" | awk -F'\t' -v i="$1" '$1 == i { print $2; exit }'
+}
+
 # One `<project><TAB><task-id><TAB><behind|level>` line per project that has a
 # branch in the queue, naming that project's head and what state it is in.
 QUEUE_HEADS=$(
   while IFS=$TAB read -r q_status q_id _q_key q_proj _q_rest; do
     case "$q_status" in behind|level) ;; *) continue ;; esac
+    [ -z "$(sidelined_why "$q_id")" ] || continue
     printf '%s\t%s\t%s\t%s\n' "$q_proj" "$(fm_landing_queue_key "$STATE" "$q_id")" "$q_id" "$q_status"
   done <<< "$RECORDS" | sort -t"$TAB" -k1,1 -k2,2 -k3,3 \
     | awk -F'\t' '!seen[$1]++ { print $1 "\t" $3 "\t" $4 }'
@@ -586,7 +649,11 @@ while IFS=$TAB read -r status id key f4 label branch default behind_by; do
     gap="behind origin/$default"
     [ -z "$behind_by" ] || gap="$behind_by commit(s) behind origin/$default"
     IFS=$TAB read -r head_id head_state <<< "$(head_of_project "$f4")"
-    if [ "$head_state" = behind ] && [ "$head_id" = "$id" ]; then
+    why=$(sidelined_why "$id")
+    if [ -n "$why" ]; then
+      marker='PARKED BASE'
+      text="$id ($label) is on $branch, $gap - not next to land, because $why; it merges the base forward once it is next, so nothing is owed here now"
+    elif [ "$head_state" = behind ] && [ "$head_id" = "$id" ]; then
       text="$id ($label) is on $branch, $gap - every CI result on it was measured against a base that no longer exists; merge origin/$default into $branch and re-verify"
     elif [ "$head_state" = level ]; then
       marker='PARKED BASE'
