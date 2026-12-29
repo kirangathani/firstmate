@@ -106,8 +106,10 @@ An over-tall frame does the same thing by scrolling the whole terminal.
 
 `render()` therefore guarantees two invariants, asserted directly in `tests/fm-flow-tui.test.sh` across a sweep of sizes:
 
-- no line is wider than `cols`;
+- no line reaches the terminal's last column, so no line is wider than `cols - 1`;
 - no frame is taller than `rows`.
+
+The last column is left empty at every width because Windows Terminal partly hides it: a frame that filled it cut the right border off the pre-merge boxes at 255 columns (the captain, 2026-12-29).
 
 Width is recovered without ever cutting a box in half, in this order:
 

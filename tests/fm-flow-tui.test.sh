@@ -1321,10 +1321,11 @@ pass "a running step and a parked one each state how long they have been so"
 tallyline=$(printf '%s\n' "$bothout" | grep -o 'CI 11 checks:.*pending' | head -1)
 [ -n "$tallyline" ] || fail "no tally line to size this from"
 # The floor is the tally's own length plus the two-column indent plus the one
-# column clip() spends on the ellipsis that marks a cut. Narrower than that and
+# column clip() spends on the ellipsis that marks a cut, plus the terminal's
+# last column, which the frame always leaves empty. Narrower than that and
 # the line is visibly shortened like any other over-wide line, on a terminal
 # whose stage window is already truncated and says so in the header.
-for cols in $(( ${#tallyline} + 3 )) 100 110 120 130 150 200; do
+for cols in $(( ${#tallyline} + 4 )) 100 110 120 130 150 200; do
   got=$(render "$(snap "[$(agent_with sk6 '[]' "$BOTHSKIP")]")" --cols "$cols" |
     sed 's/\x1b\[[0-9;]*m//g' | grep -o 'CI 11 checks:[^·]*' | head -1)
   case $got in
@@ -2617,10 +2618,17 @@ const SHORT = "intent rebase review test document lint push pr ci".split(" ");
 const a1 = agent("long-a1", "/p/eln", LONG), a2 = agent("short-a2", "/p/fm", SHORT);
 const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
 const boxRows = (f, id) => { const h = f.findIndex((l) => l.includes(` ${id}`)); return f.slice(h + 1, h + 6); };
-for (const cols of [80, 120, 143, 200, 300]) {
+for (const cols of [80, 120, 143, 200, 255, 300]) {
   const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
   const f = raw.map(plain);
-  if (f.some((l) => l.length > cols)) say(`${cols}: a line is wider than the terminal`);
+  // The terminal's last column stays empty at every width: Windows Terminal
+  // partly hides it, which cut the pre-merge boxes' right border at 255.
+  if (f.some((l) => l.length > cols - 1)) say(`${cols}: a line reaches the terminal's last column`);
+  for (const a of [a1, a2]) {
+    const pre = cellSpans(snap, cols, a).at(-1);
+    const h = f.findIndex((l) => l.includes(` ${a.id}`));
+    if (pre && f[h + 1][pre[0] + pre[1] - 1] !== "┐") say(`${cols}: ${a.id}'s pre-merge box lost its right border`);
+  }
   const sz = T.frameRow(snap, cols, a1);
   // The two rows' boxes sit in the same columns, the short row's ending early.
   const s1 = cellSpans(snap, cols, a1).filter(Boolean), s2 = cellSpans(snap, cols, a2).filter(Boolean);

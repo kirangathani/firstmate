@@ -2300,11 +2300,17 @@ const sizesFor = (snap, cols) => frameSizes(groupByRepo(snap.agents ?? []), cols
 
 // `opts.crowsnest` is the style crowsnestStyle() or loadCrowsnest() returned;
 // absent, the frame is drawn by-status in the theme purple.
+//
+// The frame never draws in the terminal's last column: Windows Terminal partly
+// hides it, which cut the right border off the pre-merge boxes at 255 columns
+// (the captain, 2026-12-29). usable() is that one column less, everywhere.
+const usable = (cols) => Math.max(1, Math.floor(cols) - 1);
 export function render(snap, opts) {
   const style = opts.crowsnest ?? crowsnestStyle(undefined);
+  const cols = usable(opts.cols);
   return withStyle(style, () => {
-    const z = sizesFor(snap, opts.cols);
-    return withSizes(z, () => drawFrame(snap, { ...opts, maxGap: z.gap, styleError: style.error }));
+    const z = sizesFor(snap, cols);
+    return withSizes(z, () => drawFrame(snap, { ...opts, cols, maxGap: z.gap, styleError: style.error }));
   });
 }
 
@@ -2325,7 +2331,8 @@ export function cellSpans(snap, cols, agent, focus = 0) {
 
 // One agent's row shape and layout as render() draws it on this frame, so a
 // test addresses a cell by the frame's own widths rather than the base ones.
-export function frameRow(snap, cols, agent, focus = 0) {
+export function frameRow(snap, termCols, agent, focus = 0) {
+  const cols = usable(termCols);
   const z = sizesFor(snap, cols);
   return withSizes(z, () => {
     const shape = rowShape(agent);
