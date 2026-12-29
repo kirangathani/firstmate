@@ -2303,7 +2303,6 @@ function drawFrame(snap, opts) {
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
       : compactBlock(a, n + 1, selected, hint);
     out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
-    out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
   });
 
   out.push(rule);
