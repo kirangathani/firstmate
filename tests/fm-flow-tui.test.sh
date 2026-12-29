@@ -127,8 +127,10 @@ for status in awaiting_approval completed failed fix_review fixing pending runni
   out=$(render "$(snap "[$(agent_with s1 "$(steps_all "$status")")]")")
   [ -n "$out" ] || fail "status $status rendered nothing"
   case $status in
+    # A live box carries the band's mark on its own border, because the word
+    # `running` that used to sit under it is gone (2026-12-29).
     running|fixing)
-      assert_contains "$out" "running" "status $status did not render as live" ;;
+      assert_contains "$out" "▶" "status $status did not render as live" ;;
     awaiting_approval|fix_review)
       assert_contains "$out" "parked" "status $status did not render as waiting" ;;
     failed)
@@ -158,9 +160,9 @@ pass "an unrecognised status renders as unknown rather than pending"
 
 live=$(render "$(snap "[$(agent_with live1 "$(steps_all running)")]")")
 dead=$(render "$(snap "[$(agent_with dead1 "$(steps_all running)" '{"endpoint_alive":false}')]")")
-assert_contains "$live" "running" "a live running step lost its label"
+assert_contains "$live" "▶" "a live running step lost its mark"
 assert_contains "$dead" "worker gone" "a dead worker was not marked"
-assert_not_contains "$dead" "running" "a dead worker still claimed to be running"
+assert_not_contains "$dead" "▶" "a dead worker still claimed to be running"
 [ "$live" != "$dead" ] || fail "dead and live workers rendered identically"
 pass "a run whose worker is gone is not drawn as live"
 
@@ -1013,9 +1015,9 @@ got=$(skip_predicates "$RAN_AGENT")
 frame=$(render "$(snap "[$RAN_AGENT]")" | sed 's/\x1b\[[0-9;]*m//g')
 assert_not_contains "$frame" "by hand" \
   "a PR the pipeline opened was reported as a hand-run delivery"
-# `fixing` is a LIVE step, so its box reads `running`. Under the override every
-# one of these stages would read `skipped` and no stage would be running at all.
-assert_contains "$frame" "running" \
+# `fixing` is a LIVE step, so its box carries the band's mark. Under the
+# override every one of these stages would read `skipped` and none would be live.
+assert_contains "$frame" "▶" \
   "the review stage its own run reports as live was not drawn"
 pass "stages a real pipeline run reports are drawn, not overridden by a record that denies the run"
 
@@ -1119,12 +1121,12 @@ const withSkips = (skips) => ({
 // NOT skipped and why the CI cell beside it carries real checks.
 // `building` is not a pipeline stage and no flag removes it: the worker still
 // implements the change by hand, and under local_skip there is never a run to
-// end that phase, so it stays running. Drawing it as skipped would say the
-// work itself did not happen.
+// end that phase, so it stays running and states its elapsed. Drawing it as
+// skipped would say the work itself did not happen.
 const localCells = timerCells(withSkips({ local: true, ci: false }));
 STEPS.forEach((s, i) => {
   const want = s.key === "building"
-    ? "running"
+    ? "1m00s"
     : LOCAL_SKIP_STAGES.has(s.key) ? "skipped" : "by hand";
   if (localCells[i] !== want) {
     say(`local skip: stage ${s.key} reads "${localCells[i]}", want "${want}"`);

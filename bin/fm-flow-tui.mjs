@@ -833,25 +833,26 @@ function activeMs(agent, spec) {
 // and filled in to match for the rest:
 //   building     crewmate, on the worker's own recorded model and effort
 //   intent       intent-controller
-//   merge        code, or crewmate while it is parked for the worker to
-//                resolve a conflict
+//   merge        crewmate, conflict or not, with no model under it
 //   lint, test   code
 //   review       reviewer when one agent reviews, reviewer-council when
-//                several do; reviewer, dimmed, until the run records which
+//                several do, as the run's own records say; reviewing, with
+//                no model, while they do not say which
 //   screenshots  ui-checker
 //   docs         docs-controller
 //   push+PR      pr-writer
 //   GITHUB CI    GitHub (drawn by ciBox)
-// A stage this view does not know is `agent`. `code` and `GitHub` have no model
-// or effort. A no-mistakes agent's model comes from that run's
-// agent_invocations records (`agent.invocations`), else, for a stage still
-// running, from the transcript attribution in `active_steps`, which is also the
-// only real record of such an agent's effort; never from a guess, so an agent
-// stage with neither shows a dash for its model and no effort. A stage that has
-// not run yet names who will run it, dimmed, with no model; a skipped stage
-// names nobody, because its time line already says `skipped`.
+// A stage this view does not know is `agent`. `code`, `GitHub` and merge have
+// no model or effort. A no-mistakes agent's model, effort and review mode come
+// from the run's own records as the collector read them (`agent.stage_agents`:
+// its step_agents table, else its finished agent_invocations), else, for a
+// stage still running, from the transcript attribution in `active_steps`;
+// never from a guess, so an agent stage with none shows a dash for its model
+// and no effort. A stage that has not run yet names who will run it, dimmed,
+// with no model; a skipped stage names nobody, because its time line already
+// says `skipped`.
 const STAGE_WHO = new Map([
-  ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "code"],
+  ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "crewmate"],
   ["lint", "code"], ["test", "code"], ["review", "reviewer"],
   ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "pr-writer"],
 ]);
@@ -865,27 +866,25 @@ export function stageWho(agent, spec, state) {
   const none = { who: "", model: "", effort: "", later: false };
   if (state === "skipped") return none;
   const later = state === "pending";
-  const inv = agent?.invocations ?? {};
+  const rec = agent?.stage_agents ?? {};
   const keys = spec.folds ?? [spec.key];
-  let who = STAGE_WHO.get(spec.key) ?? "agent";
-  if (spec.key === "rebase" && state === "waiting") who = "crewmate";
-  let known = true;
-  if (spec.key === "review") {
-    const n = inv.review?.count;
-    if (Number.isInteger(n) && n > 1) who = "reviewer-council";
-    else if (!Number.isInteger(n)) known = false;
-  }
+  const who = STAGE_WHO.get(spec.key) ?? "agent";
   if (later) return { who, model: "", effort: "", later: true };
-  if (who === "code") return { who, model: "", effort: "", later: false };
-  if (who === "crewmate") {
+  if (who === "code" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
+  if (spec.key === "building") {
     const w = agent?.worker ?? {};
     return { who, model: modelShort(w.model), effort: effortShort(w.effort), later: false };
   }
-  const recorded = keys.map((k) => inv[k]?.model).find((m) => typeof m === "string" && m !== "");
+  if (spec.key === "review") {
+    const mode = rec.review?.mode;
+    if (mode !== "single" && mode !== "council") return { who: "reviewing", model: "", effort: "", later: false };
+  }
+  const named = mode => (spec.key === "review" ? (mode === "council" ? "reviewer-council" : "reviewer") : who);
+  const pick = (f) => keys.map((k) => rec[k]?.[f]).find((v) => typeof v === "string" && v !== "");
   const live = stepModel(agent, spec);
-  const model = recorded || (live && live.model) || "";
-  const effort = live && live.effort ? String(live.effort) : "";
-  return { who, model: modelShort(model), effort, later: !known };
+  const model = pick("model") || (live && live.model) || "";
+  const effort = pick("effort") || (live && live.effort ? String(live.effort) : "");
+  return { who: named(rec.review?.mode), model: modelShort(model), effort, later: false };
 }
 
 // The three under-rows as [text, painter] pairs. Cyan for who and model and dim

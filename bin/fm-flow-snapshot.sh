@@ -213,7 +213,7 @@ run_bounded() {  # <seconds> <command...>
 RUN_INDEX_COLS=''
 run_index_has() {  # <column> -> 0 when the runs table has it
   if [ -z "$RUN_INDEX_COLS" ]; then
-    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|agent_invocations' FROM sqlite_master WHERE type = 'table' AND name = 'agent_invocations';" 2>/dev/null |
+    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|' || name FROM sqlite_master WHERE type = 'table' AND name IN ('agent_invocations', 'step_agents');" 2>/dev/null |
       cut -d'|' -f2 | tr '\n' ' ') "
   fi
   case "$RUN_INDEX_COLS" in
@@ -223,8 +223,8 @@ run_index_has() {  # <column> -> 0 when the runs table has it
 }
 
 # Whether the database has the agent_invocations table, which an older daemon's
-# does not. The column probe above answers it in the same read: it lists the
-# table as a token beside the runs columns.
+# does not. The column probe above answers it, and step_agents, in the same
+# read: it lists each table as a token beside the runs columns.
 run_index_has_invocations() { run_index_has agent_invocations; }
 
 run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<invocations>|<error>" or empty
@@ -255,21 +255,34 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
   if run_index_has worktree_dir; then
     wt_col="COALESCE(r.worktree_dir, '')"
   fi
-  # Which model each of the run's own agents ran on, and how many reviewers it
-  # used, from its agent_invocations records, in this same statement so the
-  # refresh starts no new process: `<step>=<model>=<reviewers>` per step,
-  # `;`-separated. The model is the step's latest invocation's (SQLite takes a
-  # bare column from the row MAX() picked). Reviewers are the first round's
-  # review-assignment agents when the run used a council, else 1 for a single
-  # review agent, else empty.
-  local inv_col="''"
+  # Who each of the run's own agents is, from the daemon's own records, in this
+  # same statement so the refresh starts no new process: `<step>=<model>=<mode>=<effort>`
+  # per step, `;`-separated, mode being `single` or `council` for a review.
+  # Read in the captain's order (2026-12-29): `step_agents`, written when a
+  # step STARTS, so it answers for a step still running; else the run's
+  # finished `agent_invocations`, whose rows appear only when an agent finishes
+  # - any review-plan or review-assignment row there is a council, a review row
+  # a single reviewer - with the model of the step's latest invocation (SQLite
+  # takes a bare column from the row MAX() picked); else nothing, which the
+  # viewer draws as not yet known. Either table may be absent from an older
+  # daemon's database, which is the next case down, never an error.
+  local inv_col="''" inv_sel="SELECT '' AS step, NULL AS model, '' AS mode WHERE 0"
   if run_index_has_invocations; then
-    inv_col="COALESCE((SELECT group_concat(step_name || '=' || COALESCE(model, '') || '=' || reviewers, ';') FROM (
-        SELECT a.step_name, a.model, MAX(a.started_at),
-               CASE WHEN SUM(a.purpose = 'review-assignment' AND a.round = 1) > 0
-                      THEN SUM(a.purpose = 'review-assignment' AND a.round = 1)
-                    WHEN SUM(a.purpose = 'review') > 0 THEN 1 ELSE '' END AS reviewers
-          FROM agent_invocations a WHERE a.run_id = r.id GROUP BY a.step_name)), '')"
+    inv_sel="SELECT a.step_name AS step, a.model AS model, MAX(a.started_at) AS at,
+               CASE WHEN SUM(a.purpose IN ('review-plan', 'review-assignment')) > 0 THEN 'council'
+                    WHEN SUM(a.purpose = 'review') > 0 THEN 'single' ELSE '' END AS mode
+          FROM agent_invocations a WHERE a.run_id = r.id GROUP BY a.step_name"
+  fi
+  if run_index_has step_agents; then
+    inv_col="COALESCE((SELECT group_concat(n.step || '=' || COALESCE(s.model, i.model, '') || '='
+                 || COALESCE(s.mode, i.mode, '') || '=' || COALESCE(s.effort, ''), ';')
+        FROM (SELECT step_name AS step FROM step_agents WHERE run_id = r.id
+              UNION SELECT step FROM ($inv_sel)) n
+        LEFT JOIN step_agents s ON s.run_id = r.id AND s.step_name = n.step
+        LEFT JOIN ($inv_sel) i ON i.step = n.step), '')"
+  elif run_index_has_invocations; then
+    inv_col="COALESCE((SELECT group_concat(i.step || '=' || COALESCE(i.model, '') || '=' || i.mode || '=', ';')
+        FROM ($inv_sel) i), '')"
   fi
   sqlite3 "file:$NM_DB?mode=ro" \
     "SELECT r.id, r.status, r.updated_at, r.created_at,
@@ -1456,12 +1469,12 @@ agent_json() {  # <task-json>
     ci=$(printf '%s' "$ci" | jq -c --argjson s "$sup" '.superseded = $s')
   fi
 
-  # The run's own agents, by step: `{<step>: {model, count}}`, count being the
-  # number of reviewers and null for every other step.
+  # The run's own agents, by step: `{<step>: {model, mode, effort}}`, each null
+  # where the records name none.
   local invocations
   invocations=$(printf '%s' "$run_inv" | jq -Rc 'split(";") | map(select(. != "") | split("=")
-    | {key: .[0], value: {model: (if (.[1] // "") == "" then null else .[1] end),
-                           count: ((.[2] // "") | tonumber? // null)}}) | from_entries')
+    | {key: .[0], value: ([.[1], .[2], .[3]] | map(if (. // "") == "" then null else . end)
+        | {model: .[0], mode: .[1], effort: .[2]})}) | from_entries')
   [ -n "$invocations" ] || invocations='{}'
   local stale_ok=true catch_up
   wait "$stale_pid" || stale_ok=false
@@ -1519,13 +1532,13 @@ agent_json() {  # <task-json>
     --argjson plan "$plan" \
     --argjson ci "$ci" \
     --argjson catch_up "$catch_up" \
-    --argjson invocations "$invocations" \
+    --argjson stage_agents "$invocations" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
       window:$window, kind:$kind, mode:$mode,
       pipeline:true,
       catch_up:$catch_up,
-      invocations:$invocations,
+      stage_agents:$stage_agents,
       state:null,
       run_number:$run_number,
       endpoint_alive:$endpoint_alive,
