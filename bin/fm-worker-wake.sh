@@ -36,6 +36,8 @@
 #   outcome   `resolved [key=nm-run]: run R passed|checks-passed`
 #   stopped   `needs-decision [key=nm-run]: run R stopped ... (OUTCOME)` for
 #             BASE_MERGE_CONFLICT and OLD_MAIN_TESTS_ONLY, the worker's own
+#   pr-text   `needs-decision [key=nm-pr-text]: run R asks for the PR text ...`,
+#             written while the hold stays attached (bin/fm-nm-attach.sh)
 #   question  a new open question in the run's review conversation
 # A hold's `blocked [key=nm-*]` (failed run, dead daemon, unreported hold) is
 # NOT here: it reaches firstmate through the watcher's blocker route (PR 143),
@@ -53,6 +55,7 @@
 #   elapsed   the exact line, because each one owes its own re-attach
 #   outcome   run and outcome
 #   stopped   run and outcome
+#   pr-text   run and the exact line
 #   question  run and question id
 # `queue` refuses a key the ledger already holds in any state. An entry that is
 # moot by the time it could be typed - a later nm-run line shows the run moved
@@ -181,6 +184,7 @@ TAB=$'\t'
 PREFIX='[crewmate watcher-wake]'
 ATTACH_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-attach.sh'"
 QUESTIONS_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-questions.sh'"
+PR_TEXT_CMD="FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-nm-pr-text.sh'"
 
 id_valid() {
   case "$1" in ''|-*|*..*|*[!A-Za-z0-9._-]*) return 1 ;; esac
@@ -269,6 +273,10 @@ cmd_hold() {  # <id> <status-line>
     run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
     key="stopped:$run:$value"
     text="$PREFIX Your no-mistakes run $run stopped with $value, which is yours to settle. Run $ATTACH_CMD $id --await now: it prints the run's own protocol and what to do."
+  elif [[ $body =~ ^needs-decision\ \[key=nm-pr-text\]:\ run\ ([^ ]+)\ asks\ for\ the\ PR\ text ]]; then
+    run=${BASH_REMATCH[1]}
+    key="prtext:$run:$(checksum "$line")"
+    text="$PREFIX Your no-mistakes run $run asks you for the PR title and description while Document runs, and your hold is still attached. Run $PR_TEXT_CMD $id --show to read the request, then send them from your worktree with $PR_TEXT_CMD $id --title \"<title>\" --body-file <file>. Do not re-attach."
   elif [[ $body =~ ^resolved\ \[key=nm-run\]:\ run\ ([^ ]+)\ (passed|checks-passed)(\;.*)?$ ]]; then
     run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
     key="outcome:$run:$value"
@@ -362,6 +370,18 @@ entry_stale() {  # <id> <key> <wake-payload>
         cancelled|failed|completed) printf 'the pipeline records run %s as %s' "$run" "$st"; return 0 ;;
       esac
       return 1
+      ;;
+    prtext:*)
+      # Moot once the text was accepted or the hold returned: either line
+      # follows the request in the status log.
+      line=${wp#"signal: $id | "}
+      [ -f "$STATE/$id.status" ] || return 1
+      STOP=$line awk '
+        found { b = $0; sub(/^\[t=[0-9]+\] /, "", b)
+          if (b ~ /^resolved \[key=nm-pr-text\]:/ || b ~ /^(needs-decision|paused|resolved|blocked) \[key=nm-run\]:/) { ok = 1; exit } next }
+        $0 == ENVIRON["STOP"] { found = 1 }
+        END { exit !ok }' "$STATE/$id.status" || return 1
+      printf 'the PR text was sent or the hold has returned since'
       ;;
     question:*)
       run=${key#question:}; qid=${run#*:}; run=${run%%:*}

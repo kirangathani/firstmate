@@ -462,6 +462,25 @@ test_a_run_waiting_on_answers_is_not_a_stalled_step() {
   pass "fm-nm-stall: a run waiting on the reviewer's answers is a park, never a stalled step"
 }
 
+# The PR step waiting for the worker's PR text has no timeout of its own, so a
+# worker that never answers must reach firstmate here. The status is the real
+# capture of such a wait (tests/fixtures/nm-attach/PROVENANCE.md).
+test_a_pr_text_wait_nobody_answers_alarms() {
+  local d out status first
+  d=$(make_wedged_case pr-text-wait "$ROOT/tests/fixtures/nm-attach/axi-status-pr-text-wait.toon")
+  first=1000
+  PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" FM_CREW_STATE_BIN="$CREW_STATE" \
+    FM_NM_STALL_NOW="$first" "$STALL" --observe >/dev/null
+  [ -e "$d/state/eln-drop-variables-w7.nm-progress" ] \
+    || fail "a run waiting for the PR text left no frozen-step record, so the alarm could never fire"
+  out=$(PATH="$d/fakebin:$PATH" FM_STATE_OVERRIDE="$d/state" FM_CREW_STATE_BIN="$CREW_STATE" \
+    FM_NM_STALL_NOW="$((first + PAST_THRESHOLD))" "$STALL" --observe)
+  status=$?
+  expect_code 1 "$status" "a PR text wait nobody answered did not alarm past the threshold"
+  assert_contains "$out" 'eln-drop-variables-w7' "the alarm did not name the task"
+  pass "fm-nm-stall: a run waiting for PR text that nobody sends alarms past the threshold"
+}
+
 test_the_reader_is_unchanged_without_the_flag() {
   local d with without
   d=$(make_wedged_case token-noflag "$FIXTURES/axi-status-ci-wedged.toon")
@@ -506,5 +525,6 @@ test_the_real_frozen_capture_reports_working_and_names_its_step
 test_the_token_excludes_every_field_that_ticks_on_its_own
 test_the_real_advanced_capture_is_a_different_reading
 test_a_run_waiting_on_answers_is_not_a_stalled_step
+test_a_pr_text_wait_nobody_answers_alarms
 test_the_reader_is_unchanged_without_the_flag
 test_a_run_with_no_step_table_is_reported_as_unmeasurable

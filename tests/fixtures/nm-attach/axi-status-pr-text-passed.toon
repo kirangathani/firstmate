@@ -1,0 +1,49 @@
+run:
+  id: "01MB01FJNXDH1XCPF4JPQ030CZ"
+  branch: fm/eln-drop-variables-w7
+  status: completed
+  head: 7bbb54f6
+  head_sha: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+  verification_plan: none
+  pr: "http://gitea.example.com/owner/repo/pulls/99"
+  findings: none
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,7
+    rebase,completed,0,142
+    lint,skipped,0,10
+    test,skipped,0,10
+    review,completed,0,166
+    screenshots,skipped,0,25
+    document,completed,0,3187
+    push,completed,0,192
+    pr,completed,0,162
+    ci,completed,0,55
+branch_sync:
+  state: merged_remote_retained
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    clean: true
+  pipeline:
+    run: "01MB01FJNXDH1XCPF4JPQ030CZ"
+    status: completed
+    phase: ""
+    submitted_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    current_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    pushed_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    pushed_at: 1798519118
+    push_generation: 1
+  target:
+    kind: upstream
+    remote: origin
+    url: "https://gitea.example.com/owner/repo.git"
+    ref: refs/heads/fm/eln-drop-variables-w7
+  remote:
+    observed_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    freshness: pipeline_push
+    observed_at: 1798519118
+  relation: unknown
+  safety: blocked_merged
+  pr_state: merged
+outcome: passed

@@ -192,6 +192,7 @@ NM_DECISION_CMD="$FM_HOME_ENV $(shell_quote "$FM_ROOT/bin/fm-nm-decision.sh")"
 # the worker never assembles the raw command; a PreToolUse gate denies that
 # command outright (bin/fm-fix-instructions-policy.mjs, docs/fix-instructions-gate.md).
 NM_ATTACH_CMD="$FM_HOME_ENV $(shell_quote "$FM_ROOT/bin/fm-nm-attach.sh")"
+NM_PR_TEXT_CMD="$FM_HOME_ENV $(shell_quote "$FM_ROOT/bin/fm-nm-pr-text.sh")"
 # The follow-up a capped fix round files belongs in THIS home's backlog, and
 # the worker's cwd is a project worktree where a bare `tasks-axi` would resolve
 # some other workspace or none at all, so the backlog file is named outright.
@@ -461,6 +462,7 @@ Six firstmate-specific rules layer on top of that guidance:
   - It also passes every run the task's main-test overrides record as \`--main-test-overrides\`; a run that stops with \`OLD_MAIN_TESTS_ONLY\` says so in its \`needs-decision\` line, and the file that line names, like \`--await\`, holds your instructions: the run's own protocol word for word.
   - A run that stops with \`BASE_MERGE_CONFLICT\` is a merge conflict with main, and yours to resolve the same way, from the file its \`needs-decision\` line names.
   - A line ending \`merge_commit not_taken\` names a file: do what it says before your next commit.
+  - \`needs-decision [key=nm-pr-text]\` asks you for the PR title and description while Document runs, and names the file holding the run's own protocol. Send them with \`$NM_PR_TEXT_CMD $ID\`, never \`axi pr-text\`, and do not re-attach: the hold stays attached.
   - \`resolved\` or \`blocked [key=nm-run]\` - terminal. The loop is over; carry on with the steps below.
   You never have to weigh up whether a re-attach is wanted, because the owner decides: it refuses a second attach while a hold is still live and prints that hold's pid and log instead. An unnecessary re-attach costs one refused command; a missing one costs the whole run.
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.

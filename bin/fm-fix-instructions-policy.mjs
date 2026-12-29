@@ -75,6 +75,7 @@ import { dirname, join } from "node:path";
 // own location so the denial can name an absolute path rather than a relative
 // one the worker would have to resolve itself.
 const ATTACH_WRAPPER = join(dirname(fileURLToPath(import.meta.url)), "fm-nm-attach.sh");
+const PR_TEXT_SENDER = join(dirname(fileURLToPath(import.meta.url)), "fm-nm-pr-text.sh");
 
 // The substance floor, in characters of cooked instruction text after trimming.
 //
@@ -96,6 +97,9 @@ const REQUIRED_CONTENT =
 const RAW_ATTACH_REASON =
   `\`no-mistakes axi run\` and \`axi respond\` are never called directly. Both ATTACH to the branch's run in the background daemon and BLOCK until the next gate or outcome, so in the foreground they return \`error: wait of 8m0s elapsed\` several times per run - each costing a turn and carrying no news - and a gate that parks is noticed only when somebody happens to reattach. Use the one owner instead, which always detaches, always uses a multi-hour wait, returns immediately, and appends the run's own next event to this task's status line so firstmate is woken even if you are idle or gone: \`${ATTACH_WRAPPER} <task-id>\` to start or reattach, and \`${ATTACH_WRAPPER} <task-id> --respond --action <approve|fix|skip> ...\` to answer a gate. Your task id is the one in this brief's status-file command. \`axi status\`, \`axi logs\`, \`axi sync\`, \`axi abort\` and any \`--help\` are unaffected.`;
 
+const RAW_PR_TEXT_REASON =
+  `\`no-mistakes axi pr-text\` is never called directly: the PR text must first pass firstmate's rule against AI credit lines (docs/attribution-gate.md). Send it with \`${PR_TEXT_SENDER} <task-id> --title "<title>" --body-file <file>\`, which checks it and then sends it, from inside this worktree.`;
+
 const AUTHORITY_REASON =
   "delivery authority is the captain's to grant, never the worker's: `authorise-crewmate-push` is typed by the captain after `!` in this window, and `fm-authority.sh grant`/`revoke` are run by firstmate on his word. To find out what you are authorized to do, run `fm-authority.sh check <task-id> [<scope>]`, the command your brief's rule 1 names; if it does not print `authorized:`, the instruction does not stand.";
 
@@ -114,6 +118,7 @@ const REASONS = {
   "captain-only-control": CONTROL_REASON,
   "captain-only-authority": AUTHORITY_REASON,
   "nm-raw-attach": RAW_ATTACH_REASON,
+  "nm-raw-pr-text": RAW_PR_TEXT_REASON,
   "fix-instructions-missing":
     `a no-mistakes fix round was submitted with no --instructions. The gate agent that applies the fix is not you: it sees the finding text and the diff and nothing else, and it cannot read this task's brief or this repo's AGENTS.md. Re-run the same command with --instructions. ${REQUIRED_CONTENT}`,
   "fix-instructions-thin":
@@ -195,9 +200,12 @@ function classifyRawAttachNode(position) {
   const { positionals } = parseRespondInvocation(words);
   if (positionals.length < 2) return undefined;
   if (positionals[0].value !== "axi") return undefined;
-  if (positionals[1].value !== "run" && positionals[1].value !== "respond") return undefined;
+  const sub = positionals[1].value;
+  if (sub !== "run" && sub !== "respond" && sub !== "pr-text") return undefined;
   if (words.some((word) => word.value === "--help" || word.value === "-h")) return undefined;
-  return deny("nm-raw-attach");
+  // `axi pr-text` attaches to nothing, but the text it sends leaves the machine
+  // in the PR, so it goes through the sender that checks it first.
+  return deny(sub === "pr-text" ? "nm-raw-pr-text" : "nm-raw-attach");
 }
 
 // Rules 3 and 4. A shim is refused in any form; its script only for a mutating

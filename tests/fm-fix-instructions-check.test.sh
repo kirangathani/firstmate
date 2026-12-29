@@ -101,6 +101,8 @@ matrix_case B23 deny nm-raw-attach 'no-mistakes axi run --intent "ship the thing
 matrix_case B24 deny nm-raw-attach 'no-mistakes axi respond --action fix --instructions "$REASONING"'
 matrix_case B25 deny nm-raw-attach 'no-mistakes axi respond --action fix --instructions "$(cat /tmp/reasoning.txt)"'
 matrix_case B26 deny nm-raw-attach 'no-mistakes axi respond --action "$DECIDED" --instructions "x"'
+# The PR text leaves the machine, so it goes through the sender that checks it.
+matrix_case B27 deny nm-raw-pr-text 'no-mistakes axi pr-text --title "feat: x" --body-file /tmp/body.md'
 
 # ALLOW: the no-mistakes subcommands that return immediately, so nothing about
 # them needs owning, plus reading the tool's own documentation.
@@ -133,6 +135,8 @@ matrix_case A15 allow '' 'ls -la'
 matrix_case A16 allow '' 'git commit -m "wire the fix gate"'
 matrix_case A20 allow '' '$NM axi respond --action fix'
 matrix_case A26 allow '' "$ROOT/bin/fm-nm-attach.sh some-task --respond --action approve"
+matrix_case A27 allow '' "$ROOT/bin/fm-nm-pr-text.sh some-task --title 'feat: x' --body-file /tmp/body.md"
+matrix_case A28 allow '' 'no-mistakes axi pr-text --help'
 
 # Rule 3: delivery authority is the captain's. The worker may verify a grant
 # with check, never mint or drop one (bin/fm-authority.sh's header).

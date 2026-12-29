@@ -931,8 +931,18 @@ if [ "$HAVE_RUN" = 1 ]; then
       RUN_DETAIL="parked at $gate"
       fcount=$(nm_gate_findings_count)
       [ -n "$fcount" ] && RUN_DETAIL="$RUN_DETAIL: $fcount finding(s)"
+      # A PR step parked only on the worker's PR text (bin/fm-nm-attach.sh's
+      # THE PR TEXT) owes nobody a decision and has no timeout, so it reads as
+      # working: that is what lets the stalled-run alarm see a worker that never
+      # answers.
+      if [ "$fcount" = 1 ] && printf '%s\n' "$RUN_OUT" | grep -q '^    pr-text,'; then
+        RUN_STATE=working
+        RUN_DETAIL="waiting for the worker's PR text (PR_TEXT_REQUESTED)"
+      fi
       qcount=$(nm_review_question_count)
-      if [ -n "$qcount" ]; then
+      if [ "$RUN_STATE" = working ]; then
+        :
+      elif [ -n "$qcount" ]; then
         RUN_DETAIL="$RUN_DETAIL (waiting on answers: $qcount review question(s) for the captain)"
       elif printf '%s\n' "$RUN_OUT" | grep -q 'ask-user'; then
         RUN_DETAIL="$RUN_DETAIL (ask-user: captain decision)"

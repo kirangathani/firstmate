@@ -1,0 +1,58 @@
+run:
+  id: "01MB01FJNXDH1XCPF4JPQ030CZ"
+  branch: fm/eln-drop-variables-w7
+  status: running
+  head: 7bbb54f6
+  head_sha: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+  resume: "full review: no head a review passed in this repository is an ancestor of this head"
+  verification_plan: none
+  findings: none
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,7
+    rebase,completed,0,142
+    lint,skipped,0,10
+    test,skipped,0,10
+    review,completed,0,166
+    screenshots,skipped,0,25
+    document,running,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+  active_steps[1]{step,status,active_for,round_active_for,last_activity,agent_pid,agent,round}:
+    document,running,0s,0s,"0s ago: step started","","",starting
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    clean: true
+  pipeline:
+    run: "01MB01FJNXDH1XCPF4JPQ030CZ"
+    status: running
+    phase: pre_push
+    submitted_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    current_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: "https://gitea.example.com/owner/repo.git"
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: equal
+  safety: blocked_pipeline_owned
+  pr_state: none
+  note: a validation run is active on this branch; do not make local follow-up commits until it finishes
+  next_action:
+    code: continue_active_run
+    command: no-mistakes axi status
+pr_text_request:
+  flag: PR_TEXT_REQUESTED
+  files[1]: feature.txt
+help[3]: "PR_TEXT_REQUESTED: Review passed and Document is running. Write the PR title and the description of the reviewed code (the files in pr_text_request.files): the \"## What Changed\" section, that heading then 1-3 short bullets on what the code and behaviour change - or, when the repository sets pr.template, that template's narrative with every top-level # heading in order. Code adds Intent, Risk, Testing, decisions, the attestation, and the docs Document changed.","The title follows the repository's rule: conventional commit (`type(scope): description`), or the bare title when pr.title_format is set. No home-directory paths, credentials, JSON, or Intent/Risk/Testing/Pipeline sections.","Then run `no-mistakes axi pr-text --title \"<title>\" --body-file <markdown file kept outside the repository>` and `no-mistakes axi run` to reattach. Text that breaks a rule is refused with the rule named; send it again fixed. The run waits for it only at the PR step."
