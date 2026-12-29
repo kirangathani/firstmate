@@ -600,19 +600,28 @@ crew_quiet_wait() {  # <id> <state-dir> <wait-file>
 }
 
 # "<head>\t<running|passed|failed|none|closed>" for <pr-url> from the shared
-# reader, or exit 1 when it is missing, fails, or does not list that PR.
+# reader, or exit 1 when it is missing, fails, answers anything but a complete
+# round at most FM_PR_FACTS_MAX_AGE old (exit 0), or has no current entry for
+# that PR.
 _crew_pr_checks() {  # <pr-url>
   local pr=$1 facts rc=0
   [ -x "$FM_PR_FACTS_BIN" ] || return 1
   facts=$(fm_bounded_run "$FM_PR_FACTS_READ_TIMEOUT" "$FM_PR_FACTS_BIN" read --max-age "$FM_PR_FACTS_MAX_AGE" 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 1
+  # Schema fm-pr-facts.v1: .prs["<owner>/<repo>#<n>"] (owner and repo folded
+  # to lower case) holds .data in `gh pr view --json` shape, and an .error
+  # when GitHub could not answer that PR this round, its data then being older.
   printf '%s' "$facts" | jq -er --arg pr "$pr" '
     def up: (. // "") | ascii_upcase;
-    def result: if (.conclusion | up) != "" then (.conclusion | up) else (.state | up) end;
-    def pending: result | IN("SUCCESS","FAILURE","ERROR","COMPLETED","NEUTRAL","SKIPPED","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE") | not;
+    def result: if (.conclusion | up) != "" then (.conclusion | up)
+                elif (.status | up) != "" then (.status | up) else (.state | up) end;
+    def pending: result | IN("SUCCESS","FAILURE","ERROR","NEUTRAL","SKIPPED","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE") | not;
     def failed: result | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE");
-    first(.prs[]? | select(.url == $pr)) | (.checks // []) as $c
-    | [ (.head // ""),
+    ($pr | capture("^https://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/(?<n>[1-9][0-9]*)$")
+         | "\(.o | ascii_downcase)/\(.r | ascii_downcase)#\(.n)") as $key
+    | .prs[$key] | select(. != null and ((.error // "") == "")) | .data
+    | (.statusCheckRollup // []) as $c
+    | [ (.headRefOid // ""),
         ( if .merged == true or (.state | up) != "OPEN" then "closed"
           elif ($c | length) == 0 then "none"
           elif any($c[]; pending) then "running"

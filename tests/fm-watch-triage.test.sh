@@ -1584,11 +1584,9 @@ test_quiet_run_escalates_as_before() {
 # because they read as working off a background shell or a busy harness and
 # have no no-mistakes run for crew_run_is_active to see. crew_quiet_wait
 # (bin/fm-classify-lib.sh) asks the shared PR reader, bin/fm-pr-facts.sh,
-# through the fake below. The fixture's field names are that reader's contract
-# as the brief states it (url, state, merged, head, checks[] with name, state,
-# conclusion, link), written before the reader itself landed.
+# through the fake below.
 
-QW_PR='https://github.com/example/proj/pull/7'
+QW_PR='https://github.com/Example/Proj/pull/7'
 QW_HEAD=''
 QW_REPO=''
 
@@ -1602,34 +1600,37 @@ qw_repo() {
   QW_HEAD=$(git -C "$QW_REPO" rev-parse HEAD)
 }
 
-# A fake bin/fm-pr-facts.sh: prints FM_FAKE_PR_FACTS (a file), exits 1 under
-# FM_FAKE_PR_FACTS_FAIL=1, sleeps FM_FAKE_PR_FACTS_SLEEP first, and logs its
+# A fake bin/fm-pr-facts.sh: prints FM_FAKE_PR_FACTS (a file), exits with
+# FM_FAKE_PR_FACTS_EXIT when set (3 is the reader's "old or partial answer"), sleeps FM_FAKE_PR_FACTS_SLEEP first, and logs its
 # arguments to FM_FAKE_PR_FACTS_LOG.
 make_fake_pr_facts() {  # <fakebin>
   cat > "$1/fm-pr-facts.sh" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FM_FAKE_PR_FACTS_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_FAKE_PR_FACTS_LOG"
 [ -z "${FM_FAKE_PR_FACTS_SLEEP:-}" ] || sleep "$FM_FAKE_PR_FACTS_SLEEP"
-[ "${FM_FAKE_PR_FACTS_FAIL:-0}" = 1 ] && { echo '{"error":"api.github.com unreachable"}'; exit 1; }
+[ -z "${FM_FAKE_PR_FACTS_EXIT:-}" ] || { cat "${FM_FAKE_PR_FACTS:?}"; exit "$FM_FAKE_PR_FACTS_EXIT"; }
 cat "${FM_FAKE_PR_FACTS:?}"
 SH
   chmod +x "$1/fm-pr-facts.sh"
 }
 
 # Write a reader answer for QW_PR: <file> <head> <pr-state> <merged> <check-json...>
+# The shape is bin/fm-pr-facts.mjs's schema fm-pr-facts.v1, with a second PR
+# beside it so the lookup has to pick the right key (owner and repo folded).
 qw_facts() {
-  local f=$1 head=$2 st=$3 merged=$4 checks
+  local f=$1 head=$2 st=$3 merged=$4 checks now
   shift 4
   checks=$(IFS=,; printf '%s' "$*")
-  printf '{"read_at":%s,"remaining":4000,"prs":[{"url":"https://github.com/example/proj/pull/9","state":"OPEN","merged":false,"head":"x","checks":[]},{"url":"%s","number":7,"state":"%s","merged":%s,"draft":false,"head":"%s","base":"main","base_tip":"b","checks":[%s]}]}\n' \
-    "$(date +%s)" "$QW_PR" "$st" "$merged" "$head" "$checks" > "$f"
+  now=$(date +%s)
+  printf '{"schema":"fm-pr-facts.v1","read_epoch":%s,"age_s":0,"round":{"ok":true,"error":""},"rate":{"remaining":4000},"prs":{"example/proj#9":{"read_epoch":%s,"error":"","data":{"number":9,"state":"OPEN","merged":false,"headRefOid":"x","statusCheckRollup":[%s]}},"example/proj#7":{"read_epoch":%s,"error":"","data":{"number":7,"state":"%s","merged":%s,"isDraft":false,"headRefOid":"%s","baseRefName":"main","baseRefTip":"b","statusCheckRollup":[%s]}}},"heads":{}}\n' \
+    "$now" "$now" "$QW_RUNNING" "$now" "$st" "$merged" "$head" "$checks" > "$f"
 }
-QW_RUNNING='{"name":"tests","state":"IN_PROGRESS","conclusion":null,"link":"l"}'
-QW_QUEUED='{"name":"lint","state":"QUEUED","conclusion":"","link":"l"}'
-QW_GREEN='{"name":"tests","state":"COMPLETED","conclusion":"SUCCESS","link":"l"}'
-QW_SKIPPED='{"name":"macos","state":"COMPLETED","conclusion":"SKIPPED","link":"l"}'
-QW_RED='{"name":"tests","state":"COMPLETED","conclusion":"FAILURE","link":"l"}'
-QW_STATUS_PENDING='{"name":"ext","state":"PENDING","conclusion":null,"link":"l"}'
+QW_RUNNING='{"__typename":"CheckRun","name":"tests","status":"IN_PROGRESS","conclusion":"","detailsUrl":"l"}'
+QW_QUEUED='{"__typename":"CheckRun","name":"lint","status":"QUEUED","conclusion":"","detailsUrl":"l"}'
+QW_GREEN='{"__typename":"CheckRun","name":"tests","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"l"}'
+QW_SKIPPED='{"__typename":"CheckRun","name":"macos","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"l"}'
+QW_RED='{"__typename":"CheckRun","name":"tests","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"l"}'
+QW_STATUS_PENDING='{"__typename":"StatusContext","context":"ext","state":"PENDING","targetUrl":"l"}'
 
 # Run crew_quiet_wait once for task "waiter" in <dir>; prints its verdict line.
 qw_run() {  # <dir> <crew-state line> [env assignments...]
@@ -1732,11 +1733,17 @@ test_quiet_wait_bounds_a_background_command() {
 test_quiet_wait_unreadable_alerts_as_today() {
   local dir v
   qw_repo
-  # GitHub unreachable: the reader fails, even with a good older answer saved.
+  # GitHub unreachable: the reader keeps its older answer and says so by exit 3.
   dir=$(qw_case qw-unreachable)
   qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
-  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_FAIL=1)
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=3)
   [ -z "$v" ] || fail "an unreachable GitHub was read as a wait: $v"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=1)
+  [ -z "$v" ] || fail "a reader that could not run was read as a wait: $v"
+  sed 's/"example\/proj#7":{"read_epoch":\([0-9]*\),"error":""/"example\/proj#7":{"read_epoch":\1,"error":"timeout"/' "$dir/facts.json" > "$dir/facts.err"
+  grep -q '"error":"timeout"' "$dir/facts.err" || fail "the per-PR error fixture was not built"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS="$dir/facts.err")
+  [ -z "$v" ] || fail "a PR GitHub could not answer this round was read as a wait: $v"
   v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_SLEEP=5 FM_PR_FACTS_READ_TIMEOUT=1)
   [ -z "$v" ] || fail "a reader that timed out was read as a wait: $v"
   v=$(qw_run "$dir" "$QW_PANE" FM_PR_FACTS_BIN="$dir/no-such-reader")
