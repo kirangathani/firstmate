@@ -1,39 +1,39 @@
 run:
-  id: "01MB01GMMPZ8XBRAJZEQ5CYJ9N"
+  id: "01MB06A14EJMCHYEYTCXB15J5F"
   branch: fm/eln-drop-variables-w7
   status: completed
-  head: 7bbb54f6
-  head_sha: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+  head: 32da724c
+  head_sha: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
   resume: "full review: no head a review passed in this repository is an ancestor of this head"
   verification_plan: none
   pr: "http://gitea.example.com/owner/repo/pulls/99"
   findings: none
   steps[10]{step,status,findings,duration_ms}:
-    intent,completed,0,8
-    rebase,completed,0,109
-    lint,skipped,0,13
-    test,skipped,0,13
-    review,completed,0,120
-    screenshots,skipped,0,11
-    document,completed,0,3127
-    push,completed,0,148
-    pr,completed,0,88
-    ci,completed,0,63
+    intent,completed,0,6
+    rebase,completed,0,89
+    lint,skipped,0,11
+    test,skipped,0,10
+    review,completed,0,109
+    screenshots,skipped,0,10
+    document,completed,0,3108
+    push,completed,0,145
+    pr,completed,0,64
+    ci,completed,0,40
 branch_sync:
   state: merged_remote_retained
   changed: false
   local:
     branch: fm/eln-drop-variables-w7
-    head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
     clean: true
   pipeline:
-    run: "01MB01GMMPZ8XBRAJZEQ5CYJ9N"
+    run: "01MB06A14EJMCHYEYTCXB15J5F"
     status: completed
     phase: ""
-    submitted_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
-    current_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
-    pushed_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
-    pushed_at: 1798519152
+    submitted_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    current_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    pushed_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    pushed_at: 1798524179
     push_generation: 1
   target:
     kind: upstream
@@ -41,9 +41,9 @@ branch_sync:
     url: "https://gitea.example.com/owner/repo.git"
     ref: refs/heads/fm/eln-drop-variables-w7
   remote:
-    observed_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    observed_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
     freshness: pipeline_push
-    observed_at: 1798519152
+    observed_at: 1798524179
   relation: unknown
   safety: blocked_merged
   pr_state: merged

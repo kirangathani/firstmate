@@ -1,22 +1,22 @@
 run:
-  id: "01MB01FJNXDH1XCPF4JPQ030CZ"
+  id: "01MB0692D35S0EHBBS5GFDFPGS"
   branch: fm/eln-drop-variables-w7
   status: running
   awaiting_agent: parked 5s
-  head: 7bbb54f6
-  head_sha: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+  head: 32da724c
+  head_sha: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
   verification_plan: none
   findings: 1 awaiting
   steps[10]{step,status,findings,duration_ms}:
-    intent,completed,0,7
-    rebase,completed,0,142
-    lint,skipped,0,10
-    test,skipped,0,10
-    review,completed,0,166
-    screenshots,skipped,0,25
-    document,completed,0,3187
-    push,completed,0,192
-    pr,awaiting_approval,1,56
+    intent,completed,0,4
+    rebase,completed,0,86
+    lint,skipped,0,5
+    test,skipped,0,5
+    review,completed,0,65
+    screenshots,skipped,0,6
+    document,completed,0,3093
+    push,completed,0,135
+    pr,awaiting_approval,1,36
     ci,pending,0,0
 gate:
   step: pr

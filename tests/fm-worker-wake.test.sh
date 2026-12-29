@@ -891,10 +891,10 @@ test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
   # The pipeline records a stopped run as failed; that must not make it moot.
   if command -v sqlite3 >/dev/null 2>&1; then
     WW_DB="$C/state.sqlite"
-    make_runs_db "$WW_DB" "01MAZZGR9BYGQ5QHF5M1BSFAHV:failed:1000"
+    make_runs_db "$WW_DB" "01MB0685WW1HWSDA5QR672HMSV:failed:1000"
   fi
   fake_hold "$FIXTURES/axi-status-base-merge-conflict.toon" \
-    "needs-decision [key=nm-run]: run 01MAZZGR9BYGQ5QHF5M1BSFAHV stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $C/tmp/x/base-merge-conflict.txt"
+    "needs-decision [key=nm-run]: run 01MB0685WW1HWSDA5QR672HMSV stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $C/tmp/x/base-merge-conflict.txt"
   assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a merge conflict stop was not queued for the worker"
   ww deliver "$TASK" >/dev/null
   wait_wake_lines 1 || fail "a merge conflict stop never reached the worker"

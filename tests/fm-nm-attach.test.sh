@@ -327,7 +327,7 @@ test_a_merge_conflict_hands_the_worker_the_runs_own_protocol() {
   out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on a merge conflict"
   line=$(status_of "$dir" "$FIXTURE_TASK")
   case "$line" in
-    "needs-decision [key=nm-run]: run 01MAZZGR9BYGQ5QHF5M1BSFAHV stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
+    "needs-decision [key=nm-run]: run 01MB0685WW1HWSDA5QR672HMSV stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
     *) fail "a merge conflict must open the keyed decision naming the outcome, got: $line" ;;
   esac
   protocol=$(printf '%s\n' "$line" | sed -n 's/.* in \([^ ]*base-merge-conflict.txt\)$/\1/p')
@@ -355,7 +355,7 @@ test_a_merge_conflict_hands_the_worker_the_runs_own_protocol() {
   await_status "$dir" "$FIXTURE_TASK" 15 3 || fail "the second conflict was never classified"
   line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
   case "$line" in
-    "needs-decision [key=nm-run]: run 01MAZZGZR7VGEN5R2G6WYDS471 stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
+    "needs-decision [key=nm-run]: run 01MB068A4AATSMWBN7Z7YG987X stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
     *) fail "a second conflict must open the decision again for its own run, got: $line" ;;
   esac
   pass "attach: a merge conflict with main hands the worker the run's own protocol, every time it happens"
@@ -416,11 +416,12 @@ serve() {
   n=\$(cat "$dir/\$1.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$dir/\$1.n"
   f=\$(sed -n "\${n}p" "$dir/\$1.seq"); [ -n "\$f" ] || f=\$(tail -1 "$dir/\$1.seq")
   cat "\$f"
+  rc=\$(sed -n "\${n}p" "$dir/\$1.rc" 2>/dev/null); return "\${rc:-0}"
 }
 case " \$* " in *" --help "*) cat "$dir/help.stdout"; exit 0 ;; esac
 case "\${2:-}" in
-  status) serve status ;;
-  run|respond) serve drive ;;
+  status) serve status; exit ;;
+  run|respond) serve drive; exit ;;
   pr-text) cat "$FIXTURES/axi-pr-text-accepted.toon" ;;
 esac
 exit 0
@@ -450,7 +451,7 @@ test_a_pr_text_request_during_docs_reaches_the_worker_and_the_hold_carries_on() 
   dir=$(pr_text_case pr-text-docs "axi-drive-pr-text-request.toon axi-status-pr-text-passed.toon" \
     "axi-status-pr-text-request.toon axi-status-pr-text-request.toon axi-status-pr-text-wait.toon axi-status-pr-text-passed.toon")
   FM_NM_PR_TEXT_POLL=1 run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
-  wait_for_line "$dir" 'needs-decision [key=nm-pr-text]: run 01MB01FJNXDH1XCPF4JPQ030CZ asks for the PR text (PR_TEXT_REQUESTED)' 15 \
+  wait_for_line "$dir" 'needs-decision [key=nm-pr-text]: run 01MB0692D35S0EHBBS5GFDFPGS asks for the PR text (PR_TEXT_REQUESTED)' 15 \
     || fail "the request never reached the status log: $(status_of "$dir" "$FIXTURE_TASK")"
   assert_contains "$(grep 'axi run --intent' "$dir/invocations" | head -1)" '--pr-text-author coding-agent' \
     "the run was not started with the worker as the PR text author"
@@ -469,9 +470,9 @@ test_a_pr_text_request_during_docs_reaches_the_worker_and_the_hold_carries_on() 
   run_pr_text "$dir" --title 'fix(upload): retry a transient 503' --body-file "$body" >/dev/null \
     || fail "an ordinary PR text was refused"
   assert_contains "$(cat "$dir/invocations")" 'axi pr-text --title fix(upload): retry a transient 503' "the text was not sent"
-  assert_contains "$(status_of "$dir" "$FIXTURE_TASK")" 'resolved [key=nm-pr-text]: PR text accepted for run 01MB01FJNXDH1XCPF4JPQ030CZ' \
+  assert_contains "$(status_of "$dir" "$FIXTURE_TASK")" 'resolved [key=nm-pr-text]: PR text accepted for run 01MB0692D35S0EHBBS5GFDFPGS' \
     "the accepted text did not close the request"
-  wait_for_line "$dir" 'resolved [key=nm-run]: run 01MB01FJNXDH1XCPF4JPQ030CZ passed' 20 \
+  wait_for_line "$dir" 'resolved [key=nm-run]: run 01MB0692D35S0EHBBS5GFDFPGS passed' 20 \
     || fail "the hold did not carry on to the run's outcome: $(status_of "$dir" "$FIXTURE_TASK")"
   [ "$(grep -c 'key=nm-pr-text\]: run' "$dir/home/state/$FIXTURE_TASK.status")" = 1 ] \
     || fail "the request was announced more than once across its wait"
@@ -511,6 +512,24 @@ test_a_pr_text_request_nobody_answers_keeps_one_hold_waiting() {
   [ "$(grep -c 'axi run --intent' "$dir/invocations")" = 1 ] || fail "the hold re-attached while the text was still awaited"
   kill "$pid" 2>/dev/null || true
   pass "attach: a PR text request nobody answers keeps one hold waiting, writing nothing more"
+}
+
+# A run started before this setting keeps its own author, and the CLI refuses
+# an attach naming another (the real refusal, captured): the hold repeats that
+# attach once without the flag instead of stranding the run.
+test_a_run_started_without_the_setting_is_still_reattached() {
+  local dir line
+  dir=$(pr_text_case pr-text-conflict "axi-drive-pr-text-author-conflict.toon axi-drive-merge-commit-taken.toon" \
+    "axi-status-merge-commit-taken-gate.toon")
+  printf '2\n0\n' > "$dir/drive.rc"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in "needs-decision [key=nm-run]: run "*" parked at review "*) ;; *) fail "the reattach was not reported as the run's gate, got: $line" ;; esac
+  [ "$(grep -c 'axi run --intent' "$dir/invocations")" = 2 ] || fail "the refused attach was not repeated exactly once"
+  assert_not_contains "$(grep 'axi run --intent' "$dir/invocations" | tail -1)" '--pr-text-author' \
+    "the repeated attach still named an author the run refuses"
+  pass "attach: a run started without the PR text setting is reattached without it, never stranded"
 }
 
 test_pr_text_with_ai_credit_lines_is_never_sent() {
@@ -1677,6 +1696,7 @@ test_a_taken_merge_commit_is_not_custody
 test_a_pr_text_request_during_docs_reaches_the_worker_and_the_hold_carries_on
 test_a_pr_text_request_nobody_answers_keeps_one_hold_waiting
 test_a_cleared_pr_text_request_on_a_live_run_attaches_again
+test_a_run_started_without_the_setting_is_still_reattached
 test_pr_text_with_ai_credit_lines_is_never_sent
 test_an_older_no_mistakes_is_not_handed_the_pr_text_flag
 test_scripts_are_shellcheck_clean

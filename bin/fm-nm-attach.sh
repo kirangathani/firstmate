@@ -222,7 +222,8 @@
 # THE PR TEXT. Every run this starts passes `--pr-text-author coding-agent`
 # (to a no-mistakes that lists the flag), stored with the run, so the worker
 # writes the PR title and description; no other run on the shared daemon is
-# affected. The run asks when Document starts and goes on: the drive returns
+# affected. A run already going without it keeps its own author, and the CLI
+# refuses an attach naming another, so that one attach is repeated without it. The run asks when Document starts and goes on: the drive returns
 # with `pr_text_request`, and later the PR step parks on a `pr-text` gate if the
 # text has not arrived (no-mistakes' reference/pipeline-steps.md "PR" owns that
 # contract). Neither is this hold's result. The hold copies the run's own
@@ -533,6 +534,20 @@ if [ "$1" = --follow-internal ]; then
     say "attach returned rc=$ATTACH_RC at $(date -u +%Y-%m-%dT%H:%M:%SZ) (elapsed ${ELAPSED}s, wait limit $WAIT)"
   }
   drive_once
+  # A run that was already going when this setting arrived keeps the author it
+  # started with, and the CLI refuses an attach naming another one, so that
+  # attach is repeated once without the flag rather than stranding the run.
+  if [ "$ATTACH_RC" != 0 ] && grep -q '^error: .*already has --pr-text-author' "$CAPTURE/drive.stdout"; then
+    say "the active run keeps its own PR text author; attaching again without --pr-text-author"
+    keep=() i=0
+    while [ "$i" -lt "${#drive[@]}" ]; do
+      if [ "${drive[$i]}" = --pr-text-author ]; then i=$((i + 2)); continue; fi
+      keep+=("${drive[$i]}"); i=$((i + 1))
+    done
+    drive=("${keep[@]}")
+    run_drive=("${run_drive[@]:0:7}")  # its seven words before the author flag
+    drive_once
+  fi
   # THE PR TEXT. A return that only hands the worker the PR text request is not
   # this hold's result: the request is announced once, and the hold waits on
   # `axi status` (which attaches to nothing) until the request clears, then

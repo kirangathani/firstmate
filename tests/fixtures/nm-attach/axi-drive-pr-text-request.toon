@@ -1,19 +1,19 @@
 run:
-  id: "01MB01FJNXDH1XCPF4JPQ030CZ"
+  id: "01MB0692D35S0EHBBS5GFDFPGS"
   branch: fm/eln-drop-variables-w7
   status: running
-  head: 7bbb54f6
-  head_sha: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+  head: 32da724c
+  head_sha: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
   resume: "full review: no head a review passed in this repository is an ancestor of this head"
   verification_plan: none
   findings: none
   steps[10]{step,status,findings,duration_ms}:
-    intent,completed,0,7
-    rebase,completed,0,142
-    lint,skipped,0,10
-    test,skipped,0,10
-    review,completed,0,166
-    screenshots,skipped,0,25
+    intent,completed,0,4
+    rebase,completed,0,86
+    lint,skipped,0,5
+    test,skipped,0,5
+    review,completed,0,65
+    screenshots,skipped,0,6
     document,running,0,0
     push,pending,0,0
     pr,pending,0,0
@@ -25,14 +25,14 @@ branch_sync:
   changed: false
   local:
     branch: fm/eln-drop-variables-w7
-    head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
     clean: true
   pipeline:
-    run: "01MB01FJNXDH1XCPF4JPQ030CZ"
+    run: "01MB0692D35S0EHBBS5GFDFPGS"
     status: running
     phase: pre_push
-    submitted_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
-    current_head: 7bbb54f6f2605d9db0a8e29e82911130d107e7e1
+    submitted_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    current_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
     pushed_head: ""
     pushed_at: 0
     push_generation: 0

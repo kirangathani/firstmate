@@ -104,7 +104,7 @@ The handling under test copies the `old_main_tests` and `help` blocks verbatim, 
 
 ## A merge conflict with main, and the Merge step's merge commit
 
-[F] Every fixture in this section is real stdout, captured 2026-12-29 from no-mistakes built from `kirangathani/no-mistakes@6ac4e884` (PR 26), which was not yet installed.
+[F] Every fixture in this section is real stdout, captured 2026-12-29 from no-mistakes built from `kirangathani/no-mistakes@458dff5b`, the commit the installed `no-mistakes version v1.85.2-30-g458dff5b (458dff5b)` reports.
 [F] It ran in that revision's own e2e harness (`internal/e2e`, build tag `e2e`), which gives every case its own temporary `NM_HOME`, daemon, bare upstream and the repository's fake agent, so the shared daemon was never contacted.
 [F] Each command was `no-mistakes axi run --intent capture --wait 90s` or `no-mistakes axi status`, run in a worktree on branch `fm/captask`; only stdout was kept.
 [F] Two substitutions were made and nothing else: the branch `fm/captask` became this suite's `fm/eln-drop-variables-w7`, and the harness's random upstream path became `/tmp/nm-e2e-UPSTREAM/upstream.git`.
@@ -121,10 +121,9 @@ The handling under test copies the `old_main_tests` and `help` blocks verbatim, 
 
 ## The PR text
 
-[F] Every fixture in this section is real stdout, captured 2026-12-29 the same way as the section above, from no-mistakes built from `kirangathani/no-mistakes` PR 27 at `242e511f`, which was not yet merged or installed.
-[F] The case is that revision's Gitea e2e journey (`internal/e2e/gitea_provider_test.go`'s setup: a git URL rewrite and the fake `tea`), so the PR step really runs; the global config adds `pr_text_author: coding-agent` and `gate_reconcile_interval: "3s"`, and the fake agent's Document turn is delayed 3 s so the request is seen while Document runs.
+[F] Every fixture in this section is real stdout, captured 2026-12-29 the same way and from the same build as the section above.
+[F] The case is that revision's Gitea e2e journey (`internal/e2e/gitea_provider_test.go`'s setup: a git URL rewrite and the fake `tea`), so the PR step really runs; every `axi run` passed `--pr-text-author coding-agent`, the global config adds only `gate_reconcile_interval: "3s"`, and the fake agent's Document turn is delayed 3 s so the request is seen while Document runs.
 [F] The same two substitutions as above were made and nothing else; `gitea.example.com` is the harness's own placeholder host.
-[O] PR 27 is still adding `axi run --pr-text-author`, which `bin/fm-nm-attach.sh` passes; these captures were taken with the global setting instead, and the request shapes are expected to be unchanged by that flag. Re-capture once PR 27 merges.
 
 | Fixture | Case |
 | --- | --- |
@@ -136,3 +135,4 @@ The handling under test copies the `old_main_tests` and `help` blocks verbatim, 
 | `axi-pr-text-accepted.toon` | `axi pr-text` (exit 0) with a valid title and body |
 | `axi-status-pr-text-passed.toon` | the status 15 s after acceptance: the run passed with its PR |
 | `axi-drive-pr-text-passed.toon` | a drive after that; it started a new run on the same head, so it is kept as evidence only |
+| `axi-drive-pr-text-author-conflict.toon` | the drive (exit 2) of `axi run --pr-text-author coding-agent` against an active run started without the flag, in the review-gate case of the section above |
