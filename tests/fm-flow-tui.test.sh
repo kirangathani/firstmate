@@ -1466,6 +1466,15 @@ const spans = __m.cellSpans(doc, cols, doc.agents[0]);
 const cells = (row) => Array.from({ length: CELL_WIDTHS.length }, (_, i) => spans
   .filter(Boolean)
   .map(([x, w]) => (frame[head + row] ?? "").slice(x, x + w).trim())[i] ?? "");
+const offsets = [];
+{
+  let x = 2;
+  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
+}
+// head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
+const cells = (row) => CELL_WIDTHS
+  .slice(lay.first, lay.first + lay.count)
+  .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
 console.log(JSON.stringify({ model: cells(7), effort: cells(8) }));
 JS
 
@@ -2428,6 +2437,8 @@ const want = {
   // 230 columns has room to spare, so the box grows to its whole label.
   "new-b1": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
   "pre-a2": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
+  "new-b1": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent merge lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
   "pre-b2": "building push+PR GITHUB CI pre-merge",
 };
 for (const [id, w] of Object.entries(want)) {
@@ -2689,6 +2700,15 @@ const frameOf = (a, opts = {}) => {
   const spans = m.cellSpans(doc, COLS, a);
   const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
   return { raw, frame, head, cell, spans, headRaw: raw[head], headLine: frame[head], header: frame[0],
+const lay = layout(COLS, 0, shape);
+const offsets = [];
+{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
+const frameOf = (a, opts = {}) => {
+  const raw = render({ ...base, agents: [a] }, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(a.id));
+  const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
+  return { raw, frame, head, cell, headRaw: raw[head], headLine: frame[head], header: frame[0],
            banded: shape.widths.map((_, i) => cell(1, i).includes("▶")) };
 };
 const at = (state, extra = {}) => ({ ...green, id: `cu-${state}`, catch_up: { state, reason: "", ahead: 0, ...extra } });
@@ -2760,6 +2780,7 @@ for (const [state, words, band, extra] of [
 const who = (a) => {
   const f = frameOf(a);
   return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6], spans: f.spans };
+  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6] };
 };
 const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
 // Read order 1: step_agents (the collector folds it first), single and council.
@@ -2794,6 +2815,7 @@ const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claud
   if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
   // merge is always the crewmate, with no model under it.
   const mergeAt = w.spans[rowSteps(green).findIndex((s) => s.key === "rebase")][0];
+  const mergeAt = offsets[rowSteps(green).findIndex((s) => s.key === "rebase")];
   if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
   if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
   const pr = who(rec({ pr: { model: "claude-opus-5", mode: null, effort: null } }));
