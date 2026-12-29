@@ -48,7 +48,7 @@
 # THE COMBINED VERDICT IS NOT HERE. fm_captain_driven, which is the predicate
 # every supervision surface actually asks, lives in bin/fm-ack-lib.sh next to the
 # signed record it ORs this with. This file is sourced on its own only by a
-# reader that must not verify signatures (bin/fm-flow-snapshot.sh).
+# reader that must not verify signatures (bin/fm-crowsnest-snapshot.sh).
 # docs/captain-driven.md is the mechanism narrative.
 
 # How long after the captain's last keystroke a window he is still viewing stays
@@ -151,7 +151,7 @@ fm_captain_attached() {  # <state-dir> <id>
 }
 
 # The DISPLAY reading of who drives <id>, shared by every surface that only draws
-# it: the fleet pipeline view (bin/fm-flow-snapshot.sh) and the worker's own
+# it: the crowsnest (bin/fm-crowsnest-snapshot.sh) and the worker's own
 # status line (bin/fm-statusline.sh). 0 = captain-driven. It is
 # fm_captain_driven's two routes with the signed record taken on presence
 # alone, because a marker is not an authority and verifying the signature is

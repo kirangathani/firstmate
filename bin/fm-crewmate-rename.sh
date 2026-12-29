@@ -15,8 +15,8 @@
 #     (bin/fm-crewmate-lib.sh fm_crewmate_display_name). Appending, never
 #     rewriting, so a concurrent writer appending pr= or anything else to the
 #     same record can never be lost.
-#   - the pipeline view draws it in place of the id (bin/fm-flow-snapshot.sh
-#     `name`, bin/fm-flow-tui.mjs);
+#   - the crowsnest draws it in place of the id (bin/fm-crowsnest-snapshot.sh
+#     `name`, bin/fm-crowsnest-tui.mjs);
 #   - the worker window's tab shows it: the window's own window-status formats
 #     are the global ones with the window-name token replaced by the new name,
 #     while the window's real name stays `fm-<id>`.

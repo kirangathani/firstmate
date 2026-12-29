@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The fleet view never waits for GitHub, and never asks it more than once a
-# round. docs/flow-tui.md "GitHub is read beside the view, not inside a
+# round. docs/crowsnest.md "GitHub is read beside the view, not inside a
 # refresh" owns why; this file is what keeps it from coming back a third time.
 #
 # Every GitHub read here takes 10 s, from a fake `gh` and from
@@ -12,10 +12,10 @@ set -u
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-SNAPSHOT="$ROOT/bin/fm-flow-snapshot.sh"
-TUI="$ROOT/bin/fm-flow-tui.mjs"
-FIX="$ROOT/tests/fixtures/flow-snapshot"
-TMP_ROOT=$(fm_test_tmproot fm-flow-github)
+SNAPSHOT="$ROOT/bin/fm-crowsnest-snapshot.sh"
+TUI="$ROOT/bin/fm-crowsnest-tui.mjs"
+FIX="$ROOT/tests/fixtures/crowsnest-snapshot"
+TMP_ROOT=$(fm_test_tmproot fm-crowsnest-github)
 mkdir -p "$TMP_ROOT"
 command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -60,10 +60,10 @@ jq -n --arg u "$PR141" '{tasks:[
 
 collect() {  # <facts-file-or-empty> -> snapshot on stdout
   PATH="$FAKEBIN:$PATH" FM_HOME="$HOME_DIR" \
-  FM_FLOW_SNAPSHOT_DB="$TMP_ROOT/no.sqlite" \
-  FM_FLOW_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
-  FM_FLOW_SNAPSHOT_NOW_EPOCH=1798513600 \
-  FM_FLOW_SNAPSHOT_PR_FACTS="$1" \
+  FM_CROWSNEST_SNAPSHOT_DB="$TMP_ROOT/no.sqlite" \
+  FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$TMP_ROOT/fleet.json" \
+  FM_CROWSNEST_SNAPSHOT_NOW_EPOCH=1798513600 \
+  FM_CROWSNEST_SNAPSHOT_PR_FACTS="$1" \
     "$SNAPSHOT" --json
 }
 
@@ -131,7 +131,7 @@ cat >"$TMP_ROOT/collector.sh" <<SH
 #!/usr/bin/env bash
 n=\$(( \$(cat "$COUNT") + 1 ))
 printf '%s' "\$n" > "$COUNT"
-jq -n --arg id "localrun\$n" --argjson now "\$(date +%s)" '{schema:"fm-flow-snapshot.v2", generated:"x",
+jq -n --arg id "localrun\$n" --argjson now "\$(date +%s)" '{schema:"crowsnest-snapshot.v2", generated:"x",
   generated_epoch:\$now, fm_home:"/h", omitted:[],
   github_targets:{prs:[], heads:[{key:"o/r:fm/x", owner:"o", repo:"r", branch:"fm/x"}]},
   agents:[{id:\$id, kind:"scout", pipeline:false, project:"/p/r", endpoint_alive:true,

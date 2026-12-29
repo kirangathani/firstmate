@@ -60,7 +60,7 @@ unset CLAUDE_PID
 # exports FM_HOME into every worker, and a terminal shell carries TMUX/TMUX_PANE,
 # so a suite file run directly from either inherits the captain's LIVE home and
 # tmux server: an explicit FM_HOME outranks every fixture default, which made
-# fm-flow-snapshot read a scout's state from the live home and fm-watcher-lock
+# fm-crowsnest-snapshot read a scout's state from the live home and fm-watcher-lock
 # miss its fixture config, and an inherited TMUX hung fm-watcher-lock outright
 # (evidence 2026-12-01, both green with these unset). bin/fm-test.sh already
 # unsets them for every shard; this covers a file run on its own. A case whose

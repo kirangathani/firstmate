@@ -2,7 +2,7 @@
 # The worker's own status line says who drives it: `captain-driven` or
 # `firstmate-driven`, beside the operator's own line (bin/fm-statusline.sh).
 #
-# The reading is the pipeline view's display rule, shared through
+# The reading is the crowsnest's display rule, shared through
 # bin/fm-captain-driven-lib.sh's fm_captain_driving_marker: a signed exemption
 # present, or a human tmux client in the worker's window that typed inside the
 # grace. The live half runs on a private tmux server with a real attached

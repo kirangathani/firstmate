@@ -345,7 +345,7 @@ fm_backend_required_tool_available() {  # <backend> <tool>
 # in the caller's own shell, so a caller reading many fields pays neither a
 # program launch nor a subshell per field: the `grep | tail | cut` pipeline it
 # replaced cost the fleet view's record read 0.8 s of 1.7 s on a 28-record home
-# (docs/flow-tui.md "Cost").
+# (docs/crowsnest.md "Cost").
 fm_meta_var() {  # <var> <meta-file> <key>
   local _fm_meta_line _fm_meta_val=
   if [ -f "$2" ]; then

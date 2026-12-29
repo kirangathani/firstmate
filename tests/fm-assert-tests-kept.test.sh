@@ -248,7 +248,7 @@ EOF
 # The gate exports LC_ALL=C so its sort and comm collate deterministically, and
 # that export used to be inherited by every base test file it spawned. Under a
 # byte-oriented locale awk's length() counts BYTES, so firstmate's own
-# tests/fm-flow-tui.test.sh read its box-drawing frame as five over-wide lines,
+# tests/fm-crowsnest-tui.test.sh read its box-drawing frame as five over-wide lines,
 # its baseline "failed on the base itself", and all 29 of its assertions came
 # back `unexecuted:` - refusing a branch that was clean (PR 56, 2026-08-09).
 # Only a PR that MODIFIES a base test file runs that baseline, which is why it
@@ -326,7 +326,7 @@ test_multibyte_base_test_measures_characters_not_bytes() {
     return 0
   fi
   dir=$(locale_repo locale-multibyte <<'EOF'
-# The frame glyphs bin/fm-flow-tui.mjs draws: three characters, nine bytes. The
+# The frame glyphs bin/fm-crowsnest-tui.mjs draws: three characters, nine bytes. The
 # expectation is derived by measuring the same string both ways rather than
 # written down, so it cannot drift from what this host's locale really does.
 box='┌─┐'

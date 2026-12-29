@@ -3,8 +3,8 @@
 # `! crewmate-rename` (bin/fm-crewmate-rename.sh).
 #
 # Everything runs on a private tmux server (its own TMUX_TMPDIR) against a
-# disposable firstmate home, with the REAL pipeline view (bin/fm-flow.sh driving
-# bin/fm-flow-tui.mjs), the real bin/fm-teardown.sh and a fake treehouse/gh.
+# disposable firstmate home, with the REAL crowsnest (bin/fm-crowsnest.sh driving
+# bin/fm-crowsnest-tui.mjs), the real bin/fm-teardown.sh and a fake treehouse/gh.
 # The path under test is the captain's own: the view opens a worker, the
 # captain types the command in the worker's window, and the same terminal must
 # end up back on the view - by the switch route (a terminal already in tmux)
@@ -152,13 +152,13 @@ T2=$(pane_of crew:fm-t2)
 T3=$(pane_of crew:fm-t3)
 VIEW=$(pane_of view:viewer)
 
-# The pipeline view, real, in its own tmux window, scoped to t1.
-tmux send-keys -t view:viewer "export PATH='$FAKEBIN':\"\$PATH\" FM_HOME='$H'; '$ROOT/bin/fm-flow.sh' --no-ci --task t1" Enter
+# The crowsnest, real, in its own tmux window, scoped to t1.
+tmux send-keys -t view:viewer "export PATH='$FAKEBIN':\"\$PATH\" FM_HOME='$H'; '$ROOT/bin/fm-crowsnest.sh' --no-ci --task t1" Enter
 attach_terminal view "$TMP_ROOT/viewer-client.log" || fail "could not attach a terminal to the view"
 viewer_tty=$ATTACHED_TTY
 attach_terminal other "$TMP_ROOT/bystander-client.log" || fail "could not attach a bystander terminal"
 bystander_tty=$ATTACHED_TTY
-wait_for 20 pane_says view:viewer t1 || fail "the pipeline view never drew task t1"
+wait_for 20 pane_says view:viewer t1 || fail "the crowsnest never drew task t1"
 pass "the real pipeline view is up on a private tmux server"
 
 # --- identity guards, before anything can run ---------------------------------
@@ -199,8 +199,8 @@ rename_as() {  # <task> <pane> <name> - the shim's call, from the task's subdire
   (cd "$TMP_ROOT/wt-$1/sub/deeper" && TMUX="$SOCK_ENV" TMUX_PANE="$2" FM_HOME="$H" \
     "$ROOT/bin/fm-crewmate-rename.sh" "$1" "$3")
 }
-shown_name() {  # <task> -> the name the pipeline view draws
-  FM_HOME="$H" "$ROOT/bin/fm-flow-snapshot.sh" --json --no-ci --task "$1" 2>/dev/null \
+shown_name() {  # <task> -> the name the crowsnest draws
+  FM_HOME="$H" "$ROOT/bin/fm-crowsnest-snapshot.sh" --json --no-ci --task "$1" 2>/dev/null \
     | jq -r --arg id "$1" '.agents[] | select(.id == $id) | (.name // .id)'
 }
 
@@ -211,7 +211,7 @@ elapsed_ms=$(( ($(date +%s%N) - start_ns) / 1000000 ))
 printf 'crewmate-rename took %s ms\n' "$elapsed_ms"
 expect_code 0 "$rc" "a valid rename from a subdirectory must succeed: $out"
 assert_contains "$out" "renamed t1 to alpha" "the rename did not say what it did"
-[ "$(shown_name t1)" = alpha ] || fail "the pipeline view does not draw the new name: $(shown_name t1)"
+[ "$(shown_name t1)" = alpha ] || fail "the crowsnest does not draw the new name: $(shown_name t1)"
 [ "$(tmux show-options -wv -t crew:fm-t1 window-status-format)" = '#I:alpha#F' ] \
   || fail "the worker window's tab does not show the new name"
 [ "$(tmux display -p -t "$T1" '#{window_name}')" = fm-t1 ] || fail "a rename changed the window's real name"
@@ -283,10 +283,20 @@ rm -f "$TMP_ROOT/wt-t1/sub/uncommitted.txt"
 
 # --- switch route: guarded teardown succeeds, terminal returns to the view ----
 
+# The record is moved to the name a view from before the crowsnest rename
+# wrote it under, so this teardown proves such a terminal still comes back.
+rec_key=$(printf '%s' "$viewer_tty" | tr -c 'A-Za-z0-9' '_')
+rec=$(tmux show-option -sqv "@fm_crowsnest_return_$rec_key")
+[ -n "$rec" ] || fail "the view left no record of where to return the terminal"
+tmux set-option -sq "@fm_flow_return_$rec_key" "$rec"
+tmux set-option -squ "@fm_crowsnest_return_$rec_key"
+
 tmux send-keys -t "$T1" "clear; crewmate-teardown" Enter
 wait_for 60 window_gone crew:fm-t1 || fail "a clean teardown never closed the worker window"
 [ "$(client_pane "$viewer_tty")" = "$VIEW" ] || fail "the terminal is on $(client_pane "$viewer_tty"), not back on the view $VIEW"
 pass "after the teardown the same terminal is back on the pipeline view"
+[ -z "$(tmux show-option -sqv "@fm_flow_return_$rec_key")" ] || fail "the old-named record was left behind"
+pass "a terminal recorded under the name from before the crowsnest rename still comes back, and the record is cleared"
 wait_for 30 file_gone "$H/state/t1.meta" || fail "teardown did not finish after the window closed"
 grep -q "return --force $TMP_ROOT/wt-t1" "$FAKE_TREEHOUSE_LOG" || fail "teardown never returned the worktree: $(cat "$FAKE_TREEHOUSE_LOG")"
 pass "teardown finished outside the closed window and returned the worktree"
@@ -306,7 +316,7 @@ rename_as t3 "$T3" charlie >/dev/null || fail "could not rename t3 before the at
 fifo="$TMP_ROOT/attach-keys"
 mkfifo "$fifo"
 attach_log="$TMP_ROOT/attach-view.log"
-script -qfc "env -u TMUX -u TMUX_PANE PATH='$PATH' FM_HOME='$H' '$ROOT/bin/fm-flow.sh' --no-ci --task t3" "$attach_log" <"$fifo" >/dev/null 2>&1 &
+script -qfc "env -u TMUX -u TMUX_PANE PATH='$PATH' FM_HOME='$H' '$ROOT/bin/fm-crowsnest.sh' --no-ci --task t3" "$attach_log" <"$fifo" >/dev/null 2>&1 &
 SCRIPT_PIDS+=("$!")
 exec 9>"$fifo"
 wait_for 20 grep -qF t3 "$attach_log" || fail "the plain-terminal view never drew t3"

@@ -2574,7 +2574,7 @@ test_renamed_attestation_check_is_not_excused() {
 # necessarily duplicated; this is what keeps the two copies equal.
 #
 # The name now lives in bin/fm-attestation-lib.sh, because the read-only fleet
-# pipeline view has to excuse the same check the gate does and a second literal
+# crowsnest has to excuse the same check the gate does and a second literal
 # in the viewer is exactly the drift this guard exists to catch. So the guard
 # covers both halves: the literal still equals the workflow job, and the gate
 # still takes the literal from that owner rather than carrying its own.

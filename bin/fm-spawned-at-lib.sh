@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fm_spawned_at: the ONE reader of when a task's worker started building, for
-# every consumer that measures the implementation phase (bin/fm-flow-snapshot.sh's
+# every consumer that measures the implementation phase (bin/fm-crowsnest-snapshot.sh's
 # `building` step, bin/fm-timeline.sh's build_s).
 #
 # Three sources, in falling order of authority:

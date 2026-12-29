@@ -4,7 +4,7 @@
 // bin/fm-pr-facts.sh is the command and owns the contract its callers use;
 // this file is the implementation, and the fleet view imports it so its own
 // 3 s read goes through the same lock, file and request as everyone else's.
-// docs/flow-tui.md "GitHub is read beside the view, not inside a refresh"
+// docs/crowsnest.md "GitHub is read beside the view, not inside a refresh"
 // records why it exists and what it measured.
 //
 // ONE REQUEST. Every question goes into a single GraphQL query, one alias per
@@ -138,7 +138,7 @@ fragment F on PullRequest { ${PR_FIELDS} }`;
 // A GraphQL PullRequest in the shape `gh pr view --json` prints, which is gh's
 // own flattening: the last commit's rollup contexts, each CheckRun carrying
 // its workflow's name as `workflowName`, and a StatusContext's creation time
-// as `startedAt` (captured from gh 2026-12-29, tests/fixtures/flow-snapshot).
+// as `startedAt` (captured from gh 2026-12-29, tests/fixtures/crowsnest-snapshot).
 export function ghShape(pr) {
   const rollup = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const checks = (rollup?.nodes ?? []).map((n) => n.__typename === "StatusContext"

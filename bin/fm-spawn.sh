@@ -78,7 +78,7 @@
 #   a forged value can only ever cost a merge by, never gain one.
 #
 #   Recorded in state/<id>.meta as the ordinary `mode=` line, so every reader of that
-#   field - the pipeline view, both snapshots, teardown's unlanded-work test, the
+#   field - the crowsnest, both snapshots, teardown's unlanded-work test, the
 #   timeline ledger, bin/fm-merge-local.sh, and the worker's own definition of done
 #   through --apply-testing-skip below - follows the task rather than the project with
 #   no second field to teach them. Refused on a scout and a secondmate, neither of
@@ -289,7 +289,7 @@ esac
 # delivery mode describes how a finished CHANGE reaches main, and neither of these
 # delivers one. A secondmate is not a delivery at all, and mode=secondmate in its
 # record is what marks the record as a secondmate's. A scout's deliverable is a
-# report, so the field decides nothing for it - but the pipeline view does draw
+# report, so the field decides nothing for it - but the crowsnest does draw
 # stages from it, so an override would put a delivery shape on screen that no part
 # of that task will ever take.
 [ -z "$MODE_ARG" ] || [ "$KIND" = ship ] || { echo "error: --mode applies only to a ship task: a $KIND delivers no change, so it has no delivery mode to override" >&2; exit 1; }

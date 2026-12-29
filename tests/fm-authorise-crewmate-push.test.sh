@@ -256,10 +256,10 @@ test_the_grant_is_bound_to_its_branch() {
 
 RECORD="$H/state/$ID.monitor-exempt"
 FLEET_ENV="env FM_HOME='$H' FM_STATE_OVERRIDE='$H/state' FM_DATA_OVERRIDE='$H/data' FM_CONFIG_OVERRIDE='$H/config' FM_ROOT_OVERRIDE='$ROOT'"
-# What the pipeline view and the sweep say about this task, run inside the
+# What the crowsnest and the sweep say about this task, run inside the
 # fixture server so both resolve its window there.
 view_driving() {
-  type_in bystander "$FLEET_ENV '$ROOT/bin/fm-flow-snapshot.sh' --json --no-ci --task $ID | jq -r '.agents[] | \"driving=\\(.captain_driving)\"'"
+  type_in bystander "$FLEET_ENV '$ROOT/bin/fm-crowsnest-snapshot.sh' --json --no-ci --task $ID | jq -r '.agents[] | \"driving=\\(.captain_driving)\"'"
 }
 sweep() { type_in bystander "$FLEET_ENV '$ROOT/bin/fm-monitor.sh'"; }
 
@@ -292,7 +292,7 @@ test_captain_driven_shows_everywhere_and_hands_back() {
   out=$(type_in "fm-$ID" captain-driven)
   assert_contains "$out" "rc=0" "the captain's bare command failed"
   assert_grep "the captain typed ! captain-driven in the worker's window on $(date +%Y-%m-%d)" "$RECORD" "the default reason does not name the captain, the command and the date"
-  assert_contains "$(view_driving)" "driving=true" "the pipeline view does not show the task captain-driven"
+  assert_contains "$(view_driving)" "driving=true" "the crowsnest does not show the task captain-driven"
   out=$(sweep)
   assert_contains "$out" "$ID  CAPTAIN-DRIVEN" "the sweep does not show the task captain-driven"
   # A hand-back from another window leaves it his.
@@ -308,7 +308,7 @@ test_captain_driven_shows_everywhere_and_hands_back() {
   out=$(type_in "fm-$ID" firstmate-driven)
   assert_contains "$out" "supervision resumed: $ID" "the hand-back failed"
   assert_absent "$RECORD" "the hand-back left the record"
-  assert_contains "$(view_driving)" "driving=false" "the pipeline view still shows the task captain-driven"
+  assert_contains "$(view_driving)" "driving=false" "the crowsnest still shows the task captain-driven"
   out=$(sweep)
   assert_contains "$out" "captain-driven 0" "the sweep still counts the task captain-driven"
   pass "captain-driven: the bare command shows the task as the captain's in the view and the sweep, and firstmate-driven hands it back"

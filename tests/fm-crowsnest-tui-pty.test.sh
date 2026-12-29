@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavior tests that drive the fleet pipeline view through a REAL terminal.
+# Behavior tests that drive the crowsnest through a REAL terminal.
 #
 # Every other assertion about this renderer calls render() directly, which is
 # the right boundary for what it draws and no boundary at all for what happens
@@ -13,7 +13,7 @@
 # a dependency for one test file is a worse trade than twenty lines of stdlib.
 #
 # The child's stdin is reopened onto the snapshot FILE after the fork, because
-# the two channels are separate by design (docs/flow-tui.md): the document
+# the two channels are separate by design (docs/crowsnest.md): the document
 # arrives on stdin and the keys come from /dev/tty, which the fork has already
 # made the slave side of this pty.
 set -u
@@ -22,8 +22,8 @@ set -u
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TUI="$ROOT/bin/fm-flow-tui.mjs"
-TMP_ROOT=$(fm_test_tmproot fm-flow-tui-pty)
+TUI="$ROOT/bin/fm-crowsnest-tui.mjs"
+TMP_ROOT=$(fm_test_tmproot fm-crowsnest-tui-pty)
 mkdir -p "$TMP_ROOT"
 
 command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
@@ -31,7 +31,7 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 python3 -c 'import pty' 2>/dev/null || { echo "skip: python3 has no pty module"; exit 0; }
 
 # Where each PR cell is, from the renderer's own layout. Stdin is /dev/null for
-# the reason tests/fm-flow-tui.test.sh states at its own probe: importing this
+# the reason tests/fm-crowsnest-tui.test.sh states at its own probe: importing this
 # module by path runs its main(), which otherwise waits on stdin forever.
 read -r PR_CELL CI_CELL <<EOF
 $(node --input-type=module -e \
@@ -108,7 +108,7 @@ PY
 snapshot() {  # <agents-json> -> file
   local f="$TMP_ROOT/snap.$$.$RANDOM.json"
   jq -n --argjson agents "$1" '{
-    schema:"fm-flow-snapshot.v2", generated:"2026-09-24T10:15:00Z",
+    schema:"crowsnest-snapshot.v2", generated:"2026-09-24T10:15:00Z",
     generated_epoch:1790000000, fm_home:"/home/x/firstmate", agents:$agents
   }' >"$f"
   printf '%s\n' "$f"
@@ -137,11 +137,11 @@ rights() {  # <cell-index>
   printf '%s\n' "${out#,}"
 }
 
-# The two commands the viewer is given. `$FM_FLOW_PR` must survive THIS shell
+# The two commands the viewer is given. `$FM_CROWSNEST_PR` must survive THIS shell
 # untouched: it is expanded by the child the viewer launches, and that the
 # viewer tells that child the right row is the whole thing under test.
 # shellcheck disable=SC2016
-pr_cmd() { printf 'printf "%%s" "$FM_FLOW_PR" > %s/pr' "$1"; }
+pr_cmd() { printf 'printf "%%s" "$FM_CROWSNEST_PR" > %s/pr' "$1"; }
 win_cmd() { printf 'printf window > %s/window' "$1"; }
 
 drive() {  # <snapshot-file> <keys> <marker-dir> [tui args...]
@@ -305,7 +305,7 @@ pass "a refresh key pressed during a running refresh earns one follow-up refresh
 #
 # Waiting for the run in flight and then for a whole second one made a key cost
 # two collector runs: 29 s on the captain's fleet on 2026-12-02, against 8 s
-# for a key pressed while idle (docs/flow-tui.md "Cost"). The first run here
+# for a key pressed while idle (docs/crowsnest.md "Cost"). The first run here
 # would take 30 s and starts a child of its own, so stopping only the shell
 # would leave that child behind. Both must be gone, its answer must never be
 # drawn, and being stopped must never be reported as a failed refresh.
@@ -392,12 +392,12 @@ pass "a timed refresh shows no refreshing marker"
 # --- the normal entry point: repository sections, a saved bar colour, and the
 # --- selection held on the same worker across a refresh that regroups it -------
 #
-# Driven through bin/fm-flow.sh itself, the captain's own command, over a
+# Driven through bin/fm-crowsnest.sh itself, the captain's own command, over a
 # disposable home: the real collector reads a fixture fleet and a fixture
 # no-mistakes database, and every outside tool is a fake on PATH, so nothing
 # here reads the live fleet or its tmux server. `--open` runs in its dry-run
 # mode, which names the window it would have opened.
-FLOW="$ROOT/bin/fm-flow.sh"
+FLOW="$ROOT/bin/fm-crowsnest.sh"
 EP="$TMP_ROOT/entry"
 mkdir -p "$EP/home/state" "$EP/home/config" "$EP/bin" "$EP/alpha" "$EP/beta"
 for t in a1:alpha a2:alpha b1:beta; do
@@ -456,9 +456,9 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$EP/bin/gh"
 chmod +x "$EP/bin/"*
 
 cat >"$TMP_ROOT/drive-flow.py" <<'PY'
-"""Run bin/fm-flow.sh on a 200x60 pty, send keys, print the final screen.
+"""Run bin/fm-crowsnest.sh on a 200x60 pty, send keys, print the final screen.
 
-argv: <fm-flow.sh> <keys>; `swap` runs $DRIVE_SWAP and refreshes after it.
+argv: <fm-crowsnest.sh> <keys>; `swap` runs $DRIVE_SWAP and refreshes after it.
 The screen is rebuilt from the viewer's own row writes (ESC[<row>;1H<line>),
 the last write to each row winning, and printed one row per line.
 """
@@ -520,8 +520,8 @@ print("OPENED:" + ";".join(re.findall(r"action=\w+ target=\S+", text)))
 PY
 
 entry() {  # <keys>
-  PATH="$EP/bin:$PATH" FM_HOME="$EP/home" FM_FLOW_OPEN_DRY_RUN=1 DRIVE_SWAP="$EP/swap.sh" \
-    FM_FLOW_SNAPSHOT_DB="$EP/state.sqlite" FM_FLOW_SNAPSHOT_FLEET_JSON="$EP/fleet.json" \
+  PATH="$EP/bin:$PATH" FM_HOME="$EP/home" FM_CROWSNEST_OPEN_DRY_RUN=1 DRIVE_SWAP="$EP/swap.sh" \
+    FM_CROWSNEST_SNAPSHOT_DB="$EP/state.sqlite" FM_CROWSNEST_SNAPSHOT_FLEET_JSON="$EP/fleet.json" \
     python3 "$TMP_ROOT/drive-flow.py" "$FLOW" "$1" 2>/dev/null
 }
 strip() { sed 's/\x1b\[[0-9;]*m//g'; }
@@ -534,8 +534,8 @@ printf '%s\n' "$plain" | grep -n -e '^── ' -e 'Agent [0-9]' | sed 's/ \{3,\}
 order=$(printf '%s\n' "$plain" | grep -o -e '^── [a-z]*' -e 'Agent [0-9]  [a-z0-9]*' | tr '\n' '|')
 [ "$order" = "── alpha|Agent 1  a1|Agent 2  a2|── beta|Agent 3  b1|" ] ||
   fail "the entry point did not group agents under their repositories: $order"
-[ "$(jq -c . "$EP/home/config/flow-bar-colours.json")" = '{"a2":"red"}' ] ||
-  fail "c did not save the selected agent's colour: $(cat "$EP/home/config/flow-bar-colours.json" 2>&1)"
+[ "$(jq -c . "$EP/home/config/crowsnest-bar-colours.json")" = '{"a2":"red"}' ] ||
+  fail "c did not save the selected agent's colour: $(cat "$EP/home/config/crowsnest-bar-colours.json" 2>&1)"
 assert_contains "$plain" "c bar colour" "the colour key is not named on screen"
 assert_contains "$plain" "bar colour for a2: red" "the colour change was not confirmed on screen"
 pass "the entry point groups agents by repository, and c colours and saves only the selected agent"
@@ -578,7 +578,7 @@ pass "an open viewer picks up a new run on refresh, keeps the cursor on the same
 # a2 wears its own red and a1 none, so alpha is mixed. C on a2 makes the whole
 # section one colour, the first, because alpha has none of its own, and clears
 # a2's single colour; the title and line take it, the count stays dim.
-CF="$EP/home/config/flow-bar-colours.json"
+CF="$EP/home/config/crowsnest-bar-colours.json"
 printf '{"a2":"red"}\n' > "$CF"
 out=$(entry "down,repo")
 plain=$(printf '%s\n' "$out" | strip)

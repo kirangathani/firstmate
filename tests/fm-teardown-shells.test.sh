@@ -45,7 +45,7 @@ FM_TEST_CLEANUP_DIRS+=("$TMP_ROOT")
 # below signals nothing that lacks it.
 export FM_TEARDOWN_SHELLS_FIXTURE="$TMP_ROOT"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
-FLOW="$ROOT/bin/fm-flow-snapshot.sh"
+FLOW="$ROOT/bin/fm-crowsnest-snapshot.sh"
 TRACKED="$TMP_ROOT/tracked-pids"
 : > "$TRACKED"
 # Each case's per-task temp root, named as bin/fm-spawn.sh names it.

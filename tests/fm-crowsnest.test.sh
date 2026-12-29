@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Behavior tests for the fleet pipeline view's entry point.
+# Behavior tests for the crowsnest's entry point.
 #
-# bin/fm-flow.sh exists for one reason: the viewer reads its snapshot on stdin,
+# bin/fm-crowsnest.sh exists for one reason: the viewer reads its snapshot on stdin,
 # stdin ends the moment that document has been read, and a watch loop therefore
 # has no second document to read. This script is what gives it one, and the
 # assertion that matters is that the command it hands over as --refresh-cmd is
@@ -14,17 +14,17 @@ set -u
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-FLOW="$ROOT/bin/fm-flow.sh"
-TMP_ROOT=$(fm_test_tmproot fm-flow)
+FLOW="$ROOT/bin/fm-crowsnest.sh"
+TMP_ROOT=$(fm_test_tmproot fm-crowsnest)
 mkdir -p "$TMP_ROOT"
 
-[ -x "$FLOW" ] || fail "bin/fm-flow.sh is not executable"
-bash -n "$FLOW" || fail "bin/fm-flow.sh is not syntactically valid"
+[ -x "$FLOW" ] || fail "bin/fm-crowsnest.sh is not executable"
+bash -n "$FLOW" || fail "bin/fm-crowsnest.sh is not syntactically valid"
 pass "the entry point is executable and parses"
 
 out=$("$FLOW" --help); rc=$?
 expect_code 0 $rc "--help must exit 0"
-assert_contains "$out" "fm-flow.sh" "help does not name the command"
+assert_contains "$out" "fm-crowsnest.sh" "help does not name the command"
 assert_contains "$out" "--open" "help does not document --open"
 pass "--help explains the command"
 
@@ -38,41 +38,41 @@ pass "a flag missing its value is refused"
 
 # --- the refresh command is the collector argv, verbatim ---------------------
 #
-# Driven through a mirror of bin/ holding the real fm-flow.sh next to a fake
+# Driven through a mirror of bin/ holding the real fm-crowsnest.sh next to a fake
 # collector and a fake viewer, so the test observes the exact argv handoff
 # without running a real fleet snapshot.
 
 mirror="$TMP_ROOT/bin"
 mkdir -p "$mirror"
-cp "$FLOW" "$mirror/fm-flow.sh"
-cat >"$mirror/fm-flow-snapshot.sh" <<'EOF'
+cp "$FLOW" "$mirror/fm-crowsnest.sh"
+cat >"$mirror/fm-crowsnest-snapshot.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_SNAPSHOT_LOG"
-printf '{"schema":"fm-flow-snapshot.v2","generated_epoch":1,"agents":[]}\n'
+printf '{"schema":"crowsnest-snapshot.v2","generated_epoch":1,"agents":[]}\n'
 EOF
-cat >"$mirror/fm-flow-tui.mjs" <<'EOF'
+cat >"$mirror/fm-crowsnest-tui.mjs" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_TUI_ARGV"
 cat >"$FAKE_TUI_STDIN"
 EOF
-chmod +x "$mirror/fm-flow-snapshot.sh" "$mirror/fm-flow-tui.mjs"
+chmod +x "$mirror/fm-crowsnest-snapshot.sh" "$mirror/fm-crowsnest-tui.mjs"
 
 export FAKE_SNAPSHOT_LOG="$TMP_ROOT/collect.log"
 export FAKE_TUI_ARGV="$TMP_ROOT/tui.argv"
 export FAKE_TUI_STDIN="$TMP_ROOT/tui.stdin"
 : >"$FAKE_SNAPSHOT_LOG"
 
-"$mirror/fm-flow.sh" --no-ci --task alpha-1 >/dev/null 2>&1 ||
+"$mirror/fm-crowsnest.sh" --no-ci --task alpha-1 >/dev/null 2>&1 ||
   fail "the entry point failed on a healthy collector"
 
-assert_grep "fm-flow-snapshot.v2" "$FAKE_TUI_STDIN" "the first frame was not fed in on stdin"
+assert_grep "crowsnest-snapshot.v2" "$FAKE_TUI_STDIN" "the first frame was not fed in on stdin"
 assert_grep "--watch" "$FAKE_TUI_ARGV" "the viewer was not started in watch mode"
 
 refresh=$(grep -A1 -- '--refresh-cmd' "$FAKE_TUI_ARGV" | tail -1)
 [ -n "$refresh" ] || fail "no --refresh-cmd was passed to the viewer"
 assert_contains "$refresh" "--no-ci" "the refresh command dropped --no-ci"
 assert_contains "$refresh" "alpha-1" "the refresh command dropped --task"
-assert_contains "$refresh" "fm-flow-snapshot.sh" "the refresh command does not run the collector"
+assert_contains "$refresh" "fm-crowsnest-snapshot.sh" "the refresh command does not run the collector"
 pass "the refresh command carries the same collector arguments as the first frame"
 
 # Enter has a second meaning on the two cells that are about the PR, and this
@@ -82,7 +82,7 @@ pass "the refresh command carries the same collector arguments as the first fram
 prcmd=$(grep -A1 -- '--open-pr-cmd' "$FAKE_TUI_ARGV" | tail -1)
 [ -n "$prcmd" ] || fail "no --open-pr-cmd was passed to the viewer"
 assert_contains "$prcmd" "fm-open-url.sh" "the PR-open command does not run the url opener"
-assert_contains "$prcmd" 'FM_FLOW_PR' "the PR-open command does not carry the selected row's PR"
+assert_contains "$prcmd" 'FM_CROWSNEST_PR' "the PR-open command does not carry the selected row's PR"
 prhint=$(grep -A1 -- '--open-pr-hint' "$FAKE_TUI_ARGV" | tail -1)
 assert_contains "$prhint" "browser" "the PR-open hint does not say the browser is where it goes"
 [ -x "$ROOT/bin/fm-open-url.sh" ] || fail "the url opener that command names is not executable"
@@ -100,14 +100,14 @@ pass "running the refresh command re-collects with identical arguments"
 
 # --- a failed collector is reported, not drawn -------------------------------
 
-cat >"$mirror/fm-flow-snapshot.sh" <<'EOF'
+cat >"$mirror/fm-crowsnest-snapshot.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "collector exploded" >&2
 exit 1
 EOF
-chmod +x "$mirror/fm-flow-snapshot.sh"
+chmod +x "$mirror/fm-crowsnest-snapshot.sh"
 : >"$FAKE_TUI_ARGV"
-out=$("$mirror/fm-flow.sh" 2>&1); rc=$?
+out=$("$mirror/fm-crowsnest.sh" 2>&1); rc=$?
 expect_code 1 $rc "a failed snapshot must exit 1"
 assert_contains "$out" "nothing to draw" "a failed snapshot was not explained"
 [ ! -s "$FAKE_TUI_ARGV" ] || fail "the viewer was launched after the snapshot failed"
@@ -188,7 +188,7 @@ if command -v tmux >/dev/null 2>&1; then
     # it reports the decision without attaching anything to this test's pty.
     if command -v script >/dev/null 2>&1; then
       dry() {  # <env-assignments...>
-        script -qec "env $* FM_HOME='$TMP_ROOT/home' FM_FLOW_OPEN_DRY_RUN=1 '$FLOW' --open real-1" \
+        script -qec "env $* FM_HOME='$TMP_ROOT/home' FM_CROWSNEST_OPEN_DRY_RUN=1 '$FLOW' --open real-1" \
           /dev/null 2>/dev/null | tr -d '\r'
       }
       got=$(dry "TMUX=")
@@ -219,13 +219,13 @@ fi
 # the captain gets BACK, and only this script knows which. The viewer must not
 # guess, so it is handed the sentence rather than composing one.
 : >"$FAKE_TUI_ARGV"
-cat >"$mirror/fm-flow-snapshot.sh" <<'EOF'
+cat >"$mirror/fm-crowsnest-snapshot.sh" <<'EOF'
 #!/usr/bin/env bash
-printf '{"schema":"fm-flow-snapshot.v2","generated_epoch":1,"agents":[]}\n'
+printf '{"schema":"crowsnest-snapshot.v2","generated_epoch":1,"agents":[]}\n'
 EOF
-chmod +x "$mirror/fm-flow-snapshot.sh"
+chmod +x "$mirror/fm-crowsnest-snapshot.sh"
 
-TMUX='' "$mirror/fm-flow.sh" >/dev/null 2>&1 || fail "the entry point failed with TMUX unset"
+TMUX='' "$mirror/fm-crowsnest.sh" >/dev/null 2>&1 || fail "the entry point failed with TMUX unset"
 hint=$(grep -A1 -- '--open-hint' "$FAKE_TUI_ARGV" | tail -1)
 assert_contains "$hint" "attach" "a terminal outside tmux was not told enter attaches"
 assert_contains "$hint" "come back" "the hint did not say how to get back"

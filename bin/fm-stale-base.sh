@@ -25,7 +25,7 @@
 #               sibling unaddressed is blocked the same way, so the immediate
 #               trigger being missed (an absorbed wake, a skipped refresh)
 #               cannot let the condition survive a whole turn.
-#   VIEW      - bin/fm-flow-snapshot.sh, through --records below, which draws
+#   VIEW      - bin/fm-crowsnest-snapshot.sh, through --records below, which draws
 #               "behind main" on the fleet view from this answer rather than
 #               asking the question a second time.
 #
@@ -131,7 +131,7 @@
 # to its head, so a held task that is level cannot hide the ones after it.
 #
 # --records prints one tab-separated line per ship task this sweep can place,
-# for bin/fm-flow-snapshot.sh, which draws "behind main" from it rather than
+# for bin/fm-crowsnest-snapshot.sh, which draws "behind main" from it rather than
 # asking the question a second time. It reports every task, captain-driven and
 # upstream-waiting ones included, because the view draws those too, and it
 # prints nothing else and always exits 0. Named ids restrict it to those tasks,

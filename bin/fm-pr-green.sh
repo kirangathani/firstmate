@@ -20,12 +20,12 @@
 # policy both implement.
 #
 # THE ONE EXCUSABLE CHECK is resolved through bin/fm-attestation-lib.sh, the
-# owner the merge gate and the read-only pipeline view already share, and never
+# owner the merge gate and the read-only crowsnest already share, and never
 # by a second reading here. Without it this command would be useless on exactly
 # the projects that need it: firstmate itself is registered direct-PR, so
 # `PR must be raised via no-mistakes` fails on every one of its PRs by
 # construction and every poll would report red forever (the same permanent-red
-# indicator that library's header records being fixed for the pipeline view on
+# indicator that library's header records being fixed for the crowsnest on
 # 2026-08-09). An excused check is still not EVIDENCE that anything ran, so it
 # is subtracted before asking whether this PR reported any checks at all,
 # exactly as the merge gate subtracts it. When it excuses, the check and the

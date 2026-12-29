@@ -39,7 +39,7 @@
 # DISPATCHED task's state/<id>.meta rather than out of argv. It is the same
 # input shape - which testing skip does this task carry - written down instead of
 # typed, so it belongs to the same owner: bin/fm-pr-merge.sh's waiver banner and
-# bin/fm-flow-snapshot.sh's skipped-stage rendering must agree about what the
+# bin/fm-crowsnest-snapshot.sh's skipped-stage rendering must agree about what the
 # record says, and two greps in two scripts is how they would stop agreeing.
 
 # Accumulated state, valid after fm_testing_skip_reset plus a pass of
