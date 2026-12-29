@@ -1154,7 +1154,12 @@ function ciCell(agent, anim, band = null) {
       const failing = failed > 0 ? `${failed} fail so far` : "";
       const b = box("GITHUB CI", state, CIW, {
         dashed: true,
-        timer: elapsed ? `${passed}/${total}  ${elapsed}` : `${passed}/${total} so far`,
+        // With no elapsed to state - no pipeline run is timing it - a live
+        // cell says `running`, the captain's own picture for a task whose
+        // local skip leaves GitHub as the only check (2026-12-29); a cell whose
+        // worker is gone is not counting, so it says only how far it got.
+        timer: elapsed ? `${passed}/${total}  ${elapsed}`
+          : state === "live" ? `${passed}/${total} running` : `${passed}/${total} so far`,
         timer2: failing,
         anim,
       });
@@ -2137,7 +2142,8 @@ export function render(snap, opts) {
   // count this view was reported for.
   const wide = agents.some(hasPipeline);
   out.push(headerLine([
-    { s: white("fleet pipeline"), pri: 0 },
+    // The view is the crowsnest, the captain's name for it (2026-12-29).
+    { s: white("crowsnest"), pri: 0 },
     { s: dim(`${agents.length} agents`), pri: 3 },
     { s: needs ? yellow(`${needs} ready to merge`) : dim("0 ready to merge"), pri: needs ? 1 : 4 },
     // The key to the role names' colours under the boxes: who does a step.

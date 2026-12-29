@@ -1,5 +1,7 @@
 # The fleet pipeline view
 
+Its top line is titled `crowsnest`, the captain's name for the view (2026-12-29); its files and commands keep their names until a later rename.
+
 A captain-facing instrument that renders every live worker as one row: a full horizontal no-mistakes pipeline for a ship task, and a compact identity-and-state row for a worker that runs no pipeline.
 It is not part of the supervision loop: the captain runs it as a plain command, and firstmate never opens it.
 
@@ -1055,6 +1057,16 @@ The view drew that as `run failed: daemon shutting down` and FAIL on the step it
 That exact error, matched exactly and never by a looser word, now draws `stopped: no-mistakes restarted` on the head line in the terminal's own foreground colour, and the step it was on as `stopped`, in no verdict colour.
 When every step up to the PR had finished and only the pipeline's own CI watching was cut off, there is no run message at all: GitHub's own checks are the truth from there.
 Any other failure, `daemon crashed during execution` included, keeps its FAIL and its own message.
+
+## A local testing skip granted after earlier runs
+
+A local testing skip granted after the branch had already run no-mistakes makes those runs history (the captain's rule, 2026-12-29): ELN's Bureaucrat was granted one after run #10 and kept drawing run #10, its FAIL and "daemon shutting down".
+When the skip's `local_skip_granted_at`, which `bin/fm-authority.sh` writes, is later than the newest run's creation, the collector emits no run for the row - no number, message, times or results - and its `plan` is that run's own stages, so the view draws the whole pipeline with every stage no-mistakes would have run in the skipped blue, `skipped` under it and nothing else.
+Building, push+PR (`by hand`, `crewmate`), GITHUB CI and pre-merge are drawn as usual; GITHUB CI, with no run timing it, reads `N/M running` while its checks run.
+A run created after the grant is drawn as a normal run.
+With no readable grant time, a run still going is drawn as today and a finished one counts as history.
+A local-skip task that never ran no-mistakes draws the short line, building to pre-merge, and a direct-PR project is unchanged.
+`tests/fm-flow-snapshot.test.sh` holds the captain's approved picture of Bureaucrat's case as one end-to-end test.
 
 ## The `rebase` box is labelled `merge`
 
