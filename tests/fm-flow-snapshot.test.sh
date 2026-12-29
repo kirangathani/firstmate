@@ -2513,3 +2513,55 @@ sa_db "$TMP_ROOT/sa3.sqlite" 0 0 ""
 got=$(sa_read "$TMP_ROOT/sa3.sqlite")
 [ "$got" = '{}' ] || fail "with neither table the row claimed agents: $got"
 pass "with no record of a run's agents nothing is claimed"
+
+# --- a local testing skip granted after earlier runs makes them history -------
+#
+# The captain's rule (2026-12-29): ELN's Bureaucrat was granted a local skip
+# after run #10 and kept drawing run #10, its FAIL and "daemon shutting down".
+# A run created before bin/fm-authority.sh's local_skip_granted_at is history:
+# the row carries no run, and its plan is the old run's own stages so the view
+# draws them all skipped. A run created after the grant is drawn as normal, a
+# task that never ran draws the short line, and with no readable grant time a
+# run still going stays while a finished one is history.
+LS="$TMP_ROOT/local-skip"
+mkdir -p "$LS/home/state"
+sqlite3 "$LS/db.sqlite" <<SQL
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT, upstream_url TEXT, fork_url TEXT,
+  default_branch TEXT DEFAULT 'main', created_at INTEGER);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, awaiting_agent_since INTEGER, created_at INTEGER,
+  updated_at INTEGER, worktree_dir TEXT);
+CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+  status TEXT, exit_code INTEGER, duration_ms INTEGER);
+INSERT INTO repos VALUES ('r1','$PROJECT','u',NULL,'main',1);
+INSERT INTO runs VALUES
+  ('RUNOLD','r1','fm/ls-history','h','b','failed',NULL,'daemon shutting down',NULL,2000,2500,NULL),
+  ('RUNNEW','r1','fm/ls-newer','h','b','completed',NULL,NULL,NULL,6000,6500,NULL),
+  ('RUNFIN','r1','fm/ls-notime-done','h','b','completed',NULL,NULL,NULL,2000,2500,NULL),
+  ('RUNLIVE','r1','fm/ls-notime-live','h','b','running',NULL,NULL,NULL,2000,2500,NULL);
+INSERT INTO step_results VALUES
+  ('s1','RUNOLD','intent',1,'completed',0,10),('s2','RUNOLD','rebase',2,'completed',0,10),
+  ('s3','RUNOLD','review',3,'failed',1,10),('s4','RUNOLD','push',4,'pending',NULL,0),
+  ('s5','RUNOLD','pr',5,'pending',NULL,0),('s6','RUNOLD','ci',6,'pending',NULL,0);
+SQL
+for t in ls-never:5000 ls-history:5000 ls-newer:5000 ls-notime-done: ls-notime-live:; do
+  id=${t%%:*} at=${t#*:}
+  fm_write_meta "$LS/home/state/$id.meta" kind=ship mode=no-mistakes "project=$PROJECT" \
+    worktree=/wt/ls "window=fm:$id" spawned_at=1 local_skip=on ${at:+local_skip_granted_at=$at}
+done
+jq -n --arg p "$PROJECT" --arg h "$LS/home" '{tasks: ["ls-never", "ls-history", "ls-newer", "ls-notime-done", "ls-notime-live"]
+  | map({id: ., kind: "ship", mode: "no-mistakes", project: $p, paths: {worktree: {path: "/wt/ls"},
+         meta: {path: ($h + "/state/" + . + ".meta"), present: true}},
+         endpoint: {target: ("fm:" + .), exists: true}, pr: {url: null}})}' > "$LS/fleet.json"
+PATH="$FAKEBIN:$PATH" FM_HOME="$LS/home" FM_FAKE_BUSY=1 FM_FLOW_SNAPSHOT_DB="$LS/db.sqlite" \
+  FM_FLOW_SNAPSHOT_FLEET_JSON="$LS/fleet.json" FM_FLOW_SNAPSHOT_NOW_EPOCH=10000 \
+  "$SNAPSHOT" --no-ci > "$LS/out.json" 2>/dev/null || fail "the local-skip snapshot failed"
+ls_row() { jq -r --arg id "$1" '.agents[] | select(.id == $id)
+  | "\(.run.present)|\(.run_number)|\(.plan | join(" "))"' "$LS/out.json"; }
+[ "$(ls_row ls-history)" = "false|null|intent rebase review push pr ci" ] ||
+  fail "a run older than the local-skip grant was not history: $(ls_row ls-history)"
+[ "$(ls_row ls-never)" = "false|null|" ] || fail "a local-skip task that never ran did not draw the short line: $(ls_row ls-never)"
+[ "$(ls_row ls-newer)" = "true|1|" ] || fail "a run created after the grant was not drawn as a run: $(ls_row ls-newer)"
+[ "$(ls_row ls-notime-done)" = "false|null|" ] || fail "with no grant time a finished run was not history: $(ls_row ls-notime-done)"
+[ "$(ls_row ls-notime-live)" = "true|1|" ] || fail "with no grant time a live run was not drawn as today: $(ls_row ls-notime-live)"
+pass "a local skip granted after a run makes it history, drawn as its stages skipped, and a newer or live run is drawn as a run"

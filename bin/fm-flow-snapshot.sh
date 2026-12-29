@@ -1161,14 +1161,50 @@ agent_json() {  # <task-json>
   default_branch=main
   local collect_ok=true collect_reason='' collect_source=axi
 
-  local plan='[]'
+  local plan='[]' history='' granted hist_created hist_status
   idx=$(run_index "$branch")
+  # A LOCAL testing skip, the captain's rule (2026-12-29). Granted after the
+  # branch had already run no-mistakes, its runs are history: ELN's Bureaucrat
+  # was granted one after run #10 and kept drawing run #10, its FAIL and its
+  # restart message. The row then draws the whole pipeline the last run had,
+  # every stage skipped, with none of that run's number, message, times or
+  # results. bin/fm-authority.sh records the grant's time as
+  # local_skip_granted_at: a run created after it is newer than the grant and
+  # drawn as a normal run; with no readable grant time a run still going is
+  # drawn as today and a finished one counts as history. A local-skip task that
+  # never ran no-mistakes draws the short line, building to pre-merge.
+  if [ "$skip_local" = true ]; then
+    if [ -z "$idx" ]; then
+      history=never
+    else
+      hist_status=$(printf '%s' "$idx" | cut -d'|' -f2)
+      hist_created=$(printf '%s' "$idx" | cut -d'|' -f4)
+      granted=$(fm_meta_get "$meta" local_skip_granted_at)
+      case "$granted" in
+        ''|*[!0-9]*)
+          case $hist_status in completed|failed|cancelled) history=$(printf '%s' "$idx" | cut -d'|' -f1) ;; esac ;;
+        *)
+          case "$hist_created" in
+            ''|*[!0-9]*) ;;
+            *) [ "$granted" -le "$hist_created" ] || history=$(printf '%s' "$idx" | cut -d'|' -f1) ;;
+          esac ;;
+      esac
+      [ -z "$history" ] || idx=
+    fi
+  fi
   if [ -z "$idx" ]; then
     collect_reason='no pipeline run for this branch'
     # What this row will run, only where history speaks for it: this row's
     # repository under the build installed now. Empty otherwise, and the viewer
     # then draws only the stages every task has.
-    plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .)
+    case "$history" in
+      '') plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .) ;;
+      never) ;;
+      *)
+        collect_reason="the local testing skip was granted after this branch's last pipeline run"
+        plan=$(sqlite3 "file:$NM_DB?mode=ro" "SELECT step_name FROM step_results WHERE run_id = '$history' ORDER BY step_order;" \
+          2>/dev/null | jq -R . | jq -sc .) ;;
+    esac
     [ -n "$plan" ] || plan='[]'
   else
     # The error text is the last field on purpose: `read` hands the remainder
