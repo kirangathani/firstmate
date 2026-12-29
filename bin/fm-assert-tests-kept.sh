@@ -85,6 +85,34 @@
 # cannot supply the premise, and the one case where it does not run this script
 # at all (a signed CI skip); see its header.
 #
+# --main-test-record <file> is check 2's second cost control: evidence that
+# no-mistakes' own Test step already ran main's version of these tests against
+# this exact branch (its docs/src/content/docs/concepts/main-tests.md owns what
+# that step runs and what each status means). <file> is the JSON Lines
+# `no-mistakes axi main-tests` printed. It is used only when its `record` line
+# says the branch's own tests passed and EVERY line's head is the compare side's
+# commit and base_tip the base's commit; anything else leaves the run exactly as
+# it is without the flag. When used:
+#   - A recorded test VOUCHES for itself when its status is `pass`, or when it is
+#     `failing` or `missing` and an approved `override` line names the same
+#     file, name, status and main blob; either way its main blob must be the
+#     base's own blob of that file. `not-run`, `fails-on-main` and `skipped`
+#     vouch for nothing.
+#   - A recorded `failing` or `missing` test with no approved override is
+#     reported here as `failing:` or `missing:`, whatever check 1 and check 2
+#     find, so the record can only add refusals of that kind.
+#   - A base identifier is covered when the recorded tests of its file that its
+#     name accounts for (bin/fm-test-exec-lib.sh's fm_reported_name_accounts, the
+#     rule check 2's own accounting uses) are at least one and all vouch.
+#   - A base test file every one of whose identifiers is covered is not run here;
+#     its identifiers are reported as `record-covered:`. Any other file runs
+#     exactly as it would without the flag.
+#   - A `missing:` or `failing:` finding is reported as `record-covered:`
+#     instead only when every recorded test its name accounts for is an
+#     approved override. A recorded `pass` never excuses a finding, so a test
+#     the branch deleted by name still refuses as it does today.
+# The second line of output says whether the record was used and why not.
+#
 # A base test file check 2 could not actually execute is NOT a pass. Each of its
 # identifiers is reported as `unexecuted:`, because a bare green result that
 # means "nothing was run" reads as verified while catching nothing - the precise
@@ -230,6 +258,12 @@
 #   - `assumed-covered: <file>::<name>` per identifier check 2 deliberately did
 #     not run because --assume-branch-suite-green was passed and the branch's
 #     copy of its test file is byte-identical. Absent entirely without the flag.
+#   - `main-test-record: used run <id> head <sha> base <sha>` or
+#     `main-test-record: not used: <reason>`, as the second line, only when
+#     --main-test-record was passed.
+#   - `record-covered: <file>::<name>` per identifier the main-test record
+#     vouched for in place of a run here, or whose finding an approved override
+#     excused (see --main-test-record above). Absent entirely without the flag.
 #   - `unstable: <file>::<name>` per base-run assertion name check 2 could not
 #     resolve in check 1's static extraction of the same file, so the two runs
 #     could not be compared over it. <name> is the name the BASE RUN reported,
@@ -237,8 +271,9 @@
 #     it differs run to run by definition, so a supersession over one needs the
 #     `ids:` glob form, and fixing the test is the real answer.
 #   - `summary: missing=<n> failing=<n> unexecuted=<n> skipped=<n>
-#     unaccounted=<n> assumed-covered=<n> unstable=<n> executed-files=<n>`
-#     always, as the last line, whether or not anything was found.
+#     unaccounted=<n> assumed-covered=<n> unstable=<n> executed-files=<n>
+#     record-covered=<n>` always, as the last line, whether or not anything was
+#     found. `record-covered=` is appended last for the same reason.
 #     `assumed-covered=`, `unstable=` and `executed-files=` are appended after
 #     the five older fields so those keep their positions for anything already
 #     reading them.
@@ -254,7 +289,8 @@
 #     instead. bin/fm-reverify-base.sh is the caller that reads it.
 #   - Exit 1 when ANY of `missing:`, `failing:`, `unexecuted:` or `unstable:` is
 #     non-empty, exit 0 when all four are empty. `skipped:`, `unaccounted:` and
-#     `assumed-covered:` are reported but do NOT affect the exit code. This
+#     `assumed-covered:` and `record-covered:` are reported but do NOT affect
+#     the exit code. This
 #     script reports; it does not decide which classes block a merge (that is
 #     bin/fm-pr-merge.sh's contract, not this one's).
 #   - Exit 2 when the check cannot run at all, so a caller gating on this
@@ -299,6 +335,9 @@ usage() {
   echo "         test suite is verified green for this run, which lets check 2 skip a base" >&2
   echo "         test file the branch's copy matches byte for byte. Skipped identifiers are" >&2
   echo "         reported as 'assumed-covered:', never as a pass. Off by default." >&2
+  echo "       --main-test-record <file>: no-mistakes' own record of main's old tests for this" >&2
+  echo "         head and base (axi main-tests output); tests it vouches for are not re-run," >&2
+  echo "         and are reported as 'record-covered:'. Off by default." >&2
 }
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
@@ -310,12 +349,19 @@ fi
 # in either mode and in any position without either mode's rigid positional
 # grammar having to grow an optional slot it would then have to skip over.
 ASSUME_GREEN=0
+MAIN_TEST_RECORD=
 POSITIONAL=()
-for arg in "$@"; do
-  case "$arg" in
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --assume-branch-suite-green) ASSUME_GREEN=1 ;;
-    *) POSITIONAL+=("$arg") ;;
+    --main-test-record)
+      [ "$#" -ge 2 ] || { usage; exit 2; }
+      MAIN_TEST_RECORD=$2
+      shift
+      ;;
+    *) POSITIONAL+=("$1") ;;
   esac
+  shift
 done
 set -- ${POSITIONAL[@]+"${POSITIONAL[@]}"}
 
@@ -618,6 +664,55 @@ trap 'cleanup_scratch_env "$TMPD/base-tree"; cleanup_scratch_env "$TMPD/branch-t
 FM_TEST_EXEC_CACHE_DIR="$TMPD/probe-cache"
 mkdir -p "$FM_TEST_EXEC_CACHE_DIR"
 
+# --- the main-test record (contract in this script's header) -----------------
+# One row per recorded old test: <class>\t<file>\t<name>, class being pass,
+# override, bad-failing, bad-missing or other. Empty RECORD_ROWS means unused.
+RECORD_ROWS=
+if [ -n "$MAIN_TEST_RECORD" ]; then
+  record_reason=
+  rec_head=$(git -C "$WT" rev-parse --verify --quiet "$COMPARE_REF^{commit}" 2>/dev/null || true)
+  rec_base=$(git -C "$WT" rev-parse --verify --quiet "$BASE^{commit}" 2>/dev/null || true)
+  if ! command -v jq >/dev/null 2>&1; then
+    record_reason="jq is not installed"
+  elif [ ! -f "$MAIN_TEST_RECORD" ]; then
+    record_reason="no record file at $MAIN_TEST_RECORD"
+  elif [ -z "$rec_head" ] || [ -z "$rec_base" ]; then
+    record_reason="the compare side or the base does not resolve to a commit"
+  else
+    record_check=$(jq -rs --arg h "$rec_head" --arg b "$rec_base" '
+      if length == 0 or .[0].type != "record" then "no record line"
+      elif .[0].branch_tests_passed != true then "the run says the branch tests did not pass"
+      elif any(.[]; .head != $h) then "it holds for head \(.[0].head), not \($h)"
+      elif any(.[]; .base_tip != $b) then "it holds for base \(.[0].base_tip), not \($b)"
+      else "ok \(.[0].run_id)" end' "$MAIN_TEST_RECORD" 2>/dev/null) || record_check="it is not readable JSON Lines"
+    case "$record_check" in
+      "ok "*) ;;
+      *) record_reason=$record_check ;;
+    esac
+  fi
+  if [ -z "$record_reason" ]; then
+    RECORD_ROWS="$TMPD/record-rows"
+    jq -rs '
+      (map(select(.type == "override") | {key: ([.file, .name, .status, .main_blob] | @json), value: true}) | from_entries) as $ov
+      | .[] | select(.type == "old-test")
+      | [ (if .status == "pass" then "pass"
+           elif .status == "failing" or .status == "missing" then
+             (if $ov[[.file, .name, .status, .main_blob] | @json] then "override" else "bad-" + .status end)
+           else "other" end), .file, .name, .main_blob ] | @tsv' "$MAIN_TEST_RECORD" |
+      while IFS=$'\t' read -r cls rf rn rb; do
+        # A test vouches only for main's own version of its file (header).
+        case "$cls" in
+          pass|override)
+            [ "$(git -C "$WT" rev-parse --verify --quiet "$BASE:$rf" 2>/dev/null)" = "$rb" ] || cls=other ;;
+        esac
+        printf '%s\t%s\t%s\n' "$cls" "$rf" "$rn"
+      done > "$RECORD_ROWS"
+    printf 'main-test-record: used run %s head %s base %s\n' "${record_check#ok }" "$rec_head" "$rec_base"
+  else
+    printf 'main-test-record: not used: %s\n' "$record_reason"
+  fi
+fi
+
 # --- check 1: every base test identifier still present by name ---------------
 
 enumerate_tests "$BASE" > "$TMPD/base"
@@ -638,6 +733,8 @@ comm -23 "$TMPD/base" "$TMPD/branch" > "$TMPD/missing"
 : > "$TMPD/unstable"
 : > "$TMPD/unstable-report"
 : > "$TMPD/assumed"
+: > "$TMPD/reccov"
+: > "$TMPD/specs"
 # One line per base test file check 2 actually ran against the compare side.
 # Created here rather than inside the exec block so the summary's count is 0
 # rather than an error on every path that never reaches a run at all.
@@ -745,6 +842,41 @@ mark_assumed_covered() {
   done < <(idents_for_file "$f")
 }
 
+# record_class <spec> <file> <name>: how the main-test record stands on one base
+# identifier - none, covered, overridden or uncovered (header contract).
+record_class() {
+  local spec=$1 f=$2 n=$3 cls rf rn seen=0 all_ov=1
+  [ -n "$RECORD_ROWS" ] || { echo none; return 0; }
+  while IFS=$'\t' read -r cls rf rn; do
+    [ "$rf" = "$f" ] || continue
+    fm_reported_name_accounts "$spec" "$n" "$rn" || continue
+    seen=1
+    case "$cls" in
+      override) ;;
+      pass) all_ov=0 ;;
+      *) echo uncovered; return 0 ;;
+    esac
+  done < "$RECORD_ROWS"
+  if [ "$seen" -eq 0 ]; then echo none
+  elif [ "$all_ov" -eq 1 ]; then echo overridden
+  else echo covered
+  fi
+}
+
+# record_covers_file <spec> <file>: 0 iff <file> has identifiers and the record
+# covers every one of them, so check 2 need not run it.
+record_covers_file() {
+  local spec=$1 f=$2 ident any=0
+  while IFS= read -r ident; do
+    any=1
+    case "$(record_class "$spec" "$f" "${ident#"$f::"}")" in
+      covered|overridden) ;;
+      *) return 1 ;;
+    esac
+  done < <(idents_for_file "$f")
+  [ "$any" -eq 1 ]
+}
+
 # base_file_identical_on_branch <path>: 0 iff the compare side holds a blob at
 # that EXACT path whose content is byte-identical to the base's. Blob object
 # ids are compared rather than file bytes because git has already content-
@@ -781,6 +913,24 @@ git -C "$WT" ls-tree -r -z --name-only "$BASE" |
 # project. Only files check 2 would otherwise have executed are skipped.
 # It is also applied BEFORE either tree is materialized, so a run whose every
 # executable file is identical does no archive/extract work at all.
+cp "$TMPD/execfiles" "$TMPD/specs"
+# The record-backed skip comes first: a file the record covers in full was run
+# against this exact head by no-mistakes itself (header contract).
+if [ -n "$RECORD_ROWS" ] && [ -s "$TMPD/execfiles" ]; then
+  : > "$TMPD/execfiles.run"
+  while IFS= read -r entry; do
+    f=${entry##*$'\t'}
+    if record_covers_file "${entry%$'\t'*}" "$f"; then
+      while IFS= read -r ident; do
+        record_ident "$TMPD/reccov" "$ident"
+      done < <(idents_for_file "$f")
+    else
+      printf '%s\n' "$entry" >> "$TMPD/execfiles.run"
+    fi
+  done < "$TMPD/execfiles"
+  mv "$TMPD/execfiles.run" "$TMPD/execfiles"
+fi
+
 if [ "$ASSUME_GREEN" -eq 1 ] && [ -s "$TMPD/execfiles" ]; then
   : > "$TMPD/execfiles.run"
   while IFS= read -r entry; do
@@ -950,7 +1100,33 @@ if [ -s "$TMPD/execfiles" ]; then
   done < "$TMPD/execfiles"
 fi
 
+# The record's own findings, then the findings an approved override excuses
+# (header contract). Both only when the record was used.
+if [ -n "$RECORD_ROWS" ]; then
+  while IFS=$'\t' read -r cls rf rn; do
+    case "$cls" in
+      bad-failing) printf '%s::%s\n' "$rf" "$rn" >> "$TMPD/failing" ;;
+      bad-missing) printf '%s::%s\n' "$rf" "$rn" >> "$TMPD/missing" ;;
+    esac
+  done < "$RECORD_ROWS"
+  for kind in missing failing; do
+    : > "$TMPD/$kind.kept"
+    sort -u "$TMPD/$kind" | while IFS= read -r ident; do
+      [ -n "$ident" ] || continue
+      f=${ident%%::*}
+      spec=$(awk -F'\t' -v f="$f" '$NF == f { NF--; print; exit }' OFS='\t' "$TMPD/specs")
+      if [ "$(record_class "$spec" "$f" "${ident#"$f::"}")" = overridden ]; then
+        printf '%s\n' "$ident" >> "$TMPD/reccov"
+      else
+        printf '%s\n' "$ident" >> "$TMPD/$kind.kept"
+      fi
+    done
+    mv "$TMPD/$kind.kept" "$TMPD/$kind"
+  done
+fi
+
 sort -u "$TMPD/failing" > "$TMPD/failing.sorted"
+sort -u "$TMPD/reccov" > "$TMPD/reccov.sorted"
 sort -u "$TMPD/unexec" > "$TMPD/unexec.sorted"
 sort -u "$TMPD/skipped" > "$TMPD/skipped.sorted"
 sort -u "$TMPD/unaccounted" > "$TMPD/unaccounted.sorted"
@@ -999,6 +1175,9 @@ done < "$TMPD/assumed.sorted"
 while IFS= read -r line; do
   printf 'unstable: %s\n' "$line"
 done < "$TMPD/unstable.sorted"
+while IFS= read -r line; do
+  printf 'record-covered: %s\n' "$line"
+done < "$TMPD/reccov.sorted"
 
 MISSING_COUNT=$(grep -c . "$TMPD/missing" || true)
 FAILING_COUNT=$(grep -c . "$TMPD/failing.sorted" || true)
@@ -1009,10 +1188,11 @@ ASSUMED_COUNT=$(grep -c . "$TMPD/assumed.sorted" || true)
 UNSTABLE_COUNT=$(grep -c . "$TMPD/unstable.sorted" || true)
 # Files, not identifiers - the one field on this line that is. See the header.
 EXECUTED_FILE_COUNT=$(sort -u "$TMPD/executed" | grep -c . || true)
-printf 'summary: missing=%s failing=%s unexecuted=%s skipped=%s unaccounted=%s assumed-covered=%s unstable=%s executed-files=%s\n' \
+RECCOV_COUNT=$(grep -c . "$TMPD/reccov.sorted" || true)
+printf 'summary: missing=%s failing=%s unexecuted=%s skipped=%s unaccounted=%s assumed-covered=%s unstable=%s executed-files=%s record-covered=%s\n' \
   "$MISSING_COUNT" "$FAILING_COUNT" "$UNEXEC_COUNT" \
   "$SKIPPED_COUNT" "$UNACCOUNTED_COUNT" "$ASSUMED_COUNT" "$UNSTABLE_COUNT" \
-  "$EXECUTED_FILE_COUNT"
+  "$EXECUTED_FILE_COUNT" "$RECCOV_COUNT"
 
 if [ "$MISSING_COUNT" -eq 0 ] && [ "$FAILING_COUNT" -eq 0 ] && [ "$UNEXEC_COUNT" -eq 0 ] \
   && [ "$UNSTABLE_COUNT" -eq 0 ]; then
