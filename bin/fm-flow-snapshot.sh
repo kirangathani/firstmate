@@ -62,6 +62,16 @@
 #                                 read for a non-pipeline agent (default 15,
 #                                 above that reader's own 10s no-mistakes bound
 #                                 so its answer arrives rather than being cut)
+#   FM_FLOW_SNAPSHOT_PR_FACTS     read GitHub from this saved answer of
+#                                 bin/fm-pr-facts.sh (state/.pr-facts.json)
+#                                 instead of running `gh`: the snapshot is then
+#                                 local and never waits on the network, and
+#                                 every PR or branch it would have asked about
+#                                 is listed in `github_targets` for that reader
+#                                 to ask. Each `ci` carries `read`, the answer's
+#                                 key, read time and hash. A PR the answer does
+#                                 not hold yet is reported as not read, never as
+#                                 absent. --no-ci wins.
 #   FM_FLOW_SNAPSHOT_DB           override the no-mistakes state database path
 #                                 (default $HOME/.no-mistakes/state.sqlite).
 #                                 Tests point this at a fixture database.
@@ -92,6 +102,7 @@ CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 NM_TIMEOUT=${FM_FLOW_SNAPSHOT_NM_TIMEOUT:-10}
 GH_TIMEOUT=${FM_FLOW_SNAPSHOT_GH_TIMEOUT:-20}
+GH_CACHE=${FM_FLOW_SNAPSHOT_PR_FACTS:-}
 STATE_TIMEOUT=${FM_FLOW_SNAPSHOT_STATE_TIMEOUT:-15}
 NM_DB=${FM_FLOW_SNAPSHOT_DB:-$HOME/.no-mistakes/state.sqlite}
 TRANSCRIPT_ROOT=${FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT:-$HOME/.claude/projects}
@@ -167,11 +178,22 @@ NOW_ISO=${FM_FLOW_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 # Bound one external read. `timeout` is not on stock macOS, so its absence
 # degrades to an unbounded call rather than to a failed snapshot: losing the
 # bound is worse than losing the data, but losing both is worst.
+#
+# --foreground keeps the read in this snapshot's own process group. Without it
+# GNU timeout moves itself and its child into a group of their own, so the
+# viewer stopping a superseded snapshot by its group left every `timeout gh`
+# it had started running on for up to GH_TIMEOUT: measured 2026-12-29, each
+# `timeout 20 gh ...` had its own pgid beside the collector's (docs/flow-tui.md).
+# A timeout without that flag (busybox) still bounds the read, in its own group.
+TIMEOUT_ARGS=()
+if command -v timeout >/dev/null 2>&1 && timeout --foreground 5 true 2>/dev/null; then
+  TIMEOUT_ARGS=(--foreground)
+fi
 run_bounded() {  # <seconds> <command...>
   local secs=$1
   shift
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$secs" "$@"
+    timeout "${TIMEOUT_ARGS[@]+"${TIMEOUT_ARGS[@]}"}" "$secs" "$@"
   else
     "$@"
   fi
@@ -384,6 +406,39 @@ ci_unread() {  # <reason>
   printf '%s' "$CI_EMPTY" | jq --arg r "$1" '.collection.reason = $r'
 }
 
+# Every GitHub question this snapshot asks or would ask, one line per question,
+# appended to the row's own file and gathered into `github_targets` at the end,
+# so bin/fm-pr-facts.mjs asks exactly what the rows draw and nothing else.
+target_add() {  # <pr|head> <key> <owner> <repo> <number|branch>
+  [ -n "${FM_TARGETS_FILE:-}" ] || return 0
+  printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$FM_TARGETS_FILE"
+}
+
+# One PR's answer from the GitHub cache: sets FM_CACHE_RAW, the object
+# `gh pr view --json` would have printed, with FM_CACHE_EPOCH, FM_CACHE_HASH and
+# FM_CACHE_ERR beside it. Returns 1 with FM_CACHE_WHY when there is no answer to
+# use. Fields are split on the unit separator, because `read` folds runs of a
+# whitespace separator such as a tab, and an empty error would shift the rest.
+cache_pr() {  # <key>
+  local line
+  FM_CACHE_RAW=
+  FM_CACHE_EPOCH=0
+  FM_CACHE_HASH=
+  FM_CACHE_ERR=
+  FM_CACHE_WHY=
+  line=$(jq -r --arg k "$1" '.prs[$k] // empty
+    | [(.read_epoch // 0 | tostring), (.hash // ""), (.error // ""),
+       (if .data then (.data | tojson) else "" end)] | join("\u001f")' "$GH_CACHE" 2>/dev/null) || line=
+  if [ -n "$line" ]; then
+    IFS=$'\x1f' read -r FM_CACHE_EPOCH FM_CACHE_HASH FM_CACHE_ERR FM_CACHE_RAW <<< "$line"
+  fi
+  if [ -z "$FM_CACHE_RAW" ]; then
+    FM_CACHE_WHY=${FM_CACHE_ERR:+GitHub: $FM_CACHE_ERR}
+    FM_CACHE_WHY=${FM_CACHE_WHY:-GitHub not read yet}
+    return 1
+  fi
+}
+
 ci_json() {  # <pr-url> <task-id> <meta-file>
   local url=$1 id=$2 meta=$3 raw norm excuse=false authority='[]'
   local owner repo num
@@ -397,10 +452,22 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   owner=$FM_PR_OWNER
   repo=$FM_PR_REPO
   num=$FM_PR_NUMBER
-  if ! command -v gh >/dev/null 2>&1; then
+  local key read_epoch=$NOW_EPOCH read_hash='' read_error=''
+  key="$(fm_pr_github_slug_fold "$owner" "$repo")#$num"
+  target_add pr "$key" "$owner" "$repo" "$num"
+  if [ -n "$GH_CACHE" ]; then
+    if ! cache_pr "$key"; then
+      ci_unread "$FM_CACHE_WHY"
+      return
+    fi
+    raw=$FM_CACHE_RAW
+    read_epoch=$FM_CACHE_EPOCH
+    read_hash=$FM_CACHE_HASH
+    read_error=$FM_CACHE_ERR
+  elif ! command -v gh >/dev/null 2>&1; then
     ci_unread "gh not found"
     return
-  fi
+  else
   # --repo is what makes the answer the TASK's repository. Without it gh
   # resolves the repository from the working directory, which is the firstmate
   # root for every task this view draws: measured 2026-09-07, an ELN PR 28 with
@@ -418,6 +485,7 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   # A worker-reported PR needs its head repository, branch and creation time
   # in the same response so verify_reported_pr can check ownership in one read.
   raw=$(run_bounded "$GH_TIMEOUT" gh pr view "$num" --repo "$owner/$repo" --json statusCheckRollup,headRefOid,headRefName,headRepository,headRepositoryOwner,createdAt,state 2>/dev/null) || raw=
+  fi
   if [ -z "$raw" ]; then
     ci_unread "gh read failed or timed out"
     return
@@ -454,7 +522,7 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   norm=$(printf '%s' "$raw" | jq -c '
     def normalize:
       if (.__typename // "") == "StatusContext" then
-        { workflow: "", name: (.context // ""), started: (.createdAt // ""),
+        { workflow: "", name: (.context // ""), started: (.startedAt // .createdAt // ""),
           status: (if (.state // "") == "PENDING" or (.state // "") == "EXPECTED"
                    then "IN_PROGRESS" else "COMPLETED" end),
           conclusion: (if (.state // "") == "SUCCESS" then "SUCCESS" else (.state // "") end) }
@@ -542,6 +610,10 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
     --arg head_ref "$head_ref" \
     --arg head_repo "$head_repo" \
     --argjson created_epoch "$created_epoch" \
+    --arg read_key "$key" \
+    --argjson read_epoch "${read_epoch:-0}" \
+    --arg read_hash "$read_hash" \
+    --arg read_error "$read_error" \
     --argjson excuse "$excuse" \
     --argjson authority "$authority" '
     map(if $excuse and .verdict == "failed" and .name == $attest
@@ -562,7 +634,8 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
         head_repo: $head_repo,
         created_epoch: $created_epoch,
         pr_state: $pr_state,
-        superseded: null
+        superseded: null,
+        read: {key: $read_key, epoch: $read_epoch, hash: $read_hash, error: $read_error}
       }'
 }
 
@@ -685,8 +758,32 @@ lookup_branch_pr() {  # <task-id> <meta> <worktree>
   [ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || true)" = "refs/heads/fm/$id" ] || return 1
   origin=$(git -C "$wt" remote get-url origin 2>/dev/null || true)
   [ -n "$origin" ] && fm_pr_remote_parse "$origin" || return 1
-  raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
-    --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  local key cache_why='GitHub not read yet'
+  key="$(fm_pr_github_slug_fold "$FM_PR_REMOTE_OWNER" "$FM_PR_REMOTE_REPO"):fm/$id"
+  target_add head "$key" "$FM_PR_REMOTE_OWNER" "$FM_PR_REMOTE_REPO" "fm/$id"
+  if [ -n "$GH_CACHE" ]; then
+    # The cache holds the branch's PRs newest first; each carries its opening
+    # time from the PR's own entry so the sort below keeps that order.
+    raw=$(jq -c --arg k "$key" '. as $c | .heads[$k] // empty
+      | if .urls then .urls | map(. as $u | {url: $u, createdAt: (($u
+          | capture("^https://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/(?<n>[0-9]+)$")
+          | "\(.o | ascii_downcase)/\(.r | ascii_downcase)#\(.n)") as $pk
+          | $c.prs[$pk].data.createdAt // "")})
+        else empty end' "$GH_CACHE" 2>/dev/null) || raw=
+    if [ -z "$raw" ]; then
+      local err
+      err=$(jq -r --arg k "$key" '.heads[$k].error // ""' "$GH_CACHE" 2>/dev/null) || err=
+      [ -z "$err" ] || cache_why="GitHub: $err"
+    fi
+  else
+    raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
+      --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  fi
+  if [ -z "$raw" ] && [ -n "$GH_CACHE" ]; then
+    FM_LOOKUP_RESULT=failed
+    FM_LOOKUP_REASON=$cache_why
+    return 1
+  fi
   if [ -z "$raw" ] || ! urls=$(printf '%s' "$raw" | jq -r 'if type == "array"
       then sort_by(.createdAt // "") | reverse | .[].url // empty else error end' 2>/dev/null); then
     FM_LOOKUP_RESULT=failed
@@ -1113,6 +1210,7 @@ agent_json() {  # <task-json>
 
   row_common "$task"
   id=$FM_ROW_ID
+  FM_TARGETS_FILE="$ROWS_DIR/targets.$id"
   # The behind-main read, started now and joined after the GitHub read below,
   # so its git work hides behind a network wait rather than adding to the row.
   local stale_file="$ROWS_DIR/stale.$id" stale_pid
@@ -1832,6 +1930,14 @@ wait
   printf ']'
 } > "$AGENTS_FILE"
 
+# What GitHub is to be asked, gathered from every row and de-duplicated: a PR
+# two rows name is one question.
+TARGETS_FILE="$ROWS_DIR/github-targets.json"
+cat "$ROWS_DIR"/targets.* 2>/dev/null | sort -u | jq -R -s '
+  split("\n") | map(select(. != "") | split("\t"))
+  | { prs: map(select(.[0] == "pr") | {key: .[1], owner: .[2], repo: .[3], number: (.[4] | tonumber)}),
+      heads: map(select(.[0] == "head") | {key: .[1], owner: .[2], repo: .[3], branch: .[4]}) }' > "$TARGETS_FILE"
+
 # The agents array is passed by FILE, never as an argv string. fm-fleet-snapshot.sh
 # passes its whole document through a single --argjson argument, so it stops
 # working entirely once the fleet outgrows ARG_MAX; this script must not inherit
@@ -1842,11 +1948,13 @@ jq -n \
   --arg fm_home "$FM_HOME" \
   --argjson omitted "$OMITTED" \
   --slurpfile agents "$AGENTS_FILE" \
+  --slurpfile targets "$TARGETS_FILE" \
   '{
     schema:"fm-flow-snapshot.v2",
     generated:$generated,
     generated_epoch:$generated_epoch,
     fm_home:$fm_home,
     agents:($agents[0] // []),
-    omitted:$omitted
+    omitted:$omitted,
+    github_targets:($targets[0] // {prs:[], heads:[]})
   }'

@@ -1535,7 +1535,28 @@ export function underLine(shown, lay, shape, row) {
 }
 const visibleLen = (s) => s.replace(ANSI, "").length;
 
-function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
+// How old this row's GitHub answer is, in seconds, when that is worth saying
+// on the row itself: older than STALE_GITHUB_S AND older than the newest
+// round by as much, so a row the header already speaks for stays quiet and
+// only a PR that this round could not answer carries its own age. The answer
+// is the collector's `ci.read`, or the shared reader's newer read of the same
+// content when the view holds one (`gh.prs`, matched by hash, so a newer
+// confirmation is credited only to the answer it confirmed). A merged or
+// closed PR is not asked again and says nothing: its facts cannot change.
+export const STALE_GITHUB_S = 10;
+export function githubRowAge(agent, gh) {
+  const read = agent?.ci?.read;
+  if (!read?.epoch || agent.ci.collection?.ok === false) return null;
+  if (["MERGED", "CLOSED"].includes(String(agent.ci.pr_state ?? "").toUpperCase())) return null;
+  const seen = gh?.prs?.[read.key];
+  const at = seen && seen.hash && seen.hash === read.hash ? Math.max(read.epoch, seen.read_epoch || 0) : read.epoch;
+  const now = gh?.now ?? 0;
+  const age = now - at;
+  const newest = gh?.read_epoch ? now - gh.read_epoch : 0;
+  return age > STALE_GITHUB_S && age - newest > STALE_GITHUB_S ? age : null;
+}
+
+function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
   const shape = rowShape(agent);
   const specs = rowSteps(agent);
   const cells = specs.map((s) => stepBox(agent, s, anim));
@@ -1647,7 +1668,9 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   // The commit the checks ran on comes last: it is the newest fact on the line
   // and the one a narrow terminal can afford to lose first.
   const commit = ciCommit(agent);
+  const rowAge = githubRowAge(agent, gh);
   const facts = dim(ciTally(agent)) +
+    (rowAge != null ? `  ${dim("·")}  ${yellow(`GitHub answer ${rowAge}s old${agent.ci.read.error ? `: ${agent.ci.read.error}` : ""}`)}` : "") +
     (skip ? `  ${dim("·")}  ${blue(skip)}` : "") +
     (commit ? `  ${dim("·")}  ${dim(commit)}` : "");
 
@@ -2067,12 +2090,31 @@ export function saveColours(file, colours) {
   fs.renameSync(tmp, file);
 }
 
+// The header's word on GitHub in a live view: nothing while its answer is
+// fresh, its age once older than STALE_GITHUB_S, why the last round failed,
+// and the rate rule's own words when it is spacing reads out.
+export function githubHeader(github) {
+  if (!github) return "";
+  const parts = [];
+  if (!github.read_epoch) parts.push(github.round?.error ? `GitHub not read: ${github.round.error}` : "GitHub not read yet");
+  else {
+    const age = github.now - github.read_epoch;
+    if (age > STALE_GITHUB_S) parts.push(`GitHub ${age}s old${github.round?.ok === false && github.round.error ? `: ${github.round.error}` : ""}`);
+  }
+  if (github.slowed) parts.push(github.slowed);
+  return parts.length ? yellow(parts.join("  ")) : "";
+}
+
 export function render(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
     flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
-    colours = {},
+    colours = {}, github = null,
   } = opts;
+  // GitHub's answer, as the view holds it: the shared reader's saved answer in
+  // a live view, or nothing, in which case each row's own read time is
+  // measured against the snapshot's.
+  const gh = { now: github?.now ?? snap.generated_epoch ?? 0, prs: github?.prs ?? {}, read_epoch: github?.read_epoch ?? 0 };
   const agents = groupByRepo(snap.agents ?? []);
   // Rows can have different stages, so the cursor is held to the selected
   // row's own cells, and every row shares the spacing the widest one affords.
@@ -2122,6 +2164,10 @@ export function render(snap, opts) {
     // otherwise, so it names something the captain can actually see.
     { s: agents.some(drawsSkippedStages) ? blue("skipped") : "", pri: 2 },
     { s: dim(`updated ${ageSec}s ago`), pri: 2 },
+    // How old GitHub's answer is, once that is worth saying: the local half of
+    // this frame is as old as `updated` says, and the GitHub half is read
+    // beside it, so the two ages are different facts.
+    { s: githubHeader(github), pri: 1 },
     // The answer to "did my key land": shown from a refresh key until the run
     // it started returns, so a slow collector is visibly working, never idle.
     { s: refreshing ? cyan("refreshing") : "", pri: 1 },
@@ -2156,7 +2202,7 @@ export function render(snap, opts) {
     const c = selected ? selCell : cell;
     const hint = enterHint(a, c, { window: openHint, pr: openPrHint });
     const block = hasPipeline(a)
-      ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
+      ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint, gh)
       : compactBlock(a, n + 1, selected, hint);
     out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
   });
@@ -2187,7 +2233,7 @@ function parseArgs(argv) {
   const o = {
     watch: false, cols: null, rows: null, tick: 0, tickGiven: false,
     refreshCmd: "", refreshMs: 10000, openCmd: "", openHint: "",
-    openPrCmd: "", openPrHint: "", coloursFile: "",
+    openPrCmd: "", openPrHint: "", coloursFile: "", prFacts: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -2202,6 +2248,7 @@ function parseArgs(argv) {
     else if (a === "--open-pr-cmd") o.openPrCmd = String(argv[++i] ?? "");
     else if (a === "--open-pr-hint") o.openPrHint = String(argv[++i] ?? "");
     else if (a === "--colours-file") o.coloursFile = String(argv[++i] ?? "");
+    else if (a === "--pr-facts") o.prFacts = String(argv[++i] ?? "");
     else if (a === "-h" || a === "--help") o.help = true;
     else { o.bad = a; }
   }
@@ -2222,6 +2269,9 @@ const ageOf = (snap) =>
   snap?.generated_epoch
     ? Math.max(0, Math.floor(Date.now() / 1000) - snap.generated_epoch)
     : 0;
+
+// The shared GitHub read's cadence while a view is open: the captain's 3 s.
+const GH_EVERY_MS = 3000;
 
 const firstLine = (s) => String(s ?? "").split("\n").find((l) => l.trim()) ?? "";
 
@@ -2244,7 +2294,9 @@ async function main() {
     process.stdout.write(
       "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
-        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
+        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
+        "       --pr-facts reads GitHub every 3 s through bin/fm-pr-facts.sh's shared\n" +
+        "       answer in STATE_DIR, beside the refresh rather than inside it.\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
         "       selected agent's colour and saves it there.\n" +
         "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
@@ -2256,10 +2308,10 @@ async function main() {
     return 2;
   }
   if (!opts.watch && (opts.refreshCmd || opts.openCmd || opts.openHint ||
-      opts.openPrCmd || opts.openPrHint)) {
+      opts.openPrCmd || opts.openPrHint || opts.prFacts)) {
     process.stderr.write(
-      "fm-flow-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd and " +
-        "--open-pr-hint need --watch\n",
+      "fm-flow-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd, " +
+        "--open-pr-hint and --pr-facts need --watch\n",
     );
     return 2;
   }
@@ -2366,7 +2418,7 @@ const KEY = {
   last: new Set(["G", "\x1b[F"]),
 };
 
-function watch(snap0, cols0, rows0, opts) {
+async function watch(snap0, cols0, rows0, opts) {
   let snap = snap0;
   let sel = 0, cell = -1, anim = 0, flash = "", flashUntil = 0;
   // Kept BETWEEN frames, which is the whole of the scroll rule: see
@@ -2479,6 +2531,7 @@ function watch(snap0, cols0, rows0, opts) {
       ageSeconds: ageOf(snap),
       refreshing: keyWait,
       colours,
+      github: githubFrame(),
     });
     let buf = "\x1b[?2026h";
     const n = Math.max(prev.length, next.length);
@@ -2518,16 +2571,26 @@ function watch(snap0, cols0, rows0, opts) {
   // process's own group where a group kill cannot single it out.
   let child = null;
   let keyWait = false;
+  // The shared GitHub reader's state, below; declared here because paint()
+  // and refresh() read it.
+  let facts = null;
+  let github = null;
+  let ghBusy = false, ghForce = false, ghSeen = null, unregister = null;
+  // A timed or GitHub-driven refresh asked for while one runs is remembered
+  // and run when that one lands, because the reason it was asked for - a new
+  // GitHub answer - is newer than the run in flight.
+  let pending = false;
   const stop = (c) => {
     try { process.kill(-c.pid, "SIGTERM"); } catch { /* already gone */ }
   };
   process.on("exit", () => { if (child) stop(child); });
-  const refresh = (byKey = false) => {
+  const refresh = (byKey = false, queue = false) => {
     if (!opts.refreshCmd) return;
     if (child) {
-      if (!byKey) return;
+      if (!byKey) { pending ||= queue; return; }
       stop(child);
     }
+    pending = false;
     if (byKey) keyWait = true;
     let timedOut = false, out = "", err = "", done = false;
     const c = spawn("/bin/sh", ["-c", opts.refreshCmd], {
@@ -2543,6 +2606,7 @@ function watch(snap0, cols0, rows0, opts) {
       if (child !== c) return;
       child = null;
       keyWait = false;
+      if (pending) setImmediate(() => refresh(false, true));
       if (timedOut) { setFlash("refresh failed: the snapshot took longer than 60s"); paint(); return; }
       if (failure) { setFlash(`refresh failed: ${firstLine(err) || failure}`); paint(); return; }
       const { snap: next, error } = parseSnapshot(out);
@@ -2550,6 +2614,7 @@ function watch(snap0, cols0, rows0, opts) {
       // The cursor stays on the same WORKER, wherever the new document puts it.
       const was = ordered()[sel]?.id;
       snap = next;
+      noteTargets();
       const now = ordered();
       const at = was == null ? -1 : now.findIndex((a) => a.id === was);
       sel = at >= 0 ? at : Math.max(0, Math.min(sel, now.length - 1));
@@ -2560,6 +2625,59 @@ function watch(snap0, cols0, rows0, opts) {
       finish(code === 0 ? "" : signal ? `killed by ${signal}` : `exit ${code}`);
     });
     child = c;
+  };
+
+  // GitHub, read beside the refresh rather than inside it (docs/flow-tui.md
+  // "GitHub is read beside the view, not inside a refresh"). Every GH_EVERY_MS
+  // this view asks bin/fm-pr-facts.mjs - the one shared reader, in this
+  // process - for an answer at most that old; the reader asks GitHub only if
+  // no other caller already has, and only one round is ever in flight here. A
+  // round whose answer differs from the one on screen queues a local refresh,
+  // which re-derives every row from it, so the local half is never held for
+  // GitHub and GitHub's half lands as soon as it is read.
+  if (opts.prFacts) {
+    facts = await import(new URL("./fm-pr-facts.mjs", import.meta.url).href);
+    ghSeen = facts.contentHash(facts.loadFacts(facts.factsPaths(opts.prFacts).file));
+    process.on("exit", () => {
+      try { unregister?.(); } catch { /* gone */ }
+      facts.releaseLock(opts.prFacts);
+      facts.closeTransport();
+    });
+  }
+  function noteTargets() {
+    if (!facts) return;
+    try { unregister?.(); unregister = facts.registerTargets(opts.prFacts, snap.github_targets); } catch { /* read-only state dir */ }
+  }
+  function githubFrame() {
+    return facts
+      ? { ...(github ?? {}), now: Math.floor(Date.now() / 1000), read_epoch: github?.read_epoch ?? 0 }
+      : null;
+  }
+  const ghRead = async (force = false) => {
+    if (!facts) return;
+    if (ghBusy) { ghForce ||= force; return; }
+    ghBusy = true;
+    try {
+      // At most a second old: a round answered for another caller that
+      // recently is this view's too, and anything older is asked again, so
+      // rounds run every GH_EVERY_MS rather than every two periods.
+      const { facts: f } = await facts.readFacts(opts.prFacts, { maxAge: 1, force });
+      github = f;
+      const h = facts.contentHash(f);
+      if (h !== ghSeen) { ghSeen = h; refresh(false, true); }
+    } catch (e) {
+      setFlash(`GitHub read failed: ${e.message}`);
+    }
+    ghBusy = false;
+    if (ghForce) { ghForce = false; ghRead(true); }
+    paint();
+  };
+  // One round every GH_EVERY_MS, measured from the start of the last, and
+  // never two at once: a round slower than the period sets the cadence.
+  const ghLoop = async () => {
+    const t0 = Date.now();
+    await ghRead();
+    setTimeout(ghLoop, Math.max(0, GH_EVERY_MS - (Date.now() - t0)));
   };
 
   // Hand the terminal to one command and take it back afterwards. Shared by
@@ -2718,7 +2836,7 @@ function watch(snap0, cols0, rows0, opts) {
       else if (KEY.colour.has(k)) cycleColour();
       else if (KEY.first.has(k)) sel = 0;
       else if (KEY.last.has(k)) sel = Math.max(0, count() - 1);
-      else if (KEY.refresh.has(k)) refresh(true);
+      else if (KEY.refresh.has(k)) { refresh(true); ghRead(true); }
       else if (KEY.open.has(k)) open();
     }
     paint();
@@ -2733,6 +2851,10 @@ function watch(snap0, cols0, rows0, opts) {
   if (opts.refreshCmd) {
     const every = Number.isFinite(opts.refreshMs) && opts.refreshMs >= 500 ? opts.refreshMs : 10000;
     setInterval(refresh, every);
+  }
+  if (facts) {
+    noteTargets();
+    ghLoop();
   }
   paint();
   return new Promise(() => {});

@@ -136,11 +136,12 @@ fragment F on PullRequest { ${PR_FIELDS} }`;
 
 // A GraphQL PullRequest in the shape `gh pr view --json` prints, which is gh's
 // own flattening: the last commit's rollup contexts, each CheckRun carrying
-// its workflow's name as `workflowName`.
+// its workflow's name as `workflowName`, and a StatusContext's creation time
+// as `startedAt` (captured from gh 2026-12-29, tests/fixtures/flow-snapshot).
 export function ghShape(pr) {
   const rollup = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
   const checks = (rollup?.nodes ?? []).map((n) => n.__typename === "StatusContext"
-    ? { __typename: "StatusContext", context: n.context ?? "", state: n.state ?? "", createdAt: n.createdAt ?? "",
+    ? { __typename: "StatusContext", context: n.context ?? "", state: n.state ?? "", startedAt: n.createdAt ?? "",
         targetUrl: n.targetUrl ?? "" }
     : { __typename: "CheckRun", name: n.name ?? "", status: n.status ?? "", conclusion: n.conclusion ?? "",
         startedAt: n.startedAt ?? "", workflowName: n.checkSuite?.workflowRun?.workflow?.name ?? "",
@@ -458,6 +459,8 @@ export async function readFacts(stateDir, { maxAge = 30, force = false, extra = 
 }
 
 export const closeTransport = () => { sharedTransport?.close(); sharedTransport = null; };
+// For a caller leaving mid-round: the lock is released if it is this process's.
+export const releaseLock = (stateDir) => dropLock(factsPaths(stateDir).lock);
 
 async function cli(argv) {
   const opt = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };

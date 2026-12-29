@@ -213,7 +213,21 @@ SNAP="$SCRIPT_DIR/fm-flow-snapshot.sh"
 [ -f "$TUI" ] || { echo "error: $TUI is missing" >&2; exit 1; }
 command -v node >/dev/null 2>&1 || { echo "error: node is required for the fleet pipeline view" >&2; exit 1; }
 
+# GitHub is read beside the view, not inside it (docs/flow-tui.md "GitHub is
+# read beside the view, not inside a refresh"): the collector draws GitHub from
+# bin/fm-pr-facts.sh's saved answer and never waits on the network, and the
+# viewer keeps that answer current every 3 s through the same shared reader.
+# --no-ci keeps both off. The env rides the argv itself, so the refresh
+# command below is still exactly the first frame's.
+PR_FACTS_ARGS=()
 COLLECT=("$SNAP" --json "${SNAP_ARGS[@]+"${SNAP_ARGS[@]}"}")
+case " ${SNAP_ARGS[*]+"${SNAP_ARGS[*]}"} " in
+  *" --no-ci "*) ;;
+  *)
+    COLLECT=(env "FM_FLOW_SNAPSHOT_PR_FACTS=$STATE_DIR/.pr-facts.json" "${COLLECT[@]}")
+    PR_FACTS_ARGS=(--pr-facts "$STATE_DIR")
+    ;;
+esac
 
 # One quoted rendering of the same argv the first frame came from. printf %q is
 # what keeps a home path with a space from silently re-collecting the wrong
@@ -249,5 +263,6 @@ fi
   --open-pr-cmd "$(printf '%q' "$SCRIPT_DIR/fm-open-url.sh") \"\$FM_FLOW_PR\"" \
   --open-pr-hint "enter: open this PR in your browser" \
   --colours-file "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/flow-bar-colours.json" \
+  "${PR_FACTS_ARGS[@]+"${PR_FACTS_ARGS[@]}"}" \
   <"$first"
 exit $?
