@@ -888,6 +888,11 @@ test_a_superseded_update_is_dropped_not_typed() {
 test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
   new_case base-merge
   grant
+  # The pipeline records a stopped run as failed; that must not make it moot.
+  if command -v sqlite3 >/dev/null 2>&1; then
+    WW_DB="$C/state.sqlite"
+    make_runs_db "$WW_DB" "01MAZZGR9BYGQ5QHF5M1BSFAHV:failed:1000"
+  fi
   fake_hold "$FIXTURES/axi-status-base-merge-conflict.toon" \
     "needs-decision [key=nm-run]: run 01MAZZGR9BYGQ5QHF5M1BSFAHV stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $C/tmp/x/base-merge-conflict.txt"
   assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a merge conflict stop was not queued for the worker"
@@ -900,6 +905,7 @@ test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
   fake_hold "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" \
     "resolved [key=nm-run]: run $RUN passed; the Merge step's merge of main is not in your copy (merge_commit not_taken): read $C/tmp/x/merge-commit.txt before your next commit"
   assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a passed return with a not-taken merge commit was not queued"
+  unset WW_DB
   end_case
   pass "a merge conflict stop, and a passed return carrying a not-taken merge commit, wake the captain-driven worker"
 }

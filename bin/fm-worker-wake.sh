@@ -333,7 +333,7 @@ mark() {  # <id> <state> <key> [note]
 entry_stale() {  # <id> <key> <wake-payload>
   local id=$1 key=$2 wp=$3 line run qid out kind newest st
   case "$key" in
-    gate:*|elapsed:*|outcome:*)
+    gate:*|elapsed:*|outcome:*|stopped:*)
       line=${wp#"signal: $id | "}
       kind=${key%%:*}
       run=${key#*:}; run=${run%%:*}
@@ -354,7 +354,9 @@ entry_stale() {  # <id> <key> <wake-payload>
         printf 'the pipeline replaced run %s with run %s' "$run" "$newest"
         return 0
       fi
-      [ "$kind" != outcome ] || return 1
+      # A stopped run is failed in the pipeline's own record by design: its
+      # last step is the worker's, so that record does not make it moot.
+      case "$kind" in outcome|stopped) return 1 ;; esac
       st=$(sqlite3 "file:$NM_DB?mode=ro" "SELECT status FROM runs WHERE id = '$(fm_nm_db_lit "$run")';" 2>/dev/null) || return 1
       case "$st" in
         cancelled|failed|completed) printf 'the pipeline records run %s as %s' "$run" "$st"; return 0 ;;
