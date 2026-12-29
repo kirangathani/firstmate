@@ -32,6 +32,7 @@ WAKE="$ROOT/bin/fm-worker-wake.sh"
 ATTACH="$ROOT/bin/fm-nm-attach.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 FIXTURES="$ROOT/tests/fixtures/nm-attach"
+NM_STALL_FIXTURES="$ROOT/tests/fixtures/nm-stall"
 # The branch the parked fixture was captured on; the follower refuses another.
 TASK=eln-drop-variables-w7
 RUN=01KZRQJJ2JX66ECFBTNPKPSKGH
@@ -881,6 +882,28 @@ test_a_superseded_update_is_dropped_not_typed() {
   pass "an update the run has moved past, or the worker already answered, is dropped rather than asked again"
 }
 
+# A run that hands the worker its own step - a merge conflict with main - wakes
+# a captain-driven worker the same way a gate does, and a passed return that
+# carries a not-taken merge commit still wakes it.
+test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
+  new_case base-merge
+  grant
+  fake_hold "$FIXTURES/axi-status-base-merge-conflict.toon" \
+    "needs-decision [key=nm-run]: run 01MAZZGR9BYGQ5QHF5M1BSFAHV stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $C/tmp/x/base-merge-conflict.txt"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a merge conflict stop was not queued for the worker"
+  ww deliver "$TASK" >/dev/null
+  wait_wake_lines 1 || fail "a merge conflict stop never reached the worker"
+  assert_contains "$(cat "$C/submitted.log")" 'stopped with BASE_MERGE_CONFLICT, which is yours to settle' \
+    "the wake did not name the outcome"
+  assert_contains "$(cat "$C/submitted.log")" "$TASK --await" "the wake did not name the await"
+  sleep 1
+  fake_hold "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" \
+    "resolved [key=nm-run]: run $RUN passed; the Merge step's merge of main is not in your copy (merge_commit not_taken): read $C/tmp/x/merge-commit.txt before your next commit"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a passed return with a not-taken merge commit was not queued"
+  end_case
+  pass "a merge conflict stop, and a passed return carrying a not-taken merge commit, wake the captain-driven worker"
+}
+
 test_a_reviewer_question_reaches_the_captain_driven_window() {
   new_case question
   grant
@@ -898,6 +921,7 @@ test_a_reviewer_question_reaches_the_captain_driven_window() {
 }
 
 test_a_parked_review_wakes_the_idle_worker_and_not_firstmate
+test_a_merge_conflict_stop_wakes_the_captain_driven_worker
 test_an_ordinary_worker_still_wakes_firstmate
 test_a_busy_claude_worker_receives_the_update_mid_turn
 test_a_busy_claude_worker_with_a_draft_is_deferred

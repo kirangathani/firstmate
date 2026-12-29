@@ -34,6 +34,8 @@
 #   elapsed   `paused [key=nm-run]: run R still ... ; reattach` - nothing is
 #             attached any more, and only the worker can re-attach
 #   outcome   `resolved [key=nm-run]: run R passed|checks-passed`
+#   stopped   `needs-decision [key=nm-run]: run R stopped ... (OUTCOME)` for
+#             BASE_MERGE_CONFLICT and OLD_MAIN_TESTS_ONLY, the worker's own
 #   question  a new open question in the run's review conversation
 # A hold's `blocked [key=nm-*]` (failed run, dead daemon, unreported hold) is
 # NOT here: it reaches firstmate through the watcher's blocker route (PR 143),
@@ -50,6 +52,7 @@
 #             respond is new even with identical findings; a re-attach is not.
 #   elapsed   the exact line, because each one owes its own re-attach
 #   outcome   run and outcome
+#   stopped   run and outcome
 #   question  run and question id
 # `queue` refuses a key the ledger already holds in any state. An entry that is
 # moot by the time it could be typed - a later nm-run line shows the run moved
@@ -262,7 +265,11 @@ cmd_hold() {  # <id> <status-line>
     run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}; step=${BASH_REMATCH[3]}
     key="elapsed:$run:$(checksum "$line")"
     text="$PREFIX Your no-mistakes hold for run $run returned with the run still $value at $step, so nothing is attached to it now. Re-attach at once with $ATTACH_CMD $id from your worktree."
-  elif [[ $body =~ ^resolved\ \[key=nm-run\]:\ run\ ([^ ]+)\ (passed|checks-passed)$ ]]; then
+  elif [[ $body =~ ^needs-decision\ \[key=nm-run\]:\ run\ ([^ ]+)\ stopped\ .*\((BASE_MERGE_CONFLICT|OLD_MAIN_TESTS_ONLY)\) ]]; then
+    run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
+    key="stopped:$run:$value"
+    text="$PREFIX Your no-mistakes run $run stopped with $value, which is yours to settle. Run $ATTACH_CMD $id --await now: it prints the run's own protocol and what to do."
+  elif [[ $body =~ ^resolved\ \[key=nm-run\]:\ run\ ([^ ]+)\ (passed|checks-passed)(\;.*)?$ ]]; then
     run=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
     key="outcome:$run:$value"
     text="$PREFIX Your no-mistakes run $run reached $value. Run $ATTACH_CMD $id --await to read the result, tell the captain in this window, and carry on with your brief's steps for that outcome."

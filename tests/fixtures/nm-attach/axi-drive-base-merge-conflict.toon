@@ -1,0 +1,52 @@
+run:
+  id: "01MAZZGR9BYGQ5QHF5M1BSFAHV"
+  branch: fm/eln-drop-variables-w7
+  status: failed
+  head: 601fc167
+  head_sha: 601fc167bf8215db3aa831a3947001af10af302f
+  resume: "full review: no head a review passed in this repository is an ancestor of this head"
+  verification_plan: none
+  findings: 1 auto-fix
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,10
+    rebase,failed,1,114
+    lint,pending,0,0
+    test,pending,0,0
+    review,pending,0,0
+    screenshots,pending,0,0
+    document,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+branch_sync:
+  state: user_owned
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: 601fc167bf8215db3aa831a3947001af10af302f
+    clean: true
+  pipeline:
+    run: "01MAZZGR9BYGQ5QHF5M1BSFAHV"
+    status: failed
+    phase: ""
+    submitted_head: 601fc167bf8215db3aa831a3947001af10af302f
+    current_head: 601fc167bf8215db3aa831a3947001af10af302f
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: /tmp/nm-e2e-UPSTREAM/upstream.git
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: equal
+  safety: user_owned
+  pr_state: none
+outcome: BASE_MERGE_CONFLICT
+error: "step rebase failed: BASE_MERGE_CONFLICT: merging origin/main into the branch conflicts in 1 file(s): shared.txt; merge the base into your branch yourself, resolve every conflict, commit, and run again"
+base_merge_conflicts[1]: shared.txt
+help[4]: "BASE_MERGE_CONFLICT: merging origin/main into your branch conflicts in the files in base_merge_conflicts (or your own merge left a conflict marker there). No Mistakes merges the base itself when it can; this time it stopped at its Merge step and hands that step to you.","Run `git fetch origin main` and `git merge origin/main` in your branch. Merge, never rebase, and do not rewrite your branch's history.","Resolve every conflict additively: keep what both sides introduced, and where both changed the same lines combine them so neither side's change is lost. Remove every conflict marker, `git add` each file, and `git commit` to conclude the merge.","Then run no-mistakes axi run --intent \"<the same intent>\" --decisions <your decisions file, if any> again as usual. The run goes on from the Merge step on your new head without repeating Intent: the step checks that your head contains the base and holds no conflict marker, and Review checks your resolution only."

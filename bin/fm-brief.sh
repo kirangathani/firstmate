@@ -459,6 +459,8 @@ Six firstmate-specific rules layer on top of that guidance:
   - \`blocked [key=nm-run]: the pipeline refused this attach\` - nothing was started or reattached, so the run it names is not your attach's outcome.
     Do what the line says (it carries the CLI's own error and next action), never improvise a reset, abort or force push.
   - It also passes every run the task's main-test overrides record as \`--main-test-overrides\`; a run that stops with \`OLD_MAIN_TESTS_ONLY\` says so in its \`needs-decision\` line, and the file that line names, like \`--await\`, holds your instructions: the run's own protocol word for word.
+  - A run that stops with \`BASE_MERGE_CONFLICT\` is a merge conflict with main, and yours to resolve the same way, from the file its \`needs-decision\` line names.
+  - A line ending \`merge_commit not_taken\` names a file: do what it says before your next commit.
   - \`resolved\` or \`blocked [key=nm-run]\` - terminal. The loop is over; carry on with the steps below.
   You never have to weigh up whether a re-attach is wanted, because the owner decides: it refuses a second attach while a hold is still live and prints that hold's pid and log instead. An unnecessary re-attach costs one refused command; a missing one costs the whole run.
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.

@@ -313,6 +313,90 @@ test_an_old_main_tests_stop_hands_the_worker_the_runs_own_protocol() {
   pass "attach: a run stopped on main's old tests hands the worker the flag and the run's own protocol"
 }
 
+# A merge conflict with main, served as the real conflict capture
+# (tests/fixtures/nm-attach/PROVENANCE.md "A merge conflict with main").
+# The status the fake serves is a file this case swaps, so one task can live
+# through the conflict, its resolution and a second conflict in order.
+test_a_merge_conflict_hands_the_worker_the_runs_own_protocol() {
+  local dir line protocol out serve="$TMP_ROOT/base-merge/serve.toon"
+  mkdir -p "$TMP_ROOT/base-merge"
+  cp "$FIXTURES/axi-status-base-merge-conflict.toon" "$serve"
+  dir=$(make_case base-merge "$FIXTURE_TASK" "$serve" 2 1)
+  cp "$FIXTURES/axi-drive-base-merge-conflict.toon" "$dir/run.stdout"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed on a merge conflict"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01MAZZGR9BYGQ5QHF5M1BSFAHV stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
+    *) fail "a merge conflict must open the keyed decision naming the outcome, got: $line" ;;
+  esac
+  protocol=$(printf '%s\n' "$line" | sed -n 's/.* in \([^ ]*base-merge-conflict.txt\)$/\1/p')
+  [ -n "$protocol" ] && [ -f "$protocol" ] || fail "the line does not name the protocol file: $line"
+  assert_grep 'base_merge_conflicts[1]: shared.txt' "$protocol" "the protocol file lacks the run's own conflict list"
+  assert_grep 'Merge, never rebase' "$protocol" "the protocol file lacks the run's own help, word for word"
+  assert_grep 'docs/merge-resolution-gate.md' "$protocol" "the protocol file does not escalate a deleting resolution"
+  assert_grep "re-attach with $ATTACH $FIXTURE_TASK" "$protocol" "the protocol file does not substitute the attach owner"
+  assert_contains "$out" 'outcome: BASE_MERGE_CONFLICT' "the await did not print the run's own output"
+  assert_contains "$out" 'naming both candidate resolutions' "the await did not hand the worker firstmate's substitutions"
+
+  # Resolved and re-attached: the conflict's hold is gone, so the next attach
+  # starts and its return closes the key.
+  cp "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" "$serve"
+  : > "$dir/run.stdout"
+  sed -i 's/^exit 1$/exit 0/' "$dir/bin/no-mistakes"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "the re-attach after a resolved conflict was refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 2 || fail "the re-attach never classified its return"
+  line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
+  case "$line" in "resolved [key=nm-run]: run "*) ;; *) fail "the resolved re-attach did not close the key, got: $line" ;; esac
+
+  # A second conflict is a new decision for a new run.
+  cp "$FIXTURES/axi-status-base-merge-conflict-again.toon" "$serve"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "the attach after the resolution was refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 3 || fail "the second conflict was never classified"
+  line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
+  case "$line" in
+    "needs-decision [key=nm-run]: run 01MAZZGZR7VGEN5R2G6WYDS471 stopped on a merge conflict with main (BASE_MERGE_CONFLICT)"*) ;;
+    *) fail "a second conflict must open the decision again for its own run, got: $line" ;;
+  esac
+  pass "attach: a merge conflict with main hands the worker the run's own protocol, every time it happens"
+}
+
+# A clean merge the CLI could not take into the worker's copy: the real drive
+# output names it, and axi status never does.
+test_a_merge_commit_not_taken_reaches_the_worker() {
+  local dir line file out
+  dir=$(make_case merge-not-taken "$FIXTURE_TASK" "$FIXTURES/axi-status-merge-commit-gate.toon" 2)
+  cp "$FIXTURES/axi-drive-merge-commit-not-taken.toon" "$dir/run.stdout"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  out=$(run_await "$dir" "$FIXTURE_TASK") || fail "the await failed"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in
+    "needs-decision [key=nm-run]: run "*" parked at review "*"merge_commit not_taken): read "*"merge-commit.txt before your next commit") ;;
+    *) fail "the gate line does not carry the not-taken merge commit, got: $line" ;;
+  esac
+  assert_not_contains "$line" 'unpublished commits' "a head moved only by the merge commit was reported as pipeline custody"
+  file=$(printf '%s\n' "$line" | sed -n 's/.*read \([^ ]*merge-commit.txt\) before.*/\1/p')
+  [ -f "$file" ] || fail "the line names no merge-commit file: $line"
+  assert_grep 'reason: "the worktree is not clean (dirty)' "$file" "the file lacks the run's own reason"
+  assert_grep 'run `no-mistakes axi sync` before your next commit' "$file" "the file lacks the run's own next step"
+  assert_contains "$out" 'status: not_taken' "the await did not print the not-taken merge commit"
+  assert_not_contains "$out" 'unpublished commits' "the await reported a merge-commit head as pipeline custody"
+  pass "attach: a merge commit the CLI could not take reaches the worker with its own reason and next step"
+}
+
+test_a_taken_merge_commit_is_not_custody() {
+  local dir line
+  dir=$(make_case merge-taken "$FIXTURE_TASK" "$FIXTURES/axi-status-merge-commit-taken-gate.toon" 0)
+  cp "$FIXTURES/axi-drive-merge-commit-taken.toon" "$dir/run.stdout"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  line=$(status_of "$dir" "$FIXTURE_TASK")
+  case "$line" in "needs-decision [key=nm-run]: run "*" parked at review "*) ;; *) fail "not a gate line: $line" ;; esac
+  assert_not_contains "$line" 'unpublished commits' "a head that is only the taken merge commit was reported as pipeline custody"
+  assert_not_contains "$line" 'merge_commit' "a taken merge commit was reported as something to do"
+  pass "attach: a head the Merge step moved only by its own merge commit is not pipeline custody"
+}
+
 test_await_hands_decision_record_findings_to_the_worker() {
   local dir out records
   dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
@@ -1450,4 +1534,7 @@ test_a_review_fix_is_never_handed_to_the_pipeline_fixer
 test_a_review_approve_is_pinned_to_the_live_step
 test_a_response_to_a_gate_that_moved_is_refused
 test_fix_review_keeps_the_next_review_edit_with_the_worker
+test_a_merge_conflict_hands_the_worker_the_runs_own_protocol
+test_a_merge_commit_not_taken_reaches_the_worker
+test_a_taken_merge_commit_is_not_custody
 test_scripts_are_shellcheck_clean

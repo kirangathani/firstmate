@@ -1,0 +1,61 @@
+run:
+  id: "01MAZZKP3XQ8H4Y42WXN3EBD48"
+  branch: fm/eln-drop-variables-w7
+  status: running
+  awaiting_agent: parked 0s
+  head: f3fa16c6
+  head_sha: f3fa16c633d8825684a260099f62f118af2e92cd
+  verification_plan: none
+  findings: 1 awaiting
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,9
+    rebase,completed,0,166
+    lint,skipped,0,14
+    test,skipped,0,14
+    review,awaiting_approval,1,8147
+    screenshots,pending,0,0
+    document,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: bea26235e692e5949eaafed375779969012dda41
+    clean: false
+    reason: dirty
+  pipeline:
+    run: "01MAZZKP3XQ8H4Y42WXN3EBD48"
+    status: running
+    phase: pre_push
+    submitted_head: bea26235e692e5949eaafed375779969012dda41
+    current_head: f3fa16c633d8825684a260099f62f118af2e92cd
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: /tmp/nm-e2e-UPSTREAM/upstream.git
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: unknown
+  safety: blocked_pipeline_owned
+  pr_state: none
+  note: the pipeline head has moved but has not been successfully pushed; do not make local follow-up commits yet
+  next_action:
+    code: continue_active_run
+    command: no-mistakes axi status
+gate:
+  step: review
+  status: awaiting_approval
+  summary: found one issue
+  risk: medium
+  findings[1]{id,severity,file,action,description}:
+    cap-1,warning,feature.txt,ask-user,needs a guard
+help[6]: Run `no-mistakes axi respond --action approve` to accept this step and continue,"To address findings, fix them yourself in your worktree, commit, and run `no-mistakes axi run --intent \"...\"`: the new run validates the new head. No Mistakes has no fixer and never fixes your code",Run `no-mistakes axi respond --action skip` to skip this step,Run `no-mistakes axi logs --step review --full` to read the complete step summary and log,"A long-running call is working, not stalled - background it if your harness needs to, but the run never advances past a gate on its own. Read every return; on a `gate:`, respond; loop until an `outcome:`.","Commit follow-up work on top of the existing branch so every pipeline commit (the Document step's edits) remains present: run `no-mistakes axi sync` first to take them. Never abort-and-restart, reset, or replace the branch in a way that drops them."

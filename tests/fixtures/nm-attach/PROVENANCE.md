@@ -101,3 +101,20 @@ It is composed because no run on this machine has stopped that way: the outcome 
 | the test row's file and name | [F] the override example in `33677d6d:docs/src/content/docs/concepts/main-tests.md` |
 
 The handling under test copies the `old_main_tests` and `help` blocks verbatim, so it does not depend on the quoting inside them.
+
+## A merge conflict with main, and the Merge step's merge commit
+
+[F] Every fixture in this section is real stdout, captured 2026-12-29 from no-mistakes built from `kirangathani/no-mistakes@6ac4e884` (PR 26), which was not yet installed.
+[F] It ran in that revision's own e2e harness (`internal/e2e`, build tag `e2e`), which gives every case its own temporary `NM_HOME`, daemon, bare upstream and the repository's fake agent, so the shared daemon was never contacted.
+[F] Each command was `no-mistakes axi run --intent capture --wait 90s` or `no-mistakes axi status`, run in a worktree on branch `fm/captask`; only stdout was kept.
+[F] Two substitutions were made and nothing else: the branch `fm/captask` became this suite's `fm/eln-drop-variables-w7`, and the harness's random upstream path became `/tmp/nm-e2e-UPSTREAM/upstream.git`.
+
+| Fixture | Case |
+| --- | --- |
+| `axi-drive-base-merge-conflict.toon` | the drive (exit 1) of a branch and a moved `main` that both changed the same line of `shared.txt` |
+| `axi-status-base-merge-conflict.toon` | the status read after it: `outcome: BASE_MERGE_CONFLICT`, `base_merge_conflicts`, `help[4]` |
+| `axi-status-base-merge-conflict-again.toon` | the status after the worker merged and resolved that conflict, the next run passed, `main` changed the same line again and a new commit was run: a second conflict on a new run |
+| `axi-drive-merge-commit-not-taken.toon` | the drive (exit 0) of a run whose Merge step merged a moved `main` cleanly and parked at a review gate, with the worktree made dirty while the review ran: `merge_commit: status: not_taken` with its `reason` and `next` |
+| `axi-status-merge-commit-gate.toon` | the status read after it; it carries no `merge_commit` field |
+| `axi-drive-merge-commit-taken.toon` | the same case with a clean worktree: `merge_commit: status: taken`, the worktree's head now that merge commit |
+| `axi-status-merge-commit-taken-gate.toon` | the status read after it |

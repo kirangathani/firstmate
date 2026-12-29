@@ -913,6 +913,10 @@ if [ "$HAVE_RUN" = 1 ]; then
         checks-passed) RUN_STATE="done"; RUN_DETAIL="checks green: PR ready for review" ;;
         failed)        RUN_STATE=failed; RUN_DETAIL="run failed" ;;
         cancelled)     RUN_STATE=failed; RUN_DETAIL="run cancelled" ;;
+        # The run handed its last step to the worker (bin/fm-nm-attach.sh's
+        # header): nothing is broken, the worker owes the next attach.
+        BASE_MERGE_CONFLICT|OLD_MAIN_TESTS_ONLY)
+                       RUN_STATE=parked; RUN_DETAIL="stopped with $outcome: the worker's to settle and re-attach" ;;
         *)             RUN_STATE=unknown; RUN_DETAIL="outcome: $outcome" ;;
       esac
     elif [ -n "$awaiting" ] || [ "$status" = awaiting_approval ] || [ "$status" = fix_review ] || [ -n "$gate_status" ] || [ "$has_gate" = 1 ]; then

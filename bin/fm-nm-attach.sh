@@ -203,6 +203,22 @@
 # prints the same file. Settling it is the worker's: the reviewer judges each
 # override.
 #
+# A MERGE CONFLICT WITH MAIN is the worker's the same way. A run whose Merge
+# step cannot merge the base stops with `outcome: BASE_MERGE_CONFLICT`
+# (no-mistakes' reference/pipeline-steps.md "Merge" owns that contract): the
+# hold copies its `base_merge_conflicts` and `help` blocks word for word into
+# base-merge-conflict.txt behind firstmate's two substitutions (a resolution
+# that must delete either side's content is escalated, docs/merge-resolution-
+# gate.md; re-attach with this script), names that file in a `needs-decision
+# [key=nm-run]: ... (BASE_MERGE_CONFLICT)` line, and --await prints it.
+#
+# THE MERGE COMMIT. When the Merge step merges main cleanly, the drive moves the
+# worker's copy onto that merge commit and reports `merge_commit:` (only the
+# drive prints it, never axi status). On `status: not_taken` the hold copies
+# that block word for word into merge-commit.txt, appends a clause naming it to
+# whatever line it records, and --await prints it. A run head that is only that
+# merge commit is not pipeline custody, so the custody check ignores it.
+#
 # EVERY RETURN SAVES WHAT THE INTENT STEP FOUND. Before the status line is
 # appended, the hold runs `bin/fm-nm-decision.sh import`, which appends the
 # captain's decisions the Intent step found in the conversation to the record,
@@ -261,8 +277,8 @@ esac
 # next launch (`safety: blocked_pipeline_owned`, "do not make local follow-up
 # commits yet"). Prints that unpublished head (8 digits) from an axi status or
 # drive capture, or nothing.
-pipeline_owned_head() {  # <axi-capture>
-  awk '
+pipeline_owned_head() {  # <axi-status-or-drive-capture> [<drive-capture>]
+  awk -v merged="$(merge_commit_sha "${2:-}")" '
     /^[^ ]/ { bs = ($0 == "branch_sync:"); pl = 0; next }
     bs && /^  [^ ]/ { pl = ($0 == "  pipeline:"); next }
     bs && pl && /^    (submitted_head|current_head|pushed_head):/ {
@@ -270,9 +286,27 @@ pipeline_owned_head() {  # <axi-capture>
     }
     END {
       c = f["current_head:"]
-      if (c != "" && c != f["submitted_head:"] && c != f["pushed_head:"]) print substr(c, 1, 8)
+      if (c != "" && c != merged && c != f["submitted_head:"] && c != f["pushed_head:"]) print substr(c, 1, 8)
     }
   ' "$1" 2>/dev/null
+}
+
+# A head the Merge step moved only by its own clean merge of main holds no work
+# of the pipeline's, so it is not custody (THE MERGE COMMIT above). Prints the
+# full sha of the merge commit a drive capture reports, or nothing.
+merge_commit_sha() {  # [<drive-capture>]
+  [ -n "${1:-}" ] || return 0
+  merge_commit_block "$1" | awk '/^  commit: / { v = $2; gsub(/"/, "", v); print v }'
+}
+
+# The drive's own merge_commit block, verbatim. axi status never prints it.
+merge_commit_block() {  # <drive-capture>
+  awk '/^[^ ]/ { on = ($0 == "merge_commit:") } on' "$1" 2>/dev/null
+}
+
+# Firstmate's lead-in to a merge_commit the CLI could not take into the copy.
+merge_commit_way() {  # <task-id>
+  printf '%s\n' "The Merge step merged main into this run's head, but could not move your copy fm/$1 onto that merge commit. Its own reason and next step follow word for word: do them before your next commit."
 }
 
 # What a worker does under pipeline custody, for the status line and the await.
@@ -286,9 +320,17 @@ old_main_tests_way() {  # <task-id>
   printf '%s\n' "Where it says to run no-mistakes axi run, re-attach with $SCRIPT_DIR/fm-nm-attach.sh $1, which passes the task's overrides record as --main-test-overrides on every run."
 }
 
-# The run's own old_main_tests and help blocks, verbatim, from an axi capture.
-old_main_tests_blocks() {  # <axi-capture>
-  awk '/^[^ ]/ { on = ($0 ~ /^(old_main_tests|help)[[{:]/) } on' "$1" 2>/dev/null
+# Firstmate's two substitutions in a run's BASE_MERGE_CONFLICT protocol, the
+# same shape as OLD_MAIN_TESTS_ONLY's above.
+base_merge_way() {  # <task-id>
+  printf '%s\n' "This run stopped on a merge conflict with main (BASE_MERGE_CONFLICT). The run's own base_merge_conflicts and help blocks, printed with this word for word, are its protocol: follow it on fm/$1, with two substitutions."
+  printf '%s\n' "A conflict you can resolve only by deleting content either side introduced is not yours: do not commit it, and escalate a needs-decision under rule 6 naming both candidate resolutions (docs/merge-resolution-gate.md)."
+  printf '%s\n' "Where it says to run no-mistakes axi run, re-attach with $SCRIPT_DIR/fm-nm-attach.sh $1."
+}
+
+# The run's own protocol fields after its outcome, verbatim, from an axi capture.
+outcome_blocks() {  # <axi-capture>
+  awk '/^[^ ]/ { on = ($0 ~ /^(old_main_tests|base_merge_conflicts|help)[[{:]/) } on' "$1" 2>/dev/null
 }
 
 custody_way() {  # <task-id>
@@ -321,9 +363,10 @@ if [ "$1" = --follow-internal ]; then
   # the findings it came from as one hold's record rather than pairing the
   # newest status line with whichever capture happens to be newest. Best effort:
   # the status line is the notification, and a failed copy must not cost it.
+  MERGE_NOTE=
   note() {
     local line
-    line="$(stamp)$1"
+    line="$(stamp)$1$MERGE_NOTE"
     printf '%s\n' "$line" >> "$STATUS_FILE"
     CLASSIFIED=1
     printf '%s\n' "$line" > "$CAPTURE/result.line" 2>/dev/null || true
@@ -424,9 +467,15 @@ if [ "$1" = --follow-internal ]; then
   # A failed query loses nothing: the next return asks again.
   say '--- decisions found in the conversation ---'
   FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-nm-decision.sh" import "$ID" </dev/null || true
+  # A merge commit the CLI could not take into the worker's copy rides on
+  # whatever line this return appends, because the worker's next commit owes it.
+  if merge_commit_block "$CAPTURE/drive.stdout" | grep -qx '  status: not_taken'; then
+    { merge_commit_way "$ID"; merge_commit_block "$CAPTURE/drive.stdout"; } > "$CAPTURE/merge-commit.txt"
+    MERGE_NOTE="; the Merge step's merge of main is not in your copy (merge_commit not_taken): read $CAPTURE/merge-commit.txt before your next commit"
+  fi
   owned=
   case "$event" in
-    gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout") ;;
+    gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout" "$CAPTURE/drive.stdout") ;;
     refused) owned=$(pipeline_owned_head "$CAPTURE/drive.stdout") ;;
   esac
   case "$event" in
@@ -442,8 +491,11 @@ if [ "$1" = --follow-internal ]; then
     ambiguous) note "blocked [key=nm-run]: ambiguous run status for fm/$ID; see the attach log" ;;
     failed)
       if grep -qx 'outcome: OLD_MAIN_TESTS_ONLY' "$CAPTURE/status.stdout" 2>/dev/null; then
-        { old_main_tests_way "$ID"; old_main_tests_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/old-main-tests.txt"
+        { old_main_tests_way "$ID"; outcome_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/old-main-tests.txt"
         note "needs-decision [key=nm-run]: run $run stopped on main's old tests alone (OLD_MAIN_TESTS_ONLY), yours to settle under the run's own protocol in $CAPTURE/old-main-tests.txt"
+      elif grep -qx 'outcome: BASE_MERGE_CONFLICT' "$CAPTURE/status.stdout" 2>/dev/null; then
+        { base_merge_way "$ID"; outcome_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/base-merge-conflict.txt"
+        note "needs-decision [key=nm-run]: run $run stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $CAPTURE/base-merge-conflict.txt"
       else
         note "blocked [key=nm-run]: run $run $value: $detail"
       fi ;;
@@ -591,7 +643,7 @@ route_findings() {  # <status-file>
   fi
   [ -z "$own" ] || echo "Yours to answer under your brief, unless one is security-shaped:$own."
   local owned
-  owned=$(pipeline_owned_head "$1")
+  owned=$(pipeline_owned_head "$1" "${1%/*}/drive.stdout")
   if [ -n "$owned" ]; then
     echo "The pipeline holds unpublished commits of its own (head $owned), so a local commit cannot supersede this run and its next launch would be refused. For any review fix: $(custody_way "$ID")."
   fi
@@ -659,9 +711,11 @@ if [ "$RESPOND" = await ]; then
     cat "$capture/status.stdout"
     echo "--- end of status ---"
   fi
+  [ ! -f "$capture/merge-commit.txt" ] || cat "$capture/merge-commit.txt"
   if [ "$evidence" = 0 ]; then
     case "$(status_line_body "$(cat "$capture/result.line")")" in
       "needs-decision [key=nm-run]:"*"(OLD_MAIN_TESTS_ONLY)"*) old_main_tests_way "$ID" ;;
+      "needs-decision [key=nm-run]:"*"(BASE_MERGE_CONFLICT)"*) base_merge_way "$ID" ;;
       "needs-decision [key=nm-run]:"*) route_findings "$capture/status.stdout" ;;
       *) echo "Act on the received line as your brief's re-attach loop says." ;;
     esac

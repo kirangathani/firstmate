@@ -791,6 +791,22 @@ test_terminal_failed() {
   pass "terminal failed run is authoritative"
 }
 
+# A run that stopped on a merge conflict with main handed its Merge step to the
+# worker, so it is the worker's next attach that is owed, not a dead run. The
+# status is the real capture (tests/fixtures/nm-attach/PROVENANCE.md).
+test_a_merge_conflict_stop_is_parked_not_failed() {
+  reset_fakes
+  local d; d=$(new_case base-merge)
+  make_repo_on_branch "$d/wt" fm/eln-drop-variables-w7
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/eln-drop-variables-w7.meta" "window=fm:fm-eln-drop-variables-w7" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(cat "$ROOT/tests/fixtures/nm-attach/axi-status-base-merge-conflict.toon")"
+  local out; out=$(run_crew_state "$d" eln-drop-variables-w7)
+  assert_contains "$out" "state: parked" "a merge conflict stop must read as owed to the worker"
+  assert_contains "$out" "BASE_MERGE_CONFLICT" "the detail must name the outcome"
+  pass "a run stopped on a merge conflict with main is parked on the worker, not failed"
+}
+
 # (e) cross-branch attribution: `axi status` returns ANOTHER branch's run (the
 # routine case once more than one crew validates the same underlying repo
 # concurrently - they share ONE no-mistakes repo registration), so the helper
@@ -1897,6 +1913,7 @@ test_top_level_fixing_ci_running_after_green_stays_working
 test_top_level_fixing_done_log_stays_working
 test_terminal_passed
 test_terminal_failed
+test_a_merge_conflict_stop_is_parked_not_failed
 test_cross_branch_attribution_via_runs_list
 test_cross_branch_attribution_picks_most_recent_row
 test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status
