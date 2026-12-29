@@ -864,3 +864,49 @@ test_a_task_with_no_live_worker_is_never_next
 test_an_unreadable_hold_or_worker_keeps_the_alarm
 test_an_unpinned_window_is_not_read_as_gone
 test_a_held_caught_up_head_parks_nobody
+
+# --- --records: the machine answer the fleet view draws from ------------------
+#
+# bin/fm-flow-snapshot.sh draws "behind main" from this owner rather than asking
+# the question a second time, so --records states the same predicate per task:
+# status, whether --ack recorded this finding, the base, the pushed branch, the
+# worker's own head, and whether that head already contains the base. A dash
+# stands for none, so no field is ever empty.
+W=$(new_world records)
+wt=$(add_task "$W" rec-behind fm/rec-behind)
+push_branch "$wt" fm/rec-behind
+wt=$(add_task "$W" rec-merged fm/rec-merged)
+push_branch "$wt" fm/rec-merged
+wt=$(add_task "$W" rec-level fm/rec-level)
+push_branch "$wt" fm/rec-level
+add_task "$W" rec-local fm/rec-local >/dev/null
+gone=$(add_task "$W" rec-gone fm/rec-gone)
+advance_origin "$W"
+git -C "$W/wt-rec-merged" merge -q --no-edit origin/main
+git -C "$W/wt-rec-level" merge -q --no-edit origin/main
+git -C "$W/wt-rec-level" push -q origin fm/rec-level
+FM_HOME="$W" "$SWEEP" --ack rec-behind >/dev/null
+git -C "$W/projects/proj" worktree remove --force "$gone"
+base=$(git -C "$W/projects/proj" rev-parse origin/main)
+out=$(FM_HOME="$W" "$SWEEP" --records)
+rc=$?
+[ "$rc" = 0 ] || fail "--records exited $rc"
+field() {  # <id> <n>
+  printf '%s\n' "$out" | awk -F'\t' -v id="$1" -v n="$2" '$2 == id { print $n }'
+}
+[ "$(field rec-behind 1)|$(field rec-behind 3)|$(field rec-behind 7)" = "behind|1|0" ] ||
+  fail "an acked behind branch did not read behind, acked, without the base: $(field rec-behind 1)|$(field rec-behind 3)|$(field rec-behind 7)"
+[ "$(field rec-behind 4)" = "$base" ] || fail "the base is not origin/main"
+[ "$(field rec-merged 1)|$(field rec-merged 3)|$(field rec-merged 7)" = "behind|0|1" ] ||
+  fail "a branch merged locally and not pushed did not read behind with the base in its own copy"
+[ "$(field rec-merged 6)" = "$(git -C "$W/wt-rec-merged" rev-parse HEAD)" ] ||
+  fail "the local head is not the worker's own"
+[ "$(field rec-level 1)|$(field rec-level 7)" = "level|1" ] || fail "a pushed merge did not read level"
+[ "$(field rec-local 1)|$(field rec-local 5)" = "unpushed|-" ] || fail "a never-pushed branch did not read unpushed with no pushed ref"
+[ "$(field rec-gone 1)" = unknown ] || fail "a vanished copy did not read unknown"
+case $(field rec-gone 8) in *"is gone"*) ;; *) fail "the unknown record carries no reason" ;; esac
+printf '%s\n' "$out" | awk -F'\t' '{ for (i = 1; i <= NF; i++) if ($i == "") bad = 1 } END { exit bad }' ||
+  fail "--records left a field empty"
+only=$(FM_HOME="$W" "$SWEEP" --records rec-level rec-gone | cut -f2 | sort | tr '\n' ' ')
+[ "$only" = "rec-gone rec-level " ] || fail "--records <ids> did not restrict to them: $only"
+pass "fm-stale-base: --records states the behind-main predicate and its acknowledgement per task, never an empty field"
