@@ -15,7 +15,7 @@
 # Non-zero means the branch does not contain the current base, so any CI result
 # on it was measured against a base that no longer exists.
 #
-# WHERE IT RUNS (two places, one predicate - this file owns the predicate):
+# WHERE IT RUNS (three places, one predicate - this file owns the predicate):
 #   IMMEDIATE - bin/fm-fleet-sync.sh, per project, right after that clone's
 #               refresh. That is the exact instant the base MOVES locally, and
 #               the first instant the new base exists here at all, so the answer
@@ -25,6 +25,9 @@
 #               sibling unaddressed is blocked the same way, so the immediate
 #               trigger being missed (an absorbed wake, a skipped refresh)
 #               cannot let the condition survive a whole turn.
+#   VIEW      - bin/fm-flow-snapshot.sh, through --records below, which draws
+#               "behind main" on the fleet view from this answer rather than
+#               asking the question a second time.
 #
 # NO NETWORK, NO WRITES TO ANY CLONE. Every read is a local ref lookup, so the
 # sweep cannot hang a turn end and cannot cross firstmate's project-write
@@ -84,6 +87,25 @@
 # it holds the head of the queue NO branch is NEXT: every behind branch is
 # PARKED behind it, nothing blocks, and nobody is steered until it lands.
 #
+# NEVER NEXT: HELD, OR WITHOUT A WORKER. A task held in the backlog, or whose
+# worker is not running, is not going to land, so it is never NEXT and never
+# holds the head of its project's queue: the branch behind it is NEXT instead. It
+# stays visible as `PARKED BASE:` naming why, and blocks nothing. Before this,
+# nm-upstream-port-test-gate-g2, held by the captain since 2026-09-29 with its
+# worker gone, was named next to land after every no-mistakes merge and its
+# alarm blocked a turn end each time.
+#   - Held is the backlog's own answer, `held: yes` from
+#     `tasks-axi show <id> --file $FM_HOME/data/backlog.md`.
+#   - No worker is bin/fm-backend.sh's fm_backend_agent_alive reading `dead`,
+#     the same probe bin/fm-merge-green.sh steers by. It is read only when the
+#     endpoint's label is pinned (fm_backend_expected_label_of_meta), because an
+#     unpinned gone tmux window can resolve to a neighbour's.
+#   - Any read that cannot be made - no tasks-axi, an item the backlog does not
+#     hold, no endpoint, an unpinned label, an `alive` or `unknown` verdict -
+#     leaves the task in the queue exactly as before.
+#   - Both are read only when something is behind, so a turn end with nothing
+#     behind pays neither.
+#
 # ACKNOWLEDGEMENT. A finding is silenced by `--ack <id>`, which records the
 # finding's situation key in state/<id>.stale-base-ack. The key embeds the base
 # commit, so the same finding stays quiet while firstmate's steer is in flight
@@ -95,6 +117,21 @@
 #   fm-stale-base.sh [--project <dir>] [--all]   report; exit 1 if anything to report
 #   fm-stale-base.sh --ack <task-id> [<id>...]   silence those findings at the current base
 #   fm-stale-base.sh --ack-all                   silence every current finding
+#   fm-stale-base.sh --records [<task-id>...]    machine records for the fleet view
+#
+# --records prints one tab-separated line per ship task this sweep can place,
+# for bin/fm-flow-snapshot.sh, which draws "behind main" from it rather than
+# asking the question a second time. It reports every task, captain-driven and
+# upstream-waiting ones included, because the view draws those too, and it
+# prints nothing else and always exits 0. Named ids restrict it to those tasks,
+# so a caller asking about one row pays for one row:
+#   <status> <id> <acked> <base> <pushed> <local-head> <local-has-base> <reason>
+# status is behind, level, unknown, or unpushed (a branch with no origin ref);
+# acked is 1 when --ack recorded this exact finding at this base; local-has-base
+# is 1 or 0 for whether the worker's own copy already contains the base. No
+# field is ever empty: a dash means none, or that git could not say, so a
+# reader splitting on tabs never sees two fields run together. reason is the
+# sentence of an unknown record.
 # Exit: 0 nothing that needs acting on (a PARKED-only report still prints and
 #   still exits 0), 1 at least one unacknowledged NEXT or undeterminable
 #   finding, 2 bad usage.
@@ -124,6 +161,11 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-ack-lib.sh
 . "$SCRIPT_DIR/fm-ack-lib.sh"
 
+# fm_backend_agent_alive(), fm_backend_expected_label_of_meta() - the one owner
+# of whether a task's worker is running (see "NEVER NEXT" above).
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+
 TAB=$'\t'
 # A project path can never equal this, so the first task always opens a group.
 NO_PROJECT_YET=$'\001'
@@ -138,6 +180,8 @@ EOF
 
 ONLY_PROJECT=
 SHOW_ACKED=0
+RECORDS_MODE=0
+ONLY_IDS=
 MODE=report
 ACK_IDS=
 
@@ -150,6 +194,16 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --all) SHOW_ACKED=1; shift ;;
+    --records)
+      RECORDS_MODE=1
+      shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -*) break ;;
+          *) ONLY_IDS="$ONLY_IDS $1"; shift ;;
+        esac
+      done
+      ;;
     --ack-all) MODE=ack-all; shift ;;
     --ack)
       MODE=ack
@@ -279,6 +333,15 @@ lookup_worktree() {  # <porcelain-file> <path> [<resolved-path>]
   return 1
 }
 
+# Whether the worker's own copy - WT_HEAD, its checked-out commit - already
+# contains <base>, the same question asked of the local copy rather than of the
+# pushed branch: 1, 0, or empty when git could not compare them.
+local_has_base() {  # <project> <base>
+  [ -n "$WT_HEAD" ] || { printf -; return 0; }
+  git -C "$1" merge-base --is-ancestor "$2" "$WT_HEAD" 2>/dev/null
+  case $? in 0) printf 1 ;; 1) printf 0 ;; *) printf - ;; esac
+}
+
 # --- the scan ---------------------------------------------------------------
 #
 # Emits one tab-separated record per REPORTABLE task:
@@ -308,13 +371,16 @@ scan() {
     [ -f "$meta" ] || continue
     id=${meta##*/}
     id=${id%.meta}
+    if [ -n "$ONLY_IDS" ]; then
+      case "$ONLY_IDS " in *" $id "*) ;; *) continue ;; esac
+    fi
     read_meta "$meta"
     # A scout has no ship branch by design, and a secondmate is a persistent
     # home rather than a branch-bearing work item. Neither can be behind a base.
     case "$META_KIND" in
       scout|secondmate) continue ;;
     esac
-    fm_supervision_suspended "$STATE" "$id" && continue
+    [ "$RECORDS_MODE" = 1 ] || ! fm_supervision_suspended "$STATE" "$id" || continue
     project=$META_PROJECT
     worktree=$META_WORKTREE
     # A record naming neither a project nor a local copy cannot have a branch at
@@ -422,7 +488,10 @@ scan() {
 
     # Never pushed, so no CI verdict exists on it to be misread.
     pushed=$(git -C "$proj_dir" rev-parse --verify --quiet "refs/remotes/origin/$WT_BRANCH^{commit}" 2>/dev/null) || pushed=
-    [ -n "$pushed" ] || continue
+    if [ -z "$pushed" ]; then
+      [ "$RECORDS_MODE" = 0 ] || emit unpushed "$id" "unpushed:$base" "$base" - "$(local_has_base "$proj_dir" "$base")" "${WT_HEAD:--}"
+      continue
+    fi
 
     git -C "$proj_dir" merge-base --is-ancestor "$base" "$pushed" 2>/dev/null
     rc=$?
@@ -431,7 +500,9 @@ scan() {
       # still recorded when it carries a PR, because it holds the head of the
       # landing queue while it waits to land and nothing behind it should be
       # steered past it.
-      if fm_landing_has_pr "$STATE" "$id"; then
+      if [ "$RECORDS_MODE" = 1 ]; then
+        emit level "$id" "level:$base" "$base" "$pushed" "$(local_has_base "$proj_dir" "$base")" "${WT_HEAD:--}"
+      elif fm_landing_has_pr "$STATE" "$id"; then
         emit level "$id" "level:$base" "$proj_dir" "$label" "$WT_BRANCH" "$default" ''
       fi
       continue
@@ -443,13 +514,34 @@ scan() {
     fi
 
     behind_by=$(git -C "$proj_dir" rev-list --count "$pushed..$base" 2>/dev/null) || behind_by=
-    emit behind "$id" "behind:$base" "$proj_dir" "$label" "$WT_BRANCH" "$default" "$behind_by"
+    if [ "$RECORDS_MODE" = 1 ]; then
+      emit behind "$id" "behind:$base" "$base" "$pushed" "$(local_has_base "$proj_dir" "$base")" "${WT_HEAD:--}"
+    else
+      emit behind "$id" "behind:$base" "$proj_dir" "$label" "$WT_BRANCH" "$default" "$behind_by"
+    fi
   done < <(sort "$tasks")
 }
 
 # --- run --------------------------------------------------------------------
 
-RECORDS=$(scan) || { echo "fm-stale-base: sweep failed" >&2; exit 2; }
+SCAN=$(scan) || { echo "fm-stale-base: sweep failed" >&2; exit 2; }
+
+if [ "$RECORDS_MODE" = 1 ]; then
+  # Records-mode fields are never empty - a dash stands for "none" - because
+  # read collapses consecutive tabs and would shift every later field.
+  while IFS=$TAB read -r status id key f4 r_pushed r_lhb r_head; do
+    [ -n "$status" ] || continue
+    a=0
+    acked "$id" "$key" && a=1
+    if [ "$status" = unknown ]; then
+      printf 'unknown\t%s\t%s\t-\t-\t-\t-\t%s\n' "$id" "$a" "$f4"
+    else
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\n' "$status" "$id" "$a" "$f4" "$r_pushed" "$r_head" "$r_lhb"
+    fi
+  done <<< "$SCAN"
+  exit 0
+fi
+RECORDS=$SCAN
 
 if [ "$MODE" = ack ] || [ "$MODE" = ack-all ]; then
   if [ "$MODE" = ack ] && [ -z "${ACK_IDS# }" ]; then
@@ -488,11 +580,50 @@ fi
 # and level alike - so a branch that has already caught up and is waiting to
 # land keeps the head it holds. When it does, no branch is NEXT.
 
+# sidelined <id>: 0, with SIDELINED_WHY set, when the task is held in the
+# backlog or its worker is not running (contract in the header, "NEVER NEXT").
+# 1 when neither is established, including when a read cannot be made.
+SIDELINED_WHY=
+sidelined() {  # <task-id>
+  local id=$1 meta=$STATE/$1.meta show backend target label verdict
+  SIDELINED_WHY=
+  if command -v tasks-axi >/dev/null 2>&1 \
+    && show=$(tasks-axi show "$id" --file "$FM_HOME/data/backlog.md" 2>/dev/null) \
+    && [ "$(printf '%s\n' "$show" | sed -n 's/^  held: //p' | head -1)" = yes ]; then
+    SIDELINED_WHY="it is held in the backlog"
+    return 0
+  fi
+  target=$(fm_backend_target_of_meta "$meta")
+  label=$(fm_backend_expected_label_of_meta "$meta" "$id")
+  [ -n "$target" ] && [ -n "$label" ] || return 1
+  backend=$(fm_backend_of_meta "$meta")
+  verdict=$(fm_backend_agent_alive "$backend" "$target" "$label" 2>/dev/null) || return 1
+  [ "$verdict" = dead ] || return 1
+  SIDELINED_WHY="it has no live worker"
+}
+
+# One `<task-id><TAB><why>` line per sidelined task, read only when a branch is
+# behind, since only then does the queue decide anything.
+SIDELINED=
+if printf '%s\n' "$RECORDS" | grep -q "^behind$TAB"; then
+  while IFS=$TAB read -r s_status s_id _s_rest; do
+    case "$s_status" in behind|level) ;; *) continue ;; esac
+    if sidelined "$s_id"; then
+      SIDELINED="$SIDELINED$s_id$TAB$SIDELINED_WHY"$'\n'
+    fi
+  done <<< "$RECORDS"
+fi
+
+sidelined_why() {  # <task-id> -> the reason, or nothing
+  printf '%s' "$SIDELINED" | awk -F'\t' -v i="$1" '$1 == i { print $2; exit }'
+}
+
 # One `<project><TAB><task-id><TAB><behind|level>` line per project that has a
 # branch in the queue, naming that project's head and what state it is in.
 QUEUE_HEADS=$(
   while IFS=$TAB read -r q_status q_id _q_key q_proj _q_rest; do
     case "$q_status" in behind|level) ;; *) continue ;; esac
+    [ -z "$(sidelined_why "$q_id")" ] || continue
     printf '%s\t%s\t%s\t%s\n' "$q_proj" "$(fm_landing_queue_key "$STATE" "$q_id")" "$q_id" "$q_status"
   done <<< "$RECORDS" | sort -t"$TAB" -k1,1 -k2,2 -k3,3 \
     | awk -F'\t' '!seen[$1]++ { print $1 "\t" $3 "\t" $4 }'
@@ -518,7 +649,11 @@ while IFS=$TAB read -r status id key f4 label branch default behind_by; do
     gap="behind origin/$default"
     [ -z "$behind_by" ] || gap="$behind_by commit(s) behind origin/$default"
     IFS=$TAB read -r head_id head_state <<< "$(head_of_project "$f4")"
-    if [ "$head_state" = behind ] && [ "$head_id" = "$id" ]; then
+    why=$(sidelined_why "$id")
+    if [ -n "$why" ]; then
+      marker='PARKED BASE'
+      text="$id ($label) is on $branch, $gap - not next to land, because $why; it merges the base forward once it is next, so nothing is owed here now"
+    elif [ "$head_state" = behind ] && [ "$head_id" = "$id" ]; then
       text="$id ($label) is on $branch, $gap - every CI result on it was measured against a base that no longer exists; merge origin/$default into $branch and re-verify"
     elif [ "$head_state" = level ]; then
       marker='PARKED BASE'

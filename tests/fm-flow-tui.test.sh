@@ -127,8 +127,10 @@ for status in awaiting_approval completed failed fix_review fixing pending runni
   out=$(render "$(snap "[$(agent_with s1 "$(steps_all "$status")")]")")
   [ -n "$out" ] || fail "status $status rendered nothing"
   case $status in
+    # A live box carries the band's mark on its own border, because the word
+    # `running` that used to sit under it is gone (2026-12-29).
     running|fixing)
-      assert_contains "$out" "running" "status $status did not render as live" ;;
+      assert_contains "$out" "▶" "status $status did not render as live" ;;
     awaiting_approval|fix_review)
       assert_contains "$out" "parked" "status $status did not render as waiting" ;;
     failed)
@@ -147,7 +149,9 @@ pass "skipped is not folded into pending"
 
 # An invented status must reach the screen as unknown, not as pending.
 weird=$(jq -n '[{step:"intent",status:"quantum_flux",findings:0,duration_ms:5}]')
-out=$(render "$(snap "[$(agent_with s3 "$weird")]")")
+# The header key and the who row's GitHub wear slot 95 as the palette's pink
+# (2026-12-29), so they are left out: the stage box itself must carry it.
+out=$(render "$(snap "[$(agent_with s3 "$weird")]")" | grep -v -e github-ci -e GitHub)
 assert_contains "$out" $'\x1b[95m' "unrecognised status not drawn in the unknown colour"
 pass "an unrecognised status renders as unknown rather than pending"
 
@@ -158,9 +162,9 @@ pass "an unrecognised status renders as unknown rather than pending"
 
 live=$(render "$(snap "[$(agent_with live1 "$(steps_all running)")]")")
 dead=$(render "$(snap "[$(agent_with dead1 "$(steps_all running)" '{"endpoint_alive":false}')]")")
-assert_contains "$live" "running" "a live running step lost its label"
+assert_contains "$live" "▶" "a live running step lost its mark"
 assert_contains "$dead" "worker gone" "a dead worker was not marked"
-assert_not_contains "$dead" "running" "a dead worker still claimed to be running"
+assert_not_contains "$dead" "▶" "a dead worker still claimed to be running"
 [ "$live" != "$dead" ] || fail "dead and live workers rendered identically"
 pass "a run whose worker is gone is not drawn as live"
 
@@ -308,7 +312,7 @@ pass "every timing row on screen belongs to an agent row on screen"
 
 out=$(setsid node "$TUI" --watch --cols 130 --rows 24 --tick 0 <<<"$BIG" 2>"$TMP_ROOT/watch.err"); rc=$?
 expect_code 0 $rc "a --watch run with no controlling terminal must exit 0"
-assert_contains "$out" "fleet pipeline" "the non-interactive fallback emitted no frame"
+assert_contains "$out" "crowsnest" "the non-interactive fallback emitted no frame"
 assert_contains "$(cat "$TMP_ROOT/watch.err")" "one frame" "the fallback did not say why it is not watching"
 printf '%s' "$out" | grep -q $'\x1b\[?1049h' &&
   fail "the non-interactive fallback entered the alternate screen"
@@ -449,18 +453,18 @@ pass "the window moves only when the selector would otherwise leave it"
 
 # --- records with no worker are not agents -----------------------------------
 #
-# The collector holds them back; the renderer must not quietly absorb the
-# difference. They are stated, and they are not in the agent count.
+# The collector holds them back, and they are not in the agent count. The
+# header no longer states how many: the captain replaced that count with the
+# role colour key on 2026-12-29, and the records stay in the snapshot's data.
 
 omitted='{"omitted":[{"id":"gone-1","kind":"ship","window":"fm:9","reason":"recorded window no longer exists"},
                      {"id":"gone-2","kind":"scout","window":"fm:8","reason":"recorded window no longer exists"}]}'
 DOC2=$(snap "[$(agent_with live2 "$(steps_all running)")]" | jq ". * $omitted")
 out=$(render "$DOC2" | sed 's/\x1b\[[0-9;]*m//g')
 assert_contains "$out" "1 agents" "the held-back records were counted as agents"
-assert_contains "$out" "2 hidden" "the held-back records were not stated"
 assert_not_contains "$out" "gone-1" "a held-back ship record was drawn as an agent"
 assert_not_contains "$out" "gone-2" "a held-back scout record was drawn as an agent"
-pass "held-back records are stated in the header and never drawn or counted"
+pass "held-back records are never drawn or counted as agents"
 
 # --- every live worker is drawn, whatever kind it is -------------------------
 #
@@ -1013,9 +1017,9 @@ got=$(skip_predicates "$RAN_AGENT")
 frame=$(render "$(snap "[$RAN_AGENT]")" | sed 's/\x1b\[[0-9;]*m//g')
 assert_not_contains "$frame" "by hand" \
   "a PR the pipeline opened was reported as a hand-run delivery"
-# `fixing` is a LIVE step, so its box reads `running`. Under the override every
-# one of these stages would read `skipped` and no stage would be running at all.
-assert_contains "$frame" "running" \
+# `fixing` is a LIVE step, so its box carries the band's mark. Under the
+# override every one of these stages would read `skipped` and none would be live.
+assert_contains "$frame" "▶" \
   "the review stage its own run reports as live was not drawn"
 pass "stages a real pipeline run reports are drawn, not overridden by a record that denies the run"
 
@@ -1080,24 +1084,17 @@ const lay = layout(COLS, 0, __shape);
 if (lay.first !== 0 || lay.count !== CELL_WIDTHS.length) {
   say(`the probe width shows only stages ${lay.first + 1}-${lay.first + lay.count}`);
 }
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  CELL_WIDTHS.forEach((w, i) => {
-    x += i === 0 ? 0 : gutterWidth(i, lay.gap, __shape);
-    offsets.push(x);
-    x += w;
-  });
-}
 
 // One agent per frame: the row indices stay trivial and a failure names the
 // stage rather than a line number. head, top, mid, bot, timer, facts.
 const timerCells = (agent) => {
-  const frame = render({ ...base, agents: [agent] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [agent] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(agent.id));
   const row = frame[head + 4] ?? "";
-  return CELL_WIDTHS.map((w, i) => row.slice(offsets[i], offsets[i] + w).trim());
+  // The frame's own geometry: a wide terminal widens the boxes and arrows.
+  return __m.cellSpans(doc, COLS, agent).map(([x, w]) => row.slice(x, x + w).trim());
 };
 
 const withSkips = (skips) => ({
@@ -1119,12 +1116,12 @@ const withSkips = (skips) => ({
 // NOT skipped and why the CI cell beside it carries real checks.
 // `building` is not a pipeline stage and no flag removes it: the worker still
 // implements the change by hand, and under local_skip there is never a run to
-// end that phase, so it stays running. Drawing it as skipped would say the
-// work itself did not happen.
+// end that phase, so it stays running and states its elapsed. Drawing it as
+// skipped would say the work itself did not happen.
 const localCells = timerCells(withSkips({ local: true, ci: false }));
 STEPS.forEach((s, i) => {
   const want = s.key === "building"
-    ? "running"
+    ? "1m00s"
     : LOCAL_SKIP_STAGES.has(s.key) ? "skipped" : "by hand";
   if (localCells[i] !== want) {
     say(`local skip: stage ${s.key} reads "${localCells[i]}", want "${want}"`);
@@ -1206,12 +1203,6 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
 const RUNNING_MS = 179000;   // "2m59s", as the collector parsed it off active_for
 const PARKED_MS = 1085436;   // the review step's own duration when its findings landed
@@ -1239,25 +1230,27 @@ const agent = {
 // head, top, mid, bot, word, time. The word row and the time row are read
 // through the same layout arithmetic, so a width change moves both together.
 const rowsFor = (a) => {
-  const frame = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+  const doc = { ...base, agents: [a] };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) =>
-    CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return { words: cellsOf(head + 4), times: cellsOf(head + 5) };
 };
 
 const { words, times } = rowsFor(agent);
 const at = (key) => STEPS.findIndex((s) => s.key === key);
 
-// The word line is unchanged: the elapsed is added BESIDE what the captain
-// already reads, never in place of it.
-if (words[at("test")] !== "running") say(`live step lost its word: "${words[at("test")]}"`);
+// A live step states its elapsed on the first line, where the word `running`
+// used to be (removed 2026-12-29: the moving band says it), and its second line
+// is empty. A parked step keeps its word, with the elapsed beneath it.
+if (words[at("test")] !== dur(RUNNING_MS)) {
+  say(`live step shows "${words[at("test")]}" on its first line, want "${dur(RUNNING_MS)}"`);
+}
+if (times[at("test")] !== "") say(`live step kept a second line: "${times[at("test")]}"`);
 if (words[at("review")] !== "6 find") say(`parked step lost its findings: "${words[at("review")]}"`);
 
-if (times[at("test")] !== dur(RUNNING_MS)) {
-  say(`live step shows "${times[at("test")]}" under running, want "${dur(RUNNING_MS)}"`);
-}
 if (times[at("review")] !== dur(PARKED_MS)) {
   say(`parked step shows "${times[at("review")]}" under its findings, want "${dur(PARKED_MS)}"`);
 }
@@ -1269,7 +1262,7 @@ if (times[at("intent")] !== "") say(`a finished step repeated its duration: "${t
 if (times[at("document")] !== "") say(`a pending step invented an elapsed: "${times[at("document")]}"`);
 
 // A live step whose run states no elapsed says nothing rather than guessing.
-const brow = rowsFor({ ...agent, active_steps: [] }).times[at("test")];
+const brow = rowsFor({ ...agent, active_steps: [] }).words[at("test")];
 if (brow !== "") say(`a live step with no stated elapsed invented one: "${brow}"`);
 
 // The GITHUB CI cell is the pipeline's LONGEST wait, so it counts up exactly
@@ -1291,9 +1284,8 @@ const ciAgent = (over) => ({
 });
 
 const running = rowsFor(ciAgent({}));
-if (running.words[CI] !== "3/11 running") say(`CI lost its word: "${running.words[CI]}"`);
-if (running.times[CI] !== dur(CI_MS)) {
-  say(`running CI shows "${running.times[CI]}" under its word, want "${dur(CI_MS)}"`);
+if (running.words[CI] !== `3/11  ${dur(CI_MS)}`) {
+  say(`running CI shows "${running.words[CI]}", want its count beside "${dur(CI_MS)}"`);
 }
 
 // A CI stage that is NOT running is not counting, and an elapsed under a state
@@ -1309,8 +1301,8 @@ if (parked.times[CI] !== "") say(`a CI stage that is not running invented an ela
 
 // Nor does a cell drawn `unknown` because the fleet no longer believes its
 // worker is alive: it looks live, but nothing is counting behind it.
-const dead = rowsFor(ciAgent({ endpoint_alive: false })).times[CI];
-if (dead !== "") say(`a CI cell whose worker is gone kept counting: "${dead}"`);
+const dead = rowsFor(ciAgent({ endpoint_alive: false })).words[CI];
+if (dead !== "3/11 so far") say(`a CI cell whose worker is gone kept counting: "${dead}"`);
 
 process.exit(bad ? 1 : 0);
 JS
@@ -1329,10 +1321,11 @@ pass "a running step and a parked one each state how long they have been so"
 tallyline=$(printf '%s\n' "$bothout" | grep -o 'CI 11 checks:.*pending' | head -1)
 [ -n "$tallyline" ] || fail "no tally line to size this from"
 # The floor is the tally's own length plus the two-column indent plus the one
-# column clip() spends on the ellipsis that marks a cut. Narrower than that and
+# column clip() spends on the ellipsis that marks a cut, plus the terminal's
+# last column, which the frame always leaves empty. Narrower than that and
 # the line is visibly shortened like any other over-wide line, on a terminal
 # whose stage window is already truncated and says so in the header.
-for cols in $(( ${#tallyline} + 3 )) 100 110 120 130 150 200; do
+for cols in $(( ${#tallyline} + 4 )) 100 110 120 130 150 200; do
   got=$(render "$(snap "[$(agent_with sk6 '[]' "$BOTHSKIP")]")" --cols "$cols" |
     sed 's/\x1b\[[0-9;]*m//g' | grep -o 'CI 11 checks:[^·]*' | head -1)
   case $got in
@@ -1348,9 +1341,11 @@ pass "every check count survives at any width the tally itself fits in"
 # The HEAD line is excluded from both reads, and deliberately: the run counter
 # lives there and wears this same slot, so a whole-frame grep would find the
 # skipped colour on every row whatever its stages are drawn as, and pass for a
-# reason that has nothing to do with the stages this case is about.
+# reason that has nothing to do with the stages this case is about. The
+# header's colour key and the who row's `GitHub` are excluded too: they once
+# wore that slot, and the lines carry no stage box either way.
 without_head() {  # <id>
-  grep -v -- "$1"
+  grep -v -e "$1" -e "github-ci" -e "GitHub"
 }
 skipcolour=$(render "$(snap "[$(agent_with sk4 '[]' "$LOCALSKIP")]")" |
   without_head sk4 | grep -o $'\x1b\\[94m' | head -1)
@@ -1463,20 +1458,16 @@ const __shape = __m.rowShape(__classic);
 const CELL_WIDTHS = __shape.widths;
 const doc = JSON.parse(process.argv[3]);
 const cols = Number(process.argv[4]);
-const lay = layout(cols, 0, __shape);
 const frame = render(doc, { rows: 60, cols, sel: 0, cell: -1 })
   .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
 const head = frame.findIndex((l) => l.includes(doc.agents[0].id));
-const offsets = [];
-{
-  let x = 2;
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
-// head, top, mid, bot, timer, timer2, model, effort, facts.
-const cells = (row) => CELL_WIDTHS
-  .slice(lay.first, lay.first + lay.count)
-  .map((w, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + w).trim());
-console.log(JSON.stringify({ model: cells(6), effort: cells(7) }));
+// head, top, mid, bot, timer, timer2, who, model, effort, blank, facts.
+const spans = __m.cellSpans(doc, cols, doc.agents[0]);
+// Padded to the classic row's cell count, the shape every expectation is written in.
+const cells = (row) => Array.from({ length: CELL_WIDTHS.length }, (_, i) => spans
+  .filter(Boolean)
+  .map(([x, w]) => (frame[head + row] ?? "").slice(x, x + w).trim())[i] ?? "");
+console.log(JSON.stringify({ model: cells(7), effort: cells(8) }));
 JS
 
 labels() {  # <agents-json> [cols]
@@ -1525,18 +1516,21 @@ $out"
 pass "the building cell names the model the worker itself runs on"
 
 # A pipeline step's label is the model the RUN launched for it, never the
-# worker's. This agent's worker is on fable and its review agent on opus, and
-# the row must say both.
+# worker's. This agent's worker is on fable and its docs agent on opus, and the
+# row must say both. The finished building and intent cells keep theirs: the
+# worker's, and a dash for an intent agent nothing recorded.
 REVIEW=$(model_agent review-b2 \
   '{"harness":"claude","model":"claude-fable-5-1","effort":"xhigh"}' \
   "$(jq -n '[{step:"building",status:"completed",findings:0,duration_ms:60000},
              {step:"intent",status:"completed",findings:0,duration_ms:22},
              {step:"rebase",status:"completed",findings:0,duration_ms:4400},
-             {step:"review",status:"running",findings:0,duration_ms:0}]')" \
-  '[{"step":"review","status":"running","active_ms":600000,"model":"claude-opus-5","effort":"high"}]')
+             {step:"review",status:"completed",findings:0,duration_ms:500},
+             {step:"test",status:"completed",findings:0,duration_ms:500},
+             {step:"document",status:"running",findings:0,duration_ms:0}]')" \
+  '[{"step":"document","status":"running","active_ms":600000,"model":"claude-opus-5","effort":"high"}]')
 out=$(labels "[$REVIEW]")
-[ "$out" = "$(label_rows 3:'opus 5' -- 3:high)" ] ||
-  fail "a running review step did not carry the model the run launched for it:
+[ "$out" = "$(label_rows 0:'fable 5.1' 1:- 5:'opus 5' -- 0:xhigh 5:high)" ] ||
+  fail "a running docs step did not carry the model the run launched for it:
 $out"
 pass "a pipeline step names the model the run launched for that step, not the worker's"
 
@@ -1550,16 +1544,18 @@ out=$(labels "[$UNKNOWN]")
 $out"
 pass "an axis with no machine record behind it renders as a dash"
 
-# A finished cell carries no label at all: the question is about work in
-# progress, and a label on every finished box is six answers to a question
-# nobody is asking beside the one that matters.
+# A finished cell KEEPS its label for the rest of the run, by the captain's
+# order of 2026-12-29. Here nothing recorded the run's own agents, so each agent
+# stage shows a dash for its model rather than a guess, push+PR is the
+# crewmate's own, the review - whose kind
+# is not recorded either - names no model, and the code and merge stages none.
 DONE=$(model_agent done-d4 '{"harness":"claude","model":"claude-opus-5","effort":"high"}' \
   "$(steps_all completed | jq '[{step:"building",status:"completed",findings:0,duration_ms:60000}] + .')" '[]')
 out=$(labels "[$DONE]")
-[ "$out" = "$(label_rows -- )" ] ||
-  fail "a row with no active cell drew a label anyway:
+[ "$out" = "$(label_rows 0:'opus 5' 1:- 5:- 7:'opus 5' -- 0:high 7:high)" ] ||
+  fail "a finished row did not keep each stage's label:
 $out"
-pass "a cell that is not the active one carries no model label"
+pass "a finished cell keeps its model label for the rest of the run"
 
 # The label rides the cells, so narrowing the frame moves it with the window
 # rather than cutting it: every drawn label is one whole token.
@@ -1755,16 +1751,14 @@ const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
 
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{
-  let x = 2;  // agentBlock indents every box row by two columns
-  for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; }
-}
 
-const frameFor = (agents) =>
-  render({ ...base, agents }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
+const frameFor = (agents) => {
+  const doc = { ...base, agents };
+  const frame = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 })
     .map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  frame.spans = __m.cellSpans(doc, COLS, agents[0]);
+  return frame;
+};
 
 // head, top, mid, bot, then the four detail rows, then the spacer, then facts.
 const DETAIL_ROWS = [4, 5, 6, 7];
@@ -1773,8 +1767,8 @@ const checkAlign = (frame, id) => {
   const head = frame.findIndex((l) => l.includes(id));
   for (const r of DETAIL_ROWS) {
     const line = frame[head + r] ?? "";
-    CELL_WIDTHS.forEach((w, i) => {
-      const cell = line.slice(offsets[i], offsets[i] + w);
+    frame.spans.forEach(([x, w], i) => {
+      const cell = line.slice(x, x + w);
       if (cell.trim() === "") return;
       if (cell[0] === " ") {
         say(`${id} row ${r} cell ${i} is not left-aligned to its box: "${cell}"`);
@@ -1952,13 +1946,10 @@ const base = JSON.parse(process.argv[3]);
 const COLS = 200, ROWS = 60;
 let bad = 0;
 const say = (m) => { console.error(m); bad++; };
-const lay = layout(COLS, 0, __shape);
-const offsets = [];
-{ let x = 2; for (const w of CELL_WIDTHS) { offsets.push(x); x += w + lay.gap; } }
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 // The SGR codes painting the visible glyphs of cell i on one raw row, so a
 // box's colour is read off the bytes rather than inferred from a word.
-const paints = (raw, i) => {
+const paints = (raw, i, sp) => {
   const out = new Set();
   const re = /\x1b\[([0-9;]*)m/g;
   let cur = "", col = 0;
@@ -1967,23 +1958,25 @@ const paints = (raw, i) => {
     const m = re.exec(raw);
     if (m && m.index === k) { cur = m[1] === "0" ? "" : m[1]; k += m[0].length; continue; }
     const ch = raw[k++];
-    if (col >= offsets[i] && col < offsets[i] + CELL_WIDTHS[i] && ch !== " " && cur) out.add(cur);
+    if (col >= sp[i][0] && col < sp[i][0] + sp[i][1] && ch !== " " && cur) out.add(cur);
     col++;
   }
   return [...out].sort().join(" ");
 };
 const rowsFor = (a) => {
-  const raw = render({ ...base, agents: [a] }, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: ROWS, cols: COLS, sel: 0, cell: -1 });
   const frame = raw.map(plain);
   const head = frame.findIndex((l) => l.includes(a.id));
-  const cellsOf = (row) => CELL_WIDTHS.map((w, i) => (frame[row] ?? "").slice(offsets[i], offsets[i] + w).trim());
+  const spans = __m.cellSpans(doc, COLS, a);
+  const cellsOf = (row) => spans.map(([x, w]) => (frame[row] ?? "").slice(x, x + w).trim());
   return {
     header: frame[0], head: frame[head], headRaw: raw[head],
     // head, top, mid, bot, then the five detail rows, a blank, and the facts.
     words: cellsOf(head + 4), times: cellsOf(head + 5),
     r3: cellsOf(head + 6), r4: cellsOf(head + 7), r5: cellsOf(head + 8),
     blank: frame[head + 9], facts: frame[head + 10],
-    mid: (i) => paints(raw[head + 2], i),
+    mid: (i) => paints(raw[head + 2], i, spans),
   };
 };
 const at = (key) => STEPS.findIndex((s) => s.key === key);
@@ -1993,10 +1986,15 @@ const rest = (from) => ["test", "document", "lint", "push", "pr", "ci"].slice(fr
 const T = base.agents[0];
 
 // --- case 1: eln-live-body-coedit-b2 at 08:55:50Z ---------------------------
+//
+// That run actually ended `daemon shutting down`, which is now drawn as a
+// restart rather than a failure (case 1b below). The error here is a real
+// failure's own text, the most common one in the captain's database on
+// 2026-12-29, so this case keeps testing what a FAILED run draws.
 const stale = {
   ...T, id: "stale-run", run_number: 1, endpoint_alive: true,
   run: { present: true, id: "01M2GY0VXE7ERKBFP3QACX6PDH", status: "failed",
-         error: "daemon shutting down", head: "ef1d5be5766ad8bb1df5c3b7163aad61e7922175",
+         error: "step review failed: agent review: claude exited: exit status 1: ", head: "ef1d5be5766ad8bb1df5c3b7163aad61e7922175",
          db_updated_epoch: 1789460925, db_age_seconds: 1625 },
   steps: [step("building", "running"), step("intent", "completed", 57), step("rebase", "completed", 5104),
           step("review", "failed", 12014770, 1), ...rest(0)],
@@ -2005,15 +2003,14 @@ const stale = {
 };
 {
   const r = rowsFor(stale);
-  if (r.words[at("building")] !== "running") say(`building is not running again: "${r.words[at("building")]}"`);
-  if (r.times[at("building")] !== dur(1625000)) say(`building does not count since the run ended: "${r.times[at("building")]}"`);
+  if (r.words[at("building")] !== dur(1625000)) say(`building does not count since the run ended: "${r.words[at("building")]}"`);
   if (!r.mid(at("building")).includes("1;92")) say(`no runner band on the building box: ${r.mid(at("building"))}`);
   if (r.words[at("review")] !== "FAIL") say(`the failed step lost its FAIL: "${r.words[at("review")]}"`);
   if (r.mid(at("review")) !== FAILED) say(`the failed box is not the failure colour alone: ${r.mid(at("review"))}`);
   if (r.mid(at("intent")) !== "92") say(`a finished box is not the runner's green: ${r.mid(at("intent"))}`);
   if (r.mid(at("test")) !== "2") say(`a pending box is not dim: ${r.mid(at("test"))}`);
-  if (!r.head.includes("run failed: daemon shutting down")) say(`the head line does not say how the run ended: ${JSON.stringify(r.head)}`);
-  if (!r.headRaw.includes(`\x1b[${FAILED}mrun failed: daemon shutting down`)) say("the run's end is not painted in the failure colour");
+  if (!r.head.includes("run failed: step review failed: agent review: claude exited: exit status 1:")) say(`the head line does not say how the run ended: ${JSON.stringify(r.head)}`);
+  if (!r.headRaw.includes(`\x1b[${FAILED}mrun failed: step review failed: agent review: claude exited: exit status 1:`)) say("the run's end is not painted in the failure colour");
   if (!r.header.includes("0 ready to merge")) say(`header: ${r.header}`);
 }
 // The same run with the worker gone: nothing is building, nothing moves, and
@@ -2024,7 +2021,7 @@ const stale = {
   for (let i = 0; i < CELL_WIDTHS.length; i++) {
     if (r.mid(i).includes("1;92")) say(`a runner band on cell ${i} of a gone worker`);
   }
-  if (!r.head.includes("worker gone") || !r.head.includes("run failed: daemon shutting down")) {
+  if (!r.head.includes("worker gone") || !r.head.includes("run failed: step review failed: agent review: claude exited: exit status 1:")) {
     say(`gone worker's head line lost a fact: ${JSON.stringify(r.head)}`);
   }
 }
@@ -2036,6 +2033,34 @@ const stale = {
   if (r.head.includes("cancelled: cancelled")) say(`the cancelled note repeats itself: ${JSON.stringify(r.head)}`);
   const bare = rowsFor({ ...stale, id: "bare-fail", run: { ...stale.run, error: "" } });
   if (!bare.head.includes("run failed") || bare.head.includes("run failed:")) say(`empty reason: ${JSON.stringify(bare.head)}`);
+}
+
+// --- case 1b: a no-mistakes restart is not a failure -----------------------
+//
+// Installing a new no-mistakes restarts its service, and every run in progress
+// is recorded failed with exactly `daemon shutting down` (59 runs in the
+// captain's database on 2026-12-29). The step it was on is drawn stopped, in no
+// verdict colour, and the head says so in plain words; nothing else changes.
+{
+  const restart = { ...stale, id: "restart-mid", run: { ...stale.run, error: "daemon shutting down" } };
+  const r = rowsFor(restart);
+  if (r.words[at("review")] !== "stopped") say(`a restart-stopped step reads "${r.words[at("review")]}"`);
+  if (r.mid(at("review")) !== "39") say(`a restart-stopped step wears a verdict colour: ${r.mid(at("review"))}`);
+  if (r.head.includes("FAIL") || r.head.includes("run failed")) say(`a restart reads as a failure: ${JSON.stringify(r.head)}`);
+  if (!r.headRaw.includes("\x1b[39mstopped: no-mistakes restarted")) say(`the restart note is not neutral: ${JSON.stringify(r.head)}`);
+  // Matched exactly: a different error that merely mentions the daemon is a
+  // real failure and keeps its FAIL.
+  const crash = rowsFor({ ...stale, id: "crash-run", run: { ...stale.run, error: "daemon crashed during execution" } });
+  if (crash.words[at("review")] !== "FAIL") say(`a crash lost its FAIL: "${crash.words[at("review")]}"`);
+  if (!crash.head.includes("run failed: daemon crashed during execution")) say(`a crash lost its message: ${JSON.stringify(crash.head)}`);
+  // Every step up to the PR finished and only the CI watching was cut off:
+  // GitHub's own checks are the truth from there, so there is no run message.
+  const ciOnly = { ...restart, id: "restart-ci-only",
+    steps: [step("building", "completed", 60000), ...["intent", "rebase", "review", "test", "document", "lint", "push", "pr"]
+      .map((k) => step(k, "completed", 1000)), step("ci", "failed")], active_steps: [] };
+  const rc = rowsFor(ciOnly);
+  if (rc.head.includes("stopped") || rc.head.includes("run failed")) say(`a restart that cut only CI watching carried a run message: ${JSON.stringify(rc.head)}`);
+  if (rc.facts.includes("FAIL")) say("a restart that cut only CI watching reported a failure");
 }
 
 // --- case 2: eln-location-no-project-l3 at 08:59:52Z ------------------------
@@ -2067,11 +2092,12 @@ const expectCI = (a, want, label) => {
   if (ciVerdict(a) !== "superseded") say(`${label}: verdict ${ciVerdict(a)}`);
   return r;
 };
-expectCI(sup({ main_moved: true, new_commits: false }), ["main moved,", "must retest", "", "", ""], "main moved");
-expectCI(sup({ main_moved: false, new_commits: true }), ["new branch", "commit, must", "retest", "", ""], "new commits");
-expectCI(sup({ main_moved: true, new_commits: true }), ["main moved,", "must retest", "new branch", "commit, must", "retest"], "both");
+// Two rows of words: the rows below them say who runs the cell (2026-12-29).
+expectCI(sup({ main_moved: true, new_commits: false }), ["main moved,", "must retest", "GitHub", "", ""], "main moved");
+expectCI(sup({ main_moved: false, new_commits: true }), ["new branch", "commit, retest", "GitHub", "", ""], "new commits");
+expectCI(sup({ main_moved: true, new_commits: true }), ["main moved, new", "commit, retest", "GitHub", "", ""], "both");
 expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy of the repository left to compare" }),
-  ["branch changed,", "must retest", "", "", ""], "unreadable reason");
+  ["branch changed,", "must retest", "GitHub", "", ""], "unreadable reason");
 // The five sentences' rows never spill into the blank row or the facts.
 {
   const r = rowsFor(sup({ main_moved: true, new_commits: true }));
@@ -2127,9 +2153,11 @@ expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy
   };
   const r = rowsFor(midrun);
   if (ciVerdict(midrun) !== "running-failed") say(`a failure beside pending checks read as ${ciVerdict(midrun)}`);
-  if (r.words[CI] !== "7/12 running") say(`the mid-run CI cell says "${r.words[CI]}"`);
-  if (r.times[CI] !== dur(501000)) say(`the mid-run CI cell stopped counting: "${r.times[CI]}"`);
-  if (r.r3[CI] !== "1 fail so far") say(`the failure already in is not stated: "${r.r3[CI]}"`);
+  // The elapsed rides the count, where the word `running` was (2026-12-29),
+  // and the failure already in takes the second row.
+  if (r.words[CI] !== `7/12  ${dur(501000)}`) say(`the mid-run CI cell stopped counting: "${r.words[CI]}"`);
+  if (r.times[CI] !== "1 fail so far") say(`the failure already in is not stated: "${r.times[CI]}"`);
+  if (r.r3[CI] !== "GitHub") say(`the mid-run CI cell does not say who runs it: "${r.r3[CI]}"`);
   if (!r.mid(CI).includes("1;92")) say(`the mid-run CI box lost its runner band: ${r.mid(CI)}`);
   if (r.mid(CI).includes(FAILED)) say(`the mid-run CI box is painted as a finished failure: ${r.mid(CI)}`);
   if (r.words[PRE] !== "") say(`pre-merge asked for the word mid-run: "${r.words[PRE]}"`);
@@ -2152,29 +2180,29 @@ expectCI(sup({ main_moved: null, new_commits: null, reason: "the run has no copy
   if (ciVerdict(finished) !== "failed") say(`a finished red run read as ${ciVerdict(finished)}`);
   if (rf.words[CI] !== "10/12 FAIL") say(`the finished CI cell says "${rf.words[CI]}"`);
   if (rf.mid(CI) !== FAILED) say(`the finished CI box is not the failure colour alone: ${rf.mid(CI)}`);
-  if (rf.r3[CI] !== "") say(`the finished CI cell still counts failures so far: "${rf.r3[CI]}"`);
+  if (rf.times[CI] !== "") say(`the finished CI cell still counts failures so far: "${rf.times[CI]}"`);
 
   // A clean run in progress is untouched: no failure row, and the same
   // counter and band it has always had.
   const clean = { ...midrun, id: "ci-clean", ci: { ...midrun.ci, failed: 0, passed: 8 } };
   const rc2 = rowsFor(clean);
   if (ciVerdict(clean) !== "running") say(`a clean run in progress read as ${ciVerdict(clean)}`);
-  if (rc2.words[CI] !== "8/12 running") say(`a clean mid-run CI cell says "${rc2.words[CI]}"`);
-  if (rc2.r3[CI] !== "") say(`a clean mid-run CI cell invented a failure row: "${rc2.r3[CI]}"`);
+  if (rc2.words[CI] !== `8/12  ${dur(501000)}`) say(`a clean mid-run CI cell says "${rc2.words[CI]}"`);
+  if (rc2.times[CI] !== "") say(`a clean mid-run CI cell invented a failure row: "${rc2.times[CI]}"`);
 
   // A worker that is gone is not counting, whatever the rollup still says, so
   // the mid-run cell loses its band and its elapsed exactly as the clean one
   // already does.
   const gone = rowsFor({ ...midrun, id: "ci-midrun-gone", endpoint_alive: false });
   if (gone.mid(CI).includes("1;92")) say(`a gone worker's mid-run CI box kept the band: ${gone.mid(CI)}`);
-  if (gone.times[CI] !== "") say(`a gone worker's mid-run CI box kept counting: "${gone.times[CI]}"`);
-  if (gone.r3[CI] !== "1 fail so far") say(`a gone worker's mid-run CI box dropped the failure: "${gone.r3[CI]}"`);
+  if (gone.words[CI] !== "7/12 so far") say(`a gone worker's mid-run CI box kept counting: "${gone.words[CI]}"`);
+  if (gone.times[CI] !== "1 fail so far") say(`a gone worker's mid-run CI box dropped the failure: "${gone.times[CI]}"`);
 
   // The widest count the field has to hold, so the row never needs shortening.
   const many = { ...midrun, id: "ci-many-fail",
     ci: { ...midrun.ci, total: 99, passed: 40, failed: 12, pending: 47 } };
   const rm2 = rowsFor(many);
-  if (rm2.r3[CI] !== "12 fail so far") say(`a two-digit failure count did not fit: "${rm2.r3[CI]}"`);
+  if (rm2.times[CI] !== "12 fail so far") say(`a two-digit failure count did not fit: "${rm2.times[CI]}"`);
 }
 
 // --- case 3: a PR that is no longer the captain's to decide -----------------
@@ -2257,6 +2285,7 @@ JS
 node "$TMP_ROOT/verdicts.mjs" "$TUI" "$(snap "[$(agent_with tmpl '[]' '{}')]")" ||
   fail "the ended-run and superseded-CI frames do not draw as the captain ruled"
 pass "an ended run rebuilds with the band and its reason, a superseded CI head is yellow with the captain's sentences, and green means passed on the head that will land"
+pass "a no-mistakes restart is drawn stopped, never FAIL, and says nothing once only CI watching was cut"
 
 # --- the standing upstream wait, on a row with no pipeline -------------------
 #
@@ -2393,12 +2422,14 @@ const frame = draw().map(plain);
 const labelsOf = (id) => {
   const head = frame.findIndex((l) => l.includes(` ${id}`));
   if (head < 0) { say(`${id} is not on the frame`); return ""; }
-  return [...frame[head + 2].matchAll(/[│:]([^│:]*)[│:]/g)].map((m) => m[1].trim()).join(" ");
+  // The snake draws a running box's side heavy or dashed, so those are sides too.
+  return [...frame[head + 2].matchAll(/[│┃┆:]([^│┃┆:]*)[│┃┆:]/g)].map((m) => m[1].trim()).join(" ");
 };
 const want = {
-  "old-a1": "building intent rebase review test docs lint push+PR GITHUB CI pre-merge",
-  "new-b1": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
-  "pre-a2": "building intent rebase lint test review screensh… docs quantum push+PR GITHUB CI pre-merge",
+  "old-a1": "building intent merge review test docs lint push+PR GITHUB CI pre-merge",
+  // 230 columns has room to spare, so the box grows to its whole label.
+  "new-b1": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
+  "pre-a2": "building intent merge lint test review screenshots docs quantum push+PR GITHUB CI pre-merge",
   "pre-b2": "building push+PR GITHUB CI pre-merge",
 };
 for (const [id, w] of Object.entries(want)) {
@@ -2408,7 +2439,7 @@ for (const [id, w] of Object.entries(want)) {
 // A skipped stage of a run reads skipped, and an unfamiliar live one runs.
 const nb = frame.findIndex((l) => l.includes(" new-b1"));
 if (!frame[nb + 4].includes("skipped")) say("new-b1's skipped screenshots stage does not read skipped");
-if (!frame[nb + 4].includes("running")) say("new-b1's unfamiliar running stage does not read running");
+if (!frame[nb + 1].includes("▶")) say("new-b1's unfamiliar running stage does not carry the band mark");
 
 // Sections: one label per repository, each agent under its own, wire order kept
 // inside a section.
@@ -2444,3 +2475,574 @@ node "$TMP_ROOT/shapes.mjs" "$TUI" </dev/null ||
   fail "rows of different shapes, repository sections or the bar colour drew wrong"
 pass "each row draws its own run's stages, unfamiliar and skipped ones included, under its repository's label"
 pass "an agent's bar colour marks only its own block and leaves every state colour as it was"
+
+# --- the repository colour, C ---------------------------------------------------
+#
+# The captain's 2026-12-29 rule: C colours every bar in the selected agent's
+# section, its title and its line, all one colour, with the count kept dim; the
+# colour is the repository's, so a later agent wears it; c still wins for one
+# agent until the next C on that section clears it; a mixed section becomes
+# one colour at the first press, the one after the repository's own.
+cat >"$TMP_ROOT/repo-colour.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const fs = await import("node:fs");
+const { render, cycleRepoColour, loadColours, saveColours } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const agent = (id, project) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "scout",
+  mode: "no-mistakes", pipeline: false, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null }, collection: { ok: true, reason: "" },
+  run: { present: false }, steps: [], active_steps: [], plan: [],
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 },
+});
+let agents = [agent("e1", "/p/eln"), agent("e2", "/p/eln"), agent("e3", "/p/eln"), agent("f1", "/p/fm")];
+const draw = (colours) => render({ schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents },
+  { rows: 200, cols: 160, sel: 0, cell: -1, colours });
+// Each agent's bar colour code, read off the frame: the SGR of the first ▌
+// between its head line and the next head or section line.
+const barsOf = (colours) => {
+  const f = draw(colours);
+  const out = {};
+  for (const a of agents) {
+    const h = f.findIndex((l) => plain(l).includes(` ${a.id}`));
+    let code = "none";
+    for (let i = h + 1; i < f.length && !/Agent \d|^── /.test(plain(f[i])); i++) {
+      const m = f[i].match(/^\x1b\[([0-9;]+)m▌/);
+      if (m) { code = m[1]; break; }
+    }
+    out[a.id] = code;
+  }
+  return out;
+};
+const labelOf = (colours, name) => draw(colours).find((l) => plain(l).startsWith(`── ${name} `));
+const eq = (got, want, what) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) say(`${what}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+};
+
+// Several agents: the first press colours the section red, title and line too,
+// the count kept dim, and the other repository untouched.
+let c = cycleRepoColour({}, agents, "/p/eln");
+eq(c.next, "red", "first C on a section with no colour");
+eq(c.colours, { "repo:/p/eln": "red" }, "first C saves the repository's colour");
+eq(barsOf(c.colours), { e1: "31", e2: "31", e3: "31", f1: "none" }, "C on a section of three");
+const lab = labelOf(c.colours, "eln");
+if (!lab.startsWith("\x1b[31m── eln \x1b[0m\x1b[2m3 agents \x1b[0m\x1b[31m─")) say(`eln's label is not red with a dim count: ${JSON.stringify(lab)}`);
+if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's label changed");
+// Each further press moves the whole section on, and the last returns to none.
+c = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
+let w = c.colours;
+for (let i = 0; i < 6; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, { "repo:/p/eln": "white" }, "C through to white");
+// purple, the captain's addition, comes after magenta and is not magenta's slot.
+eq(T.nextBarColour("magenta"), "purple", "the colour after magenta");
+eq(T.nextBarColour("purple"), "cyan", "the colour after purple");
+const purpleCode = new Map(T.BAR_COLOURS).get("purple");
+if (!["38;2;154;127;176", "38;5;103"].includes(purpleCode)) say(`purple is not #9A7FB0 or its nearest 256-colour value: ${purpleCode}`);
+eq(barsOf({ "repo:/p/eln": "purple" }).e1, purpleCode, "a purple section");
+w = cycleRepoColour(w, agents, "/p/eln").colours;
+eq(w, {}, "C past white is none");
+eq(draw(w).join("\n"), draw({}).join("\n"), "C to none returns the section to its normal look");
+
+// One agent: the section of one is coloured the same way.
+eq(barsOf(cycleRepoColour({}, agents, "/p/fm").colours), { e1: "none", e2: "none", e3: "none", f1: "31" }, "C on a section of one");
+
+// c before C: the single colour wins until C, which clears it.
+const before = { e2: "blue", "repo:/p/eln": "red" };
+eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colour over its repository's");
+// The mixed case: whichever row is selected, the first press clears the mix
+// and takes the colour after the repository's own; with no repository colour
+// it takes the first.
+c = cycleRepoColour(before, agents, "/p/eln");
+eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
+eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+// Each further press moves the whole once-mixed section on together.
+const after = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(after.next, "yellow", "a second C on a once-mixed section");
+eq(barsOf(after.colours), { e1: "33", e2: "33", e3: "33", f1: "none" }, "a once-mixed section moves on as one");
+eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
+  { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
+// c after C: one agent again wins over the section.
+eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "32", e2: "32", e3: "36", f1: "none" }, "c after C");
+
+// A new agent joining the section wears the repository's colour.
+agents = [...agents, agent("e4", "/p/eln")];
+eq(barsOf({ "repo:/p/eln": "yellow" }).e4, "33", "a new agent in a coloured section");
+
+// Two repositories with different colours keep their own.
+eq(barsOf({ "repo:/p/eln": "yellow", "repo:/p/fm": "cyan" }), { e1: "33", e2: "33", e3: "33", f1: "36", e4: "33" }, "two coloured repositories");
+if (!labelOf({ "repo:/p/fm": "cyan" }, "fm").startsWith("\x1b[36m── fm ")) say("fm's label is not cyan");
+
+// Saved and read back: a restart keeps the repository's colour, and a file from
+// before repository colours reads exactly as it did.
+const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
+const file = dir + "/c.json";
+saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
+eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
+saveColours(file, { e2: "purple" });
+eq(loadColours(file), { e2: "purple" }, "purple read back");
+fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
+eq(loadColours(file), { e1: "red" }, "an old colours file");
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/repo-colour.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
+  fail "C did not colour a repository section as the captain asked"
+pass "C colours a whole section, title and line, clears its single colours, and a later agent wears it"
+
+# --- a wide terminal: boxes grow, then arrows ----------------------------------
+#
+# The captain's 2026-12-29 ask, for a terminal zoomed out with ctrl and minus:
+# first no text is cut, then the arrows lengthen evenly toward the right edge,
+# within a stated limit; a terminal without columns to spare is drawn as today.
+cat >"$TMP_ROOT/wide.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const { render, cellSpans, rowShape, layout, MAX_GAP, MAX_BOX } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status, d = 70000) => ({ step, status, findings: 0, duration_ms: d });
+const agent = (id, project, names, extra = {}) => ({
+  id, branch: `fm/${id}`, project, worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: "https://github.com/o/r/pull/173", number: 173 }, collection: { ok: true, reason: "" },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...names.map((s) => st(s, s === "review" ? "running" : "completed"))],
+  active_steps: [{ step: "review", status: "running", active_ms: 179000, active_for: "2m59s" }], plan: [],
+  ci: { collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 5, failed: 0, pending: 3, skipped: 0, excused: 0 },
+  ...extra,
+});
+const LONG = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const SHORT = "intent rebase review test document lint push pr ci".split(" ");
+const a1 = agent("long-a1", "/p/eln", LONG), a2 = agent("short-a2", "/p/fm", SHORT);
+const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a1, a2] };
+const boxRows = (f, id) => { const h = f.findIndex((l) => l.includes(` ${id}`)); return f.slice(h + 1, h + 6); };
+for (const cols of [80, 120, 143, 200, 255, 300]) {
+  const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
+  const f = raw.map(plain);
+  // The terminal's last column stays empty at every width: Windows Terminal
+  // partly hides it, which cut the pre-merge boxes' right border at 255.
+  if (f.some((l) => l.length > cols - 1)) say(`${cols}: a line reaches the terminal's last column`);
+  for (const a of [a1, a2]) {
+    const pre = cellSpans(snap, cols, a).at(-1);
+    const h = f.findIndex((l) => l.includes(` ${a.id}`));
+    if (pre && f[h + 1][pre[0] + pre[1] - 1] !== "┐") say(`${cols}: ${a.id}'s pre-merge box lost its right border`);
+  }
+  const sz = T.frameRow(snap, cols, a1);
+  // The two rows' boxes sit in the same columns, the short row's ending early.
+  const s1 = cellSpans(snap, cols, a1).filter(Boolean), s2 = cellSpans(snap, cols, a2).filter(Boolean);
+  const firstSteps = s2.slice(0, Math.min(s1.length, s2.length) - 2);
+  firstSteps.forEach(([x], i) => { if (s1[i][0] !== x) say(`${cols}: box ${i} is in column ${x} on one row and ${s1[i][0]} on the other`); });
+  if (cols <= 143) {
+    // No room to spare at full spacing: today's widths and today's spacing.
+    const today = layout(cols, 0, rowShape(a1));
+    if (JSON.stringify(sz.shape.widths) !== JSON.stringify(rowShape(a1).widths)) say(`${cols}: the boxes changed width`);
+    if (sz.lay.gap !== today.gap || sz.lay.first !== today.first || sz.lay.count !== today.count) say(`${cols}: the spacing or stage window changed`);
+  } else {
+    // Room to spare: every box label is whole, then the arrows are longer.
+    for (const id of [a1.id, a2.id]) {
+      const rows = boxRows(f, id);
+      if (rows.some((l) => l.includes("…"))) say(`${cols}: ${id} still cuts text in its boxes: ${rows.find((l) => l.includes("…"))}`);
+    }
+    if (!f.some((l) => l.includes("│screenshots│"))) say(`${cols}: screenshots is not whole`);
+    if (sz.lay.gap > MAX_GAP) say(`${cols}: an arrow passed its limit: ${sz.lay.gap}`);
+    if (Math.max(...sz.shape.widths) > MAX_BOX + 2) say(`${cols}: a box passed its limit`);
+    // The PR number still rides its arrow, and the running stage keeps its band.
+    if (!f.some((l) => /#173/.test(l))) say(`${cols}: the PR number left its arrow`);
+    if (!raw.some((l) => l.includes("▶"))) say(`${cols}: the running stage lost its band`);
+  }
+  if (cols === 200) {
+    // The arrows lengthen until the row reaches the right edge: within one
+    // column per arrow of it, since every arrow grows by the same amount.
+    const end = Math.max(...s1.map(([x, w]) => x + w));
+    if (cols - end > s1.length) say(`200: the long row stops ${cols - end} columns short of the edge`);
+  }
+  // Boxes first: at 200 they take the spare columns; at 300 the arrows have
+  // grown to their limit and the rest of the width is left empty.
+  if (cols === 300 && sz.lay.gap !== MAX_GAP) say(`300: the arrows stopped short of their limit: ${sz.lay.gap}`);
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/wide.mjs" "$TUI" </dev/null || fail "a wide terminal did not grow the boxes and then the arrows"
+pass "a wide terminal grows each box until its text is whole, then lengthens the arrows to a limit, and a narrow one is unchanged"
+
+# --- crowsnest colours: by status or by who does the step, and the snake --------
+#
+# The captain's 2026-12-29 order: behind config/crowsnest-colours.json, a
+# finished or running box takes the colour of who does its step - the theme
+# purple (slot 35) for an LLM, green for code, pink (95) for GitHub - while every
+# other state keeps its colour; by-status is today's look; and the band runs
+# round every solid box as a snake, a heavy head and a dashed tail.
+cat >"$TMP_ROOT/crowsnest.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const fs = await import("node:fs");
+const { render, crowsnestStyle, loadCrowsnest, cellSpans, rowSteps, HEAVY, DASHED, SNAKE_HEAD } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const ROLE = crowsnestStyle({ boxes: "by-role" });
+const STATUS = crowsnestStyle({ boxes: "by-status" });
+const st = (step, status) => ({ step, status, findings: status === "fix_review" ? 2 : 0, duration_ms: 70000 });
+const ci = (o = {}) => ({ collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 8, failed: 0,
+  pending: 0, skipped: 0, excused: 0, excused_authority: [], head: "ffdd5353", pr_state: "OPEN", superseded: null, ...o });
+const NAMES = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const agent = (id, statuses = {}, extra = {}) => ({
+  id, branch: `fm/${id}`, project: "/p/eln", worktree: "/wt", window: `fm:${id}`, kind: "ship",
+  mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: "https://github.com/o/r/pull/9", number: 9 }, collection: { ok: true, reason: "" },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...NAMES.map((s) => st(s, statuses[s] ?? "completed"))],
+  active_steps: [], plan: [], ci: ci(), catch_up: { state: "level", reason: "", ahead: 0 },
+  ...extra,
+});
+const draw = (a, style, o = {}) => {
+  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1, agents: [a] };
+  const raw = render(snap, { rows: 60, cols: 160, sel: -1, cell: -1, crowsnest: style, ...o });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(` ${a.id}`));
+  return { raw, frame, head, spans: cellSpans(snap, 160, a) };
+};
+// The SGR codes painting the visible glyphs of one cell on one raw row.
+const paints = (line, [x, w]) => {
+  const out = new Set();
+  let cur = "", col = 0;
+  for (let k = 0; k < line.length;) {
+    const m = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
+    if (m) { cur = m[1] === "0" ? "" : m[1]; k += m[0].length; continue; }
+    const ch = line[k++];
+    if (col >= x && col < x + w && ch !== " " && cur) out.add(cur);
+    col++;
+  }
+  return [...out].sort().join(" ");
+};
+const at = (a, key) => rowSteps(a).findIndex((s) => s.key === key);
+const CI_AT = (a) => rowSteps(a).length;
+// The colour of cell i's label row (its sides and label), which is its border
+// colour when nothing runs round it.
+const mid = (d, i) => paints(d.raw[d.head + 2], d.spans[i]);
+
+// The config: defaults, a hex shade, and every kind of bad value, each of which
+// draws by-status in the theme purple and says why on screen.
+const eq = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) say(`${what}: ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
+eq(crowsnestStyle(undefined), { boxes: "by-status", purple: "35", error: "" }, "no file");
+eq(crowsnestStyle({}), { boxes: "by-status", purple: "35", error: "" }, "an empty object");
+eq(ROLE, { boxes: "by-role", purple: "35", error: "" }, "by-role");
+eq(crowsnestStyle({ boxes: "by-role", llm: "theme" }).purple, "35", "llm theme");
+eq(crowsnestStyle({ llm: "#9A7FB0" }).purple, "38;2;154;127;176", "an llm hex shade");
+for (const [doc, word] of [[{ boxes: "rainbow" }, "rainbow"], [{ boxes: "by-role", llm: "purple" }, "purple"],
+  [{ llm: "#12345" }, "#12345"], [[], "not a JSON object"], [null, "not a JSON object"], [{ boxes: 3 }, "3"]]) {
+  const got = crowsnestStyle(doc);
+  if (got.boxes !== "by-status" || got.purple !== "35" || !got.error.includes(word)) say(`a bad config ${JSON.stringify(doc)} gave ${JSON.stringify(got)}`);
+}
+const dir = fs.mkdtempSync(process.argv[3] + "/cn-");
+eq(loadCrowsnest(dir + "/absent.json"), crowsnestStyle(undefined), "an absent file");
+fs.writeFileSync(dir + "/broken.json", "{not json");
+if (!loadCrowsnest(dir + "/broken.json").error.includes("is not JSON")) say("a broken file did not say so");
+if (!loadCrowsnest(dir).error.includes("could not be read")) say("an unreadable path did not say so");
+fs.writeFileSync(dir + "/role.json", '{"boxes":"by-role"}');
+eq(loadCrowsnest(dir + "/role.json"), ROLE, "a by-role file");
+const shown = draw(agent("cfg-a1"), crowsnestStyle({ boxes: "rainbow" })).frame[0];
+if (!shown.includes('crowsnest colours: unknown boxes "rainbow"; drawing by-status')) say(`the bad value is not named on screen: ${shown}`);
+// by-status with no file is exactly by-status from a file, so today's look.
+const quiet = agent("cfg-a2");
+if (draw(quiet, undefined).raw.join("\n") !== draw(quiet, STATUS).raw.join("\n")) say("no file is not exactly by-status");
+
+// Finished boxes: by-status all green; by-role the doer's colour.
+{
+  const a = agent("done-a1");
+  const s = draw(a, STATUS), r = draw(a, ROLE);
+  for (const k of ["building", "intent", "rebase", "review", "screenshots", "document", "pr"]) {
+    if (mid(s, at(a, k)) !== "92") say(`by-status: finished ${k} is ${mid(s, at(a, k))}, want green`);
+    if (mid(r, at(a, k)) !== "35") say(`by-role: finished ${k} (an LLM's) is ${mid(r, at(a, k))}, want purple`);
+  }
+  for (const k of ["lint", "test"]) if (mid(r, at(a, k)) !== "92") say(`by-role: finished ${k} is ${mid(r, at(a, k))}, want green`);
+  if (mid(s, CI_AT(a)) !== "92") say(`by-status: passed GITHUB CI is ${mid(s, CI_AT(a))}`);
+  if (mid(r, CI_AT(a)) !== "95") say(`by-role: passed GITHUB CI is ${mid(r, CI_AT(a))}, want pink`);
+  // pre-merge has no doer and keeps its colour.
+  if (mid(r, CI_AT(a) + 1) !== mid(s, CI_AT(a) + 1)) say("by-role changed pre-merge");
+}
+// A running box: its band and border take the doer's colour in by-role.
+for (const [key, base, head] of [["review", "35", "1;35"], ["lint", "92", "1;92"]]) {
+  const a = agent(`live-${key}`, { [key]: "running" });
+  const r = draw(a, ROLE), s = draw(a, STATUS);
+  const top = (d) => paints(d.raw[d.head + 1], d.spans[at(a, key)]);
+  if (!top(r).split(" ").includes(head)) say(`by-role: running ${key}'s band lacks ${head}: ${top(r)}`);
+  if (!mid(r, at(a, key)).split(" ").includes(base)) say(`by-role: running ${key} is not ${base}: ${mid(r, at(a, key))}`);
+  if (!top(s).split(" ").includes("1;92")) say(`by-status: running ${key}'s band is not green: ${top(s)}`);
+}
+// Every other state keeps its colour in both modes.
+for (const [status, code] of [["failed", "94"], ["fix_review", "93"], ["skipped", "94"], ["pending", "2"]]) {
+  const a = agent(`keep-${status}`, { review: status });
+  for (const style of [STATUS, ROLE]) {
+    const got = mid(draw(a, style), at(a, "review"));
+    if (got !== code) say(`${style.boxes}: a ${status} review is ${got}, want ${code}`);
+  }
+}
+
+// Every GITHUB CI state, in both modes: the border colour of each, and failed
+// never the colour of passed.
+const CI_STATES = {
+  "no PR": agent("ci-none", {}, { pr: { url: null, number: null }, ci: ci({ total: 0, passed: 0 }) }),
+  "not read": agent("ci-unread", {}, { ci: ci({ collection: { ok: false, reason: "x" } }) }),
+  "failed": agent("ci-failed", {}, { ci: ci({ passed: 7, failed: 1 }) }),
+  "running": agent("ci-running", {}, { ci: ci({ passed: 5, pending: 3 }) }),
+  "running, worker gone": agent("ci-gone", {}, { endpoint_alive: false, ci: ci({ passed: 5, pending: 3 }) }),
+  "superseded": agent("ci-super", {}, { ci: ci({ superseded: { main_moved: true } }) }),
+  "no checks": agent("ci-nochecks", {}, { ci: ci({ total: 0, passed: 0 }) }),
+  "passed": agent("ci-passed"),
+};
+const table = [];
+for (const [name, a] of Object.entries(CI_STATES)) {
+  const s = mid(draw(a, STATUS), CI_AT(a)), r = mid(draw(a, ROLE), CI_AT(a));
+  table.push([name, s, r]);
+}
+console.log("GITHUB CI border by state (by-status / by-role):");
+for (const [n, s, r] of table) console.log(`  ${n}: ${s} / ${r}`);
+const of = (n) => table.find((t) => t[0] === n);
+for (const i of [1, 2]) if (of("failed")[i] === of("passed")[i]) say(`a failed GITHUB CI looks passed in mode ${i}`);
+for (const n of ["no PR", "not read", "failed", "superseded", "no checks", "running, worker gone"]) {
+  if (of(n)[1] !== of(n)[2]) say(`by-role changed the ${n} GITHUB CI: ${of(n)[1]} -> ${of(n)[2]}`);
+}
+if (of("passed")[2] !== "95" || !of("running")[2].split(" ").includes("95")) say("by-role: passed or running GITHUB CI is not pink");
+
+// Catching up with main, by-role: the band takes the colour of its box, the
+// words under GITHUB CI are pink, `merging in main` stays purple, and a chosen
+// bar wears the band's colour.
+{
+  const a = agent("cu-a1", {}, { catch_up: { state: "merging", reason: "", ahead: 0 } });
+  const r = draw(a, ROLE, { colours: { [a.id]: "red" } }), s = draw(a, STATUS, { colours: { [a.id]: "red" } });
+  const top = (d) => paints(d.raw[d.head + 1], d.spans[CI_AT(a)]);
+  if (!top(r).split(" ").includes("1;95")) say(`by-role: the catch-up band round GITHUB CI is not pink: ${top(r)}`);
+  if (!top(s).split(" ").includes("1;35")) say(`by-status: the catch-up band is not purple: ${top(s)}`);
+  if (!r.raw[r.head + 4].includes("\x1b[95mfor old version")) say("by-role: `for old version` is not pink");
+  if (!s.raw[s.head + 4].includes("\x1b[35mfor old version")) say("by-status: `for old version` is not purple");
+  if (!r.raw[r.head].includes("\x1b[35mmerging in main")) say("`merging in main` is not purple in by-role");
+  // The bar keeps its chosen red in both looks.
+  if (!r.raw[r.head + 1].startsWith("\x1b[31m▌")) say("by-role: the chosen bar colour was overridden while catching up");
+  if (!s.raw[s.head + 1].startsWith("\x1b[31m▌")) say("by-status: the chosen bar colour was overridden while catching up");
+  // Round an unfinished step the band takes that step's doer's colour.
+  for (const [key, want] of [["review", "1;35"], ["lint", "1;92"]]) {
+    const b = agent(`cu-${key}`, { [key]: "pending" }, { catch_up: { state: "merging", reason: "", ahead: 0 } });
+    const d = draw(b, ROLE);
+    const got = paints(d.raw[d.head + 1], d.spans[at(b, key)]);
+    if (!got.split(" ").includes(want)) say(`by-role: the catch-up band round ${key} lacks ${want}: ${got}`);
+  }
+}
+
+// The snake: on a solid box the head is heavy and the tail dashed, every glyph
+// one column wide; at rest the border is today's; the dashed box keeps its own.
+{
+  const a = agent("snake-a1", { review: "running" });
+  const SNAKE = new Set([...HEAVY.values(), ...DASHED.values()]);
+  for (const g of SNAKE) if ([...g].length !== 1 || g.codePointAt(0) < 0x2500 || g.codePointAt(0) > 0x257f) say(`${g} is not a one-column box-drawing glyph`);
+  let heavy = 0, dashed = 0;
+  for (let anim = 0; anim < 30; anim++) {
+    const d = draw(a, STATUS, { anim });
+    const [x, w] = d.spans[at(a, "review")];
+    const box = [1, 2, 3].map((r) => d.frame[d.head + r].slice(x, x + w)).join("");
+    for (const ch of box) { if ([...HEAVY.values()].includes(ch)) heavy++; if ([...DASHED.values()].includes(ch)) dashed++; }
+    const heads = [...box].filter((ch) => [...HEAVY.values()].includes(ch)).length;
+    if (heads > SNAKE_HEAD) say(`frame ${anim}: the head is ${heads} cells, longer than ${SNAKE_HEAD}`);
+    if (!box.includes("▶")) say(`frame ${anim}: the band mark is gone`);
+    // Every other box on the frame is at rest and keeps today's border.
+    d.spans.forEach(([bx, bw], i) => {
+      if (i === at(a, "review")) return;
+      const other = [1, 2, 3].map((r) => d.frame[d.head + r].slice(bx, bx + bw)).join("");
+      if ([...other].some((ch) => SNAKE.has(ch))) say(`frame ${anim}: box ${i} at rest drew a snake glyph`);
+    });
+  }
+  if (!heavy || !dashed) say(`the snake never drew both halves: ${heavy} heavy, ${dashed} dashed`);
+  const c = agent("snake-ci", {}, { ci: ci({ passed: 5, pending: 3 }) });
+  for (let anim = 0; anim < 30; anim++) {
+    const d = draw(c, ROLE, { anim });
+    const [x, w] = d.spans[CI_AT(c)];
+    const box = [1, 2, 3].map((r) => d.frame[d.head + r].slice(x, x + w)).join("");
+    if ([...box].some((ch) => SNAKE.has(ch))) say(`frame ${anim}: the dashed GITHUB CI box drew solid-box snake glyphs`);
+  }
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/crowsnest.mjs" "$TUI" "$TMP_ROOT" </dev/null ||
+  fail "crowsnest colours or the snake drew wrong"
+pass "by-role colours finished and running boxes by who does the step, every other state and by-status keep today's colours"
+pass "a bad crowsnest colours file draws by-status and names the bad value on screen"
+pass "the band runs round a solid box as a snake with a heavy head and a dashed tail, and a box at rest keeps its border"
+
+# --- catching up with main, and who runs each stage --------------------------
+#
+# The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
+# worker was told to merge it in and push: no pipeline run starts for that, so
+# the view kept every box green, `8/8 passed` and `your word`, as if nothing
+# was happening. PR 141 showed the same while its copy held 12 unpushed
+# commits. The collector states the branch's catch-up state (`catch_up`, read
+# from bin/fm-stale-base.sh --records and git); this pins what each one draws.
+cat >"$TMP_ROOT/catchup.mjs" <<'JS'
+const m = await import(process.argv[2]);
+const { render, layout, rowShape, rowSteps, catchUpState, ciVerdict, premergeVerdict } = m;
+const base = JSON.parse(process.argv[3]);
+let bad = 0;
+const say = (msg) => { console.error(msg); bad++; };
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+const PURPLE = "\x1b[35m";
+const T = base.agents[0];
+const done = (k) => ({ step: k, status: "completed", findings: 0, duration_ms: 1000 });
+const green = {
+  ...T, id: "eln-lint-a1", run_number: 1, endpoint_alive: true,
+  pr: { url: "https://github.com/kirangathani/eln/pull/144", number: 144 },
+  run: { present: true, id: "01K", status: "completed", error: "", head: "" },
+  project: "/p/eln",
+  steps: [done("building"), ...["intent", "rebase", "review", "screenshots", "test", "document", "lint", "push", "pr", "ci"].map(done)],
+  ci: { collection: { ok: true, reason: "" }, checks: [], total: 8, passed: 8, failed: 0, pending: 0,
+        skipped: 0, excused: 0, excused_authority: [], head: "ffdd5353", pr_state: "OPEN", superseded: null },
+  catch_up: { state: "level", reason: "", ahead: 0 },
+};
+const shape = rowShape(green);
+const CI = shape.widths.length - 2, PRE = shape.widths.length - 1;
+const COLS = 200;
+const frameOf = (a, opts = {}) => {
+  const doc = { ...base, agents: [a] };
+  const raw = render(doc, { rows: 60, cols: COLS, sel: -1, cell: -1, ...opts });
+  const frame = raw.map(plain);
+  const head = frame.findIndex((l) => l.includes(a.id));
+  const spans = m.cellSpans(doc, COLS, a);
+  const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
+  return { raw, frame, head, cell, spans, headRaw: raw[head], headLine: frame[head], header: frame[0],
+           banded: shape.widths.map((_, i) => cell(1, i).includes("▶")) };
+};
+const at = (state, extra = {}) => ({ ...green, id: `cu-${state}`, catch_up: { state, reason: "", ahead: 0, ...extra } });
+
+// State 4, pushed: nothing purple, the checks are the PR's own and the word is asked.
+{
+  const f = frameOf(green);
+  if (f.headRaw.includes(PURPLE)) say("a pushed branch still draws purple");
+  if (f.cell(4, CI) !== "8/8 passed") say(`a pushed branch's CI reads "${f.cell(4, CI)}"`);
+  if (f.cell(4, PRE) !== "your word") say(`a pushed branch's pre-merge reads "${f.cell(4, PRE)}"`);
+  if (!f.header.includes("1 ready to merge")) say(`a pushed green PR was not counted: ${f.header}`);
+}
+// States 1-3 and commits the PR does not hold: the words in purple where the run
+// message goes, CI marked as the old version's, no word asked, nothing counted.
+for (const [state, words, band, extra] of [
+  ["behind", "behind main", false, {}],
+  ["merging", "merging in main", true, {}],
+  ["merged", "merged main, not pushed yet", true, {}],
+  ["unpushed", "12 commits not pushed yet", false, { ahead: 12 }],
+]) {
+  const a = at(state, extra);
+  const f = frameOf(a);
+  if (!f.headLine.includes(`eln  ${words}`)) say(`${state}: head line lacks "${words}" after the repository: ${f.headLine}`);
+  if (!f.headRaw.includes(`${PURPLE}${words}`)) say(`${state}: "${words}" is not purple`);
+  if (f.cell(4, CI) !== "for old version") say(`${state}: CI reads "${f.cell(4, CI)}"`);
+  if (f.cell(5, CI) !== "8/8 passed") say(`${state}: CI lost its tally: "${f.cell(5, CI)}"`);
+  if (f.cell(4, PRE) === "your word") say(`${state}: pre-merge still asks for the word`);
+  if (!f.header.includes("0 ready to merge")) say(`${state}: counted ready: ${f.header}`);
+  if (premergeVerdict(a) === "ready") say(`${state}: premergeVerdict ready`);
+  // The band rides the stage the branch is at - every stage finished, the CI
+  // cell is the old version's - and only while the merge is under way or done.
+  const want = band ? [CI] : [];
+  const got = f.banded.flatMap((b, i) => (b ? [i] : []));
+  if (JSON.stringify(got) !== JSON.stringify(want)) say(`${state}: band on cells ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  if (band && !f.raw[f.head + 1].includes("\x1b[1;35m")) say(`${state}: the band is not purple`);
+  // The bar keeps the colour chosen with c or C in every catching-up state
+  // (the captain's ruling of 2026-12-29); the band and the words say it.
+  const barred = frameOf(a, { colours: { [a.id]: "red" } });
+  if (!barred.raw[barred.head + 1].startsWith("\x1b[31m▌")) say(`${state}: the chosen bar colour was overridden`);
+  // A repository's colour too, and the band stays purple beside it.
+  const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
+  if (!repoBarred.raw[repoBarred.head + 1].startsWith("\x1b[31m▌")) say(`${state}: the repository's bar colour was overridden`);
+  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;35m")) say(`${state}: a repository colour changed the band`);
+}
+// The band rides the first unfinished stage, not always CI.
+{
+  const a = { ...at("merging"), steps: green.steps.map((s) => (s.step === "review" ? { ...s, status: "pending" } : s)) };
+  const f = frameOf(a);
+  const i = rowSteps(a).findIndex((s) => s.key === "review");
+  if (!f.banded[i] || f.banded.filter(Boolean).length !== 1) say(`the band is not on the unfinished review: ${JSON.stringify(f.banded)}`);
+}
+// Unreadable is unknown, never up to date.
+{
+  const a = at("unknown", { reason: "the worker's copy cannot be read", ahead: null });
+  const f = frameOf(a);
+  if (!f.headLine.includes("up to date with main? not read: the worker's copy cannot be read")) say(`unknown head: ${f.headLine}`);
+  if (!f.headRaw.includes("\x1b[95mup to date with main?")) say("unknown is not in the unknown colour");
+  if (f.cell(4, PRE) !== "not read") say(`unknown pre-merge reads "${f.cell(4, PRE)}"`);
+  if (!f.header.includes("0 ready to merge")) say(`unknown counted ready: ${f.header}`);
+  if (catchUpState(a) !== "unknown") say("catchUpState lost unknown");
+}
+// No catch-up record at all - a live run's own, or a row the collector did not
+// ask - changes nothing.
+{
+  const a = { ...green, id: "cu-none", catch_up: null };
+  if (ciVerdict(a) !== "ready" || premergeVerdict(a) !== "ready") say("a row with no catch-up record lost its verdict");
+}
+
+// --- who runs each stage ------------------------------------------------------
+const who = (a) => {
+  const f = frameOf(a);
+  return { who: f.frame[f.head + 6], model: f.frame[f.head + 7], effort: f.frame[f.head + 8], raw: f.raw[f.head + 6], spans: f.spans };
+};
+const rec = (stage_agents) => ({ ...green, id: "who-a1", worker: { model: "claude-sonnet-5-5", effort: "medium" }, stage_agents });
+// Read order 1: step_agents (the collector folds it first), single and council.
+{
+  const single = who(rec({ review: { model: "claude-opus-5", mode: "single", effort: "high" } }));
+  if (!/\breviewer\b/.test(single.who) || single.who.includes("council")) say(`one reviewer reads: ${single.who}`);
+  const council = who(rec({ review: { model: "claude-opus-5", mode: "council", effort: null } }));
+  if (!council.who.includes("reviewer-council")) say(`a council reads: ${council.who}`);
+  if (!council.model.includes("opus 5")) say(`the council's model is not shown: ${council.model}`);
+  // Read order 3: nothing recorded says which, so `reviewing` with no model.
+  const none = who(rec({}));
+  if (!none.who.includes("reviewing")) say(`an unrecorded review reads: ${none.who}`);
+}
+// The rest of the names, and what each carries under it.
+{
+  const w = who(rec({ intent: { model: "claude-opus-5", mode: null, effort: null } }));
+  for (const name of ["crewmate", "intent-controller", "deterministic", "ui-checker", "docs-controller", "GitHub"]) {
+    if (!w.who.includes(name)) say(`the who row lacks ${name}: ${w.who}`);
+  }
+  // Purple when an LLM does the step, green when code does (2026-12-29).
+  for (const name of ["crewmate", "intent-controller", "reviewing", "ui-checker", "docs-controller"]) {
+    if (!w.raw.includes(`${PURPLE}${name}`)) say(`${name} is not purple`);
+  }
+  if (!w.raw.includes("\x1b[92mdeterministic")) say("deterministic is not green");
+  // The palette's own pink, slot 95 (Gruvbox Dark's #d3869b), never slot 94,
+  // which the captain's screenshots of 2026-12-29 show as the blue `skipped`
+  // wears, and never a fixed 256-colour value.
+  if (!w.raw.includes("\x1b[95mGitHub")) say("GitHub is not the palette's pink");
+  if (w.raw.includes("\x1b[94mGitHub")) say("GitHub is drawn in slot 94, the skipped blue");
+  if (w.who.includes("pr-writer")) say(`push+PR claims pr-writer without a record: ${w.who}`);
+  if (!w.model.startsWith("  sonnet 5.5")) say(`building lost the worker's model: ${w.model}`);
+  if (!w.effort.startsWith("  medium")) say(`building lost the worker's effort: ${w.effort}`);
+  // merge is always the crewmate, with no model under it.
+  const mergeAt = w.spans[rowSteps(green).findIndex((s) => s.key === "rebase")][0];
+  if (w.who.slice(mergeAt, mergeAt + 8) !== "crewmate") say(`merge is not the crewmate's: ${w.who}`);
+  if (w.model.slice(mergeAt, mergeAt + 11).trim() !== "") say(`merge carries a model: ${w.model}`);
+  const pr = who(rec({ pr: { model: "claude-opus-5", mode: null, effort: null } }));
+  if (!pr.who.includes("pr-writer")) say(`a recorded PR agent is not pr-writer: ${pr.who}`);
+}
+// A stage that has not run yet names who will run it, dimmed, with no model;
+// a skipped stage names nobody.
+{
+  const a = { ...rec({}), steps: green.steps.map((s) => (s.step === "document" ? { ...s, status: "pending" }
+    : s.step === "screenshots" ? { ...s, status: "skipped" } : s)) };
+  const w = who(a);
+  if (!w.raw.includes("\x1b[2;35mdocs-controller")) say("a stage not yet run is not its colour dimmed");
+  if (w.who.includes("ui-checker")) say("a skipped stage still names who would run it");
+}
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/catchup.mjs" "$TUI" "$(snap "[$(agent_with tmpl '[]' '{}')]")" ||
+  fail "a branch catching up with main, or who runs each stage, drew wrong"
+pass "a branch catching up with main is drawn in purple, its checks marked old and its PR not counted ready"
+pass "every stage names who runs it, and the model the run's own records give"
+
+# The header's colour key, which replaced its unreadable and hidden counts on
+# the captain's order of 2026-12-29: llm purple, deterministic green, github-ci
+# pink, separated like every other item.
+HDR=$(render "$(snap "[$(agent_with key1 "$(steps_all completed)")]" | jq '. + {omitted:[{id:"gone1"}]}')" | head -1)
+assert_contains "$HDR" $'\x1b[35mllm' "the colour key lacks llm in purple"
+assert_contains "$HDR" $'\x1b[92mdeterministic' "the colour key lacks deterministic in green"
+assert_contains "$HDR" $'\x1b[95mgithub-ci' "the colour key lacks github-ci in the palette pink"
+assert_not_contains "$HDR" $'\x1b[94mgithub-ci' "the colour key draws github-ci in the skipped blue"
+assert_not_contains "$HDR" "unreadable" "the header still counts unreadable agents"
+assert_not_contains "$HDR" "hidden, worker gone" "the header still counts hidden records"
+pass "the header carries the role colour key in place of its unreadable and hidden counts"

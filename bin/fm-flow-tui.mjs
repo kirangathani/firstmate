@@ -92,11 +92,14 @@ const magenta = sgr("95");
 // it. Deliberately-not-run and not-yet-run are different facts and must not be
 // told apart by squinting at four characters.
 //
-// This slot renders PINK in the captain's terminal theme, and he asked for it
-// by that name twice on 2026-09-24: "change the run numbers to make them pink
-// instead of red" and "change the githubci FAIL and other failed boxes to the
-// same pink not red". So it now carries `failed` and the run counter as well as
-// `skipped` and `scouting`. `magenta` (95) stays the unreadable slot and is
+// This slot carries `failed` and the run counter as well as `skipped` and
+// `scouting`, since the captain's rulings of 2026-09-24: "change the run numbers
+// to make them pink instead of red" and "change the githubci FAIL and other
+// failed boxes to the same pink not red". That note called the slot pink, but his
+// screenshots of 2026-12-29 show it as BLUE, the same as `skipped`, and he calls
+// it blue: what a terminal palette slot looks like depends on the theme, so this
+// file names it by its code, 94. The one thing he now asks to be pink, the
+// `GitHub` role name and its key, gets a fixed 256-colour pink of its own below. `magenta` (95) stays the unreadable slot and is
 // deliberately NOT merged into it: "nobody could find out" must stay
 // distinguishable from "this failed".
 const blue = sgr("94");
@@ -114,6 +117,22 @@ const blue = sgr("94");
 // same fact, so if it reads wrong against a theme there is one value to change
 // rather than a hue spread through the frame.
 const lilac = sgr("38;5;147");
+// PURPLE, the captain's colour for a branch catching up with main and for a
+// step an LLM does. It is his theme's own purple, palette slot 35 (#B16286 in
+// his Gruvbox Dark), by his ruling of 2026-12-29: "i like the idea of keeping it
+// using gruvbox own colors". It is close to the GitHub pink (slot 95, #D3869B),
+// so the role name under each box is what tells the two apart without colour.
+// config/crowsnest-colours.json's `llm` may name a #RRGGBB instead, drawn in
+// 24-bit colour, for trying another shade; crowsnestStyle() below owns that.
+// It replaced the fixed 256-colour 140 (and before it 135) everywhere.
+const THEME_PURPLE = "35";
+let PURPLE_CODE = THEME_PURPLE;
+// Painters, not fixed sequences, because the code above is chosen at start.
+const purple = (s) => sgr(PURPLE_CODE)(s);
+const purpleBold = (s) => sgr(`1;${PURPLE_CODE}`)(s);
+// Neutral: the terminal's own default foreground, for a run the no-mistakes
+// restart stopped. It is not a verdict, so it wears no verdict colour.
+const neutral = sgr("39");
 
 // The marching trail. Hard rule, learned by looking at it against the
 // captain's skin: NO cell of the trail may be darker than the border it runs
@@ -128,6 +147,94 @@ const lilac = sgr("38;5;147");
 // The captain's rule is that those three are the same colour, and one token
 // spelled once is what keeps them the same when the palette is next tuned.
 const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
+// The same band in purple, drawn around the stage of a branch that is merging
+// main in. No cell of it is darker than the dim border it runs along.
+const PURPLE_TAIL = [purpleBold, purpleBold, purple, purple, purple, purpleBold, purple];
+// The same band in the GitHub pink, for the GITHUB CI box in `by-role`.
+const pinkBold = sgr("1;95");
+const PINK_TAIL = [pinkBold, pinkBold, pink95, pink95, pink95, pinkBold, pink95];
+function pink95(s) { return sgr("95")(s); }
+
+// --- crowsnest colours: by status or by who does the step --------------------
+//
+// config/crowsnest-colours.json, read at start (docs/configuration.md owns the
+// file): `boxes` is `by-status`, today's look where a finished box is green and
+// a running band green, or `by-role`, the captain's rule of 2026-12-29 where a
+// finished or running box takes the colour of who does its step - purple for
+// an LLM, green for code, pink for GitHub - which is the role name's own colour
+// (rolePaint below), so the box and the name under it can never disagree.
+// Failed, stopped, skipped, waiting, superseded and not-yet-run keep their
+// colours in both modes. `llm` is `theme` (slot 35) or a #RRGGBB.
+export const CROWSNEST_DEFAULT = { boxes: "by-status", llm: "theme" };
+let STYLE = { boxes: "by-status" };
+const HEX = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/;
+// The style a config document asks for, and `error`, the one line the frame
+// shows when part of it could not be used. Any bad part falls back whole to
+// the default, so a half-understood file never draws a half-applied look.
+export function crowsnestStyle(doc) {
+  if (doc === undefined) return { boxes: "by-status", purple: THEME_PURPLE, error: "" };
+  const bad = (why) => ({ boxes: "by-status", purple: THEME_PURPLE, error: `crowsnest colours: ${why}; drawing by-status` });
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return bad("the file is not a JSON object");
+  const boxes = doc.boxes ?? CROWSNEST_DEFAULT.boxes;
+  const llm = doc.llm ?? CROWSNEST_DEFAULT.llm;
+  if (boxes !== "by-status" && boxes !== "by-role") return bad(`unknown boxes ${JSON.stringify(boxes)}`);
+  let code = THEME_PURPLE;
+  if (llm !== "theme") {
+    const m = typeof llm === "string" && HEX.exec(llm);
+    if (!m) return bad(`unknown llm ${JSON.stringify(llm)}`);
+    code = `38;2;${m.slice(1).map((h) => parseInt(h, 16)).join(";")}`;
+  }
+  return { boxes, purple: code, error: "" };
+}
+// Reads the file: absent is the default with nothing to say, unreadable or not
+// JSON is the default with the reason on screen.
+export function loadCrowsnest(file) {
+  if (!file) return crowsnestStyle(undefined);
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (e) {
+    if (e.code === "ENOENT") return crowsnestStyle(undefined);
+    return { ...crowsnestStyle(undefined), error: `crowsnest colours: ${file} could not be read; drawing by-status` };
+  }
+  try { return crowsnestStyle(JSON.parse(text)); } catch {
+    return { ...crowsnestStyle(undefined), error: `crowsnest colours: ${file} is not JSON; drawing by-status` };
+  }
+}
+function withStyle(style, fn) {
+  const prev = [STYLE, PURPLE_CODE];
+  STYLE = style;
+  PURPLE_CODE = style.purple;
+  try { return fn(); } finally { [STYLE, PURPLE_CODE] = prev; }
+}
+const byRole = () => STYLE.boxes === "by-role";
+// Who does the step, as the role name says it: `llm`, `code` or `github`.
+const roleKind = (who) => (who === "GitHub" ? "github" : CODE_ROLES.has(who) ? "code" : "llm");
+// The paint and band of a finished or running box in `by-role`.
+const ROLE_TONE = {
+  llm: () => ({ paint: purple, tail: PURPLE_TAIL }),
+  code: () => ({ paint: green, tail: TAIL }),
+  github: () => ({ paint: pink95, tail: PINK_TAIL }),
+};
+// The tone a box in `state` takes for a step done by `who`, or null for the
+// default status paint. Only finished and running boxes change.
+function roleTone(state, who) {
+  if (!byRole() || !["done", "passed", "live"].includes(state)) return null;
+  return ROLE_TONE[roleKind(who)]();
+}
+// The band of a branch catching up with main: in `by-role` the colour of the
+// box it runs around, otherwise purple.
+const catchUpTail = (who) => (byRole() ? ROLE_TONE[roleKind(who)]().tail : PURPLE_TAIL);
+// The mark a moving band leaves on the box itself, so a frame read without
+// colour or movement still shows which box is under way: the band used to be
+// backed up by the word `running` beneath it, which the captain removed to save
+// a row (2026-12-29).
+const BAND_MARK = "▶";
+// The snake's two halves: the head, its first SNAKE_HEAD cells, in heavy line
+// characters, and the rest of its length in light dashes. A corner in the tail
+// keeps its light corner, since there is no dashed corner. Every character is
+// one column wide in Cascadia Mono, the captain's font.
+export const SNAKE_HEAD = 2;
+export const HEAVY = new Map([["─", "━"], ["│", "┃"], ["┌", "┏"], ["┐", "┓"], ["└", "┗"], ["┘", "┛"]]);
+export const DASHED = new Map([["─", "╌"], ["│", "┆"]]);
 
 // THE ROW'S STAGES ARE THE RUN'S OWN. A no-mistakes build decides its own step
 // list and order, and the list moves between builds: one branch recorded intent
@@ -152,7 +259,9 @@ const TAIL = [greenBold, greenBold, green, green, green, whiteBold, white];
 // checks from GitHub itself.
 const BUILDING = { key: "building", label: "building" };
 const PR_SPEC = { key: "pr", label: "push+PR", folds: ["push", "pr"] };
-const LABELS = new Map([["document", "docs"]]);
+// `rebase` is drawn as `merge`, by the captain's order of 2026-12-29: the label
+// only, so the step keeps its own name everywhere it is data.
+const LABELS = new Map([["document", "docs"], ["rebase", "merge"]]);
 const DELIVERY = new Set(["building", "push", "pr", "ci"]);
 // Whether a stage is part of the LOCAL validation pipeline, which is what a
 // --local-skip or a direct-PR delivery removes: every stage a run names except
@@ -186,9 +295,14 @@ export function rowSteps(agent) {
 }
 // The stage boxes plus GITHUB CI and pre-merge.
 export const cellCount = (agent) => rowSteps(agent).length + 2;
-const W = 9;
-const CIW = 13;
-const MW = 9;
+// The narrowest each box is ever drawn: a stage box, GITHUB CI, pre-merge.
+// A frame with columns to spare widens them, one width per kind for the whole
+// frame so the columns stay lined up (frameSizes below); between frames they
+// are always these.
+export const BASE_W = 9, BASE_CIW = 13, BASE_MW = 9;
+let W = BASE_W;
+let CIW = BASE_CIW;
+let MW = BASE_MW;
 // One PIPELINE block: the head, the three box rows, the TWO timer rows, the
 // TWO model rows, one further detail row, a blank, and the facts row. One
 // COMPACT block: the head, the state row, and one blank. scrollWindow() below derives the frame from these two numbers, so a
@@ -277,6 +391,7 @@ export const PAINT = {
   pending: dim,
   skipped: blue,
   unknown: magenta,
+  stopped: neutral,
   // Not a step state: no pipeline step is ever `upstream`. It is here so the
   // CI cell reaches its colour through the same table every other cell does,
   // rather than painting itself.
@@ -411,8 +526,16 @@ const MODEL_SHORT = new Map([
 // Both axes are named on every render, and an axis with no machine record
 // behind it is a dash - never a zero, never a blank, and never the config
 // file's opinion of what would run next.
+// An id the table does not list still reads short when it has the plain
+// `claude-<family>-<major>[-<minor>][-<date>]` shape: `claude-opus-5-5` is
+// `opus 5.5`. Anything else is still printed verbatim.
+const MODEL_ID = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/;
 export function modelShort(model) {
-  return model ? (MODEL_SHORT.get(model) ?? String(model)) : "-";
+  if (!model) return "-";
+  const known = MODEL_SHORT.get(model);
+  if (known) return known;
+  const m = MODEL_ID.exec(String(model));
+  return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : String(model);
 }
 
 export const effortShort = (effort) => (effort ? String(effort) : "-");
@@ -554,9 +677,14 @@ function perimeter(w) {
 function box(label, state, width, opts = {}) {
   const {
     dashed = false, badge = false, timer = "", timer2 = "",
-    model = "", effort = "", extra = "", anim = 0,
+    who = "", model = "", effort = "", anim = 0, band = null, tone = null,
   } = opts;
-  const base = PAINT[state] ?? dim;
+  if (needs) {
+    const k = label === "GITHUB CI" ? "ci" : label === "pre-merge" ? "pre" : "step";
+    needs[k] = Math.max(needs[k], String(label).length,
+      String(timer).length - 2, String(timer2).length - 2);
+  }
+  const base = tone?.paint ?? PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
     ? ["+", "+", "+", "+", "-", ":"]
     : ["┌", "┐", "└", "┘", "─", "│"];
@@ -568,21 +696,42 @@ function box(label, state, width, opts = {}) {
   ];
   if (badge) grid[0][width] = "*";
 
+  // A live box carries the green band, and a box handed `band` carries that
+  // band instead whatever its state, which is how the purple catch-up band
+  // rides a box that is otherwise finished.
+  const trail = band ?? (state === "live" ? tone?.tail ?? TAIL : null);
+  if (trail) grid[0][width] = BAND_MARK;
   const hi = new Map();
-  if (state === "live") {
+  if (trail) {
     const per = perimeter(width);
     const head = anim % per.length;
-    TAIL.forEach((fn, i) => hi.set(per[(head - i + per.length) % per.length], fn));
+    trail.forEach((fn, i) => hi.set(per[(head - i + per.length) % per.length], fn));
   }
 
+  // The snake (the captain's order of 2026-12-29): on a solid border the band's
+  // head is drawn in heavy line characters and its tail breaks up into light
+  // dashes, the way it looks running round the dashed GITHUB CI box. Only the
+  // cells the band covers change, so a box at rest keeps today's border, and
+  // the dashed box keeps its own characters.
+  if (trail && !dashed) {
+    const per = perimeter(width);
+    const head = anim % per.length;
+    trail.forEach((_, i) => {
+      const [r, c] = per[(head - i + per.length) % per.length].split(",").map(Number);
+      const ch = grid[r][c];
+      if (ch === BAND_MARK) return;
+      grid[r][c] = (i < SNAKE_HEAD ? HEAVY : DASHED).get(ch) ?? ch;
+    });
+  }
   const row = (r) =>
     grid[r].map((ch, c) => (hi.get(`${r},${c}`) ?? base)(ch)).join("");
 
   return {
     top: row(0), mid: row(1), bot: row(2),
     timer: padLeft(timer, width + 2), timer2: padLeft(timer2, width + 2),
-    model: padLeft(model, width + 2), effort: padLeft(effort, width + 2),
-    extra: padLeft(extra, width + 2),
+    // Who, model and effort stay raw text here: agentBlock lays them out, so a
+    // name wider than its cell can use the free gutter to its right.
+    who, model, effort,
   };
 }
 
@@ -600,6 +749,57 @@ function box(label, state, width, opts = {}) {
 // Either way every cell that is drawn is drawn whole. There is no third option
 // where a box is cut in half.
 const GAPS = [5, 3, 1];
+// The longest an arrow grows on a wide terminal, and the widest a box grows to
+// fit its own text. Past them the spare columns stay empty: a row spread
+// across a 400-column window is harder to read than one that stops.
+export const MAX_GAP = 12;
+export const MAX_BOX = 24;
+
+// While set, box() records the width each kind of box needs to show its label
+// and timers whole; frameSizes() sets it for one measuring pass.
+let needs = null;
+
+// The box widths and arrow length for one frame, using the width the terminal
+// has, in the captain's order (2026-12-29): first every box grows until no
+// label or timer under it is cut, then the arrows lengthen evenly toward the
+// right edge, up to MAX_GAP. A terminal with no room to spare at today's
+// widest spacing gets today's sizes exactly, so a narrow frame is unchanged.
+export function frameSizes(agents, cols, build) {
+  const base = { W: BASE_W, CIW: BASE_CIW, MW: BASE_MW, gap: GAPS[0] };
+  const pipes = agents.filter(hasPipeline);
+  if (pipes.length === 0) return base;
+  const need = { step: 0, ci: 0, pre: 0 };
+  needs = need;
+  try { for (const a of pipes) build(a); } finally { needs = null; }
+  const steps = Math.max(...pipes.map((a) => rowSteps(a).length));
+  const avail = Math.floor(cols) - INDENT;
+  // Every row is at most `steps` stage boxes plus GITHUB CI and pre-merge, and
+  // the PR's gutter is never narrower than its label.
+  const total = (z) => steps * (z.W + 2) + z.CIW + 2 + z.MW + 2 +
+    (steps + 1) * z.gap + Math.max(0, PR_LABEL_W - z.gap);
+  const z = { ...base };
+  if (total(z) > avail) return base;
+  const want = {
+    W: Math.min(MAX_BOX, need.step), CIW: Math.min(MAX_BOX, need.ci), MW: Math.min(MAX_BOX, need.pre),
+  };
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const k of ["W", "CIW", "MW"]) {
+      if (z[k] >= want[k]) continue;
+      z[k]++;
+      if (total(z) > avail) z[k]--; else grew = true;
+    }
+  }
+  while (z.gap < MAX_GAP && total({ ...z, gap: z.gap + 1 }) <= avail) z.gap++;
+  return z;
+}
+
+// Draws with a frame's sizes in force and puts the base widths back after,
+// so nothing outside render() ever sees a frame's widths.
+function withSizes(z, fn) {
+  [W, CIW, MW] = [z.W, z.CIW, z.MW];
+  try { return fn(); } finally { [W, CIW, MW] = [BASE_W, BASE_CIW, BASE_MW]; }
+}
 // A row's SHAPE: the width of every cell, left to right, and which gutter the
 // PR number rides. It comes from the row's own stages, so two rows from two
 // builds each lay out their own cells. Exported so a test addresses a cell by
@@ -645,7 +845,7 @@ export function layout(cols, focus = 0, shape = rowShape({}), maxGap = GAPS[0]) 
   const avail = Math.max(1, Math.floor(cols) - INDENT);
   const n = shape.widths.length;
 
-  for (const gap of GAPS) {
+  for (const gap of maxGap > GAPS[0] ? [maxGap, ...GAPS] : GAPS) {
     if (gap > maxGap) continue;
     const total = span(shape, 0, n, gap);
     if (total <= avail) return { gap, first: 0, count: n, width: INDENT + total, n };
@@ -791,7 +991,102 @@ function activeMs(agent, spec) {
   return typeof hit?.active_ms === "number" ? hit.active_ms : null;
 }
 
-function stepBox(agent, spec, anim) {
+// Who runs each stage, and on which model and effort: the three lines under
+// every box after its time, for every stage rather than only the active one
+// (the captain's final layout, 2026-12-29). The names are his where he named
+// them - crewmate, reviewer, reviewer-council, ui-checker, docs-controller -
+// and filled in to match for the rest:
+//   building     crewmate, on the worker's own recorded model and effort
+//   intent       intent-controller
+//   merge        crewmate, conflict or not, with no model under it
+//   lint, test   deterministic (the captain's word for code doing the step)
+//   review       reviewer when one agent reviews, reviewer-council when
+//                several do, as the run's own records say; reviewing, with
+//                no model, while they do not say which
+//   screenshots  ui-checker
+//   docs         docs-controller
+//   push+PR      crewmate, on the worker's own model, because the crewmate
+//                writes the PR text; pr-writer, on its own model, only for a
+//                run whose own records show no-mistakes' agent wrote it
+//   GITHUB CI    GitHub (drawn by ciBox)
+// A stage this view does not know is `agent`. `deterministic`, `GitHub` and merge have
+// no model or effort. A no-mistakes agent's model, effort and review mode come
+// from the run's own records as the collector read them (`agent.stage_agents`:
+// its step_agents table, else its finished agent_invocations), else, for a
+// stage still running, from the transcript attribution in `active_steps`;
+// never from a guess, so an agent stage with none shows a dash for its model
+// and no effort. A stage that has not run yet names who will run it, dimmed,
+// with no model; a skipped stage names nobody, because its time line already
+// says `skipped`.
+const STAGE_WHO = new Map([
+  ["building", "crewmate"], ["intent", "intent-controller"], ["rebase", "crewmate"],
+  ["lint", "deterministic"], ["test", "deterministic"], ["review", "reviewer"],
+  ["screenshots", "ui-checker"], ["document", "docs-controller"], ["pr", "crewmate"],
+]);
+// The shorter spelling used ONLY where a cell and the gutter beside it are too
+// narrow for the full name, so a name is never cut off mid-word.
+export const WHO_SHORT = new Map([
+  ["reviewer-council", "council"], ["docs-controller", "docs-ctrl"],
+  ["intent-controller", "intent-ctrl"], ["ui-checker", "ui-check"],
+]);
+export function stageWho(agent, spec, state) {
+  const none = { who: "", model: "", effort: "", later: false };
+  if (state === "skipped") return none;
+  const later = state === "pending";
+  const rec = agent?.stage_agents ?? {};
+  const keys = spec.folds ?? [spec.key];
+  const who = STAGE_WHO.get(spec.key) ?? "agent";
+  if (later) return { who, model: "", effort: "", later: true };
+  if (who === "deterministic" || spec.key === "rebase") return { who, model: "", effort: "", later: false };
+  const byPRWriter = spec.key === "pr" && keys.some((k) => rec[k]);
+  if (spec.key === "building" || (spec.key === "pr" && !byPRWriter)) {
+    const w = agent?.worker ?? {};
+    return { who, model: modelShort(w.model), effort: effortShort(w.effort), later: false };
+  }
+  if (spec.key === "review") {
+    const mode = rec.review?.mode;
+    if (mode !== "single" && mode !== "council") return { who: "reviewing", model: "", effort: "", later: false };
+  }
+  const named = (mode) => (spec.key === "review" ? (mode === "council" ? "reviewer-council" : "reviewer")
+    : spec.key === "pr" ? "pr-writer" : who);
+  const pick = (f) => keys.map((k) => rec[k]?.[f]).find((v) => typeof v === "string" && v !== "");
+  const live = stepModel(agent, spec);
+  const model = pick("model") || (live && live.model) || "";
+  const effort = pick("effort") || (live && live.effort ? String(live.effort) : "");
+  return { who: named(rec.review?.mode), model: modelShort(model), effort, later: false };
+}
+
+// The role name's colour, by the captain's rule (2026-12-29): purple when an
+// LLM does the step, green when code does, and the same colour dimmed for a
+// stage that has not run yet. Only the name takes it; model and effort keep
+// cyan and dim, never one of this view's alarm slots.
+// GitHub is the exception, PINK, by his ruling of the same day: his palette is
+// Gruvbox Dark, whose own pink is terminal slot 95 (bright magenta, #d3869b
+// there), so that slot it is - never 94, which his screenshots show as the blue
+// `skipped` wears. Slot 95 is also this view's unknown colour; it is used here
+// only for the role NAME, where nothing is ever unknown. The GITHUB CI box
+// itself keeps its status colours.
+const CODE_ROLES = new Set(["deterministic"]);
+const dimPurple = (t) => sgr(`2;${PURPLE_CODE}`)(t);
+const dimGreen = sgr("2;92");
+const PINK_CODE = "95";
+const pink = sgr(PINK_CODE);
+const dimPink = sgr(`2;${PINK_CODE}`);
+export function rolePaint(name, later) {
+  if (name === "GitHub") return later ? dimPink : pink;
+  const code = CODE_ROLES.has(name);
+  if (later) return code ? dimGreen : dimPurple;
+  return code ? green : purple;
+}
+function underRows(w) {
+  return {
+    who: [w.who, rolePaint(w.who, w.later)],
+    model: [w.model, cyan],
+    effort: [w.effort, dim],
+  };
+}
+
+function stepBox(agent, spec, anim, band = null) {
   // The skip is checked BEFORE the unreadable case, because it does not depend
   // on the pipeline read at all: it comes from the task's own record, and under
   // local_skip there is no pipeline run for that read to have failed on. A
@@ -799,75 +1094,65 @@ function stepBox(agent, spec, anim) {
   // whatever the read did.
   const forced = skipOverride(agent, spec);
   if (forced) {
+    // A PR opened by hand was opened by the crewmate.
+    const hand = spec.key === "pr" && forced.timer === "by hand"
+      ? stageWho(agent, BUILDING, "done") : stageWho(agent, spec, "skipped");
+    const tone = roleTone(forced.state, hand.who);
     const b = box(spec.label, forced.state, W, {
       timer: forced.timer,
       timer2: forced.timer2 ?? "",
+      ...underRows(hand),
+      band, anim, tone,
     });
     // The marker is dim whatever the box's own state is: it reports work still
     // going on, not a verdict on the stage above it.
-    return { ...b, timer: (PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
+    return { ...b, state: forced.state, doer: hand.who, timer: (tone?.paint ?? PAINT[forced.state] ?? dim)(b.timer), timer2: dim(b.timer2) };
   }
   if (agent.collection?.ok === false) {
-    return box(spec.label, "unknown", W, { timer: "?" });
+    return { ...box(spec.label, "unknown", W, { timer: "?" }), state: "unknown" };
   }
   const st = stepFor(agent, spec);
   let state = stepState(st?.status ?? "pending");
   if (state === "live" && !liveIsCredible(agent)) state = "unknown";
+  // The step a no-mistakes restart cut off did not fail: nothing was wrong with
+  // the code, so it is drawn stopped, in no verdict colour.
+  if (state === "failed" && restartStopped(agent)) state = "stopped";
 
   let timer = "";
   if (state === "failed") timer = "FAIL";
+  else if (state === "stopped") timer = "stopped";
   // A review parked on its own reviewer's questions is not parked on findings
   // somebody has to fix: it is waiting on the captain's answers, which is a
   // different thing to do about it. The collector states which park it is.
   else if (state === "waiting" && st?.step === "review" && agent.run?.waiting_on === "answers")
     timer = agent.run?.open_questions ? `${agent.run.open_questions} ask` : "answers";
   else if (state === "waiting") timer = st?.findings ? `${st.findings} find` : "parked";
-  else if (state === "live") timer = "running";
+  // A running step states its elapsed time on the first line: the moving band
+  // already says it is running, so the word that used to sit here is gone.
+  else if (state === "live") timer = dur(activeMs(agent, spec));
   else if (state === "done") timer = dur(st?.duration_ms);
   else if (state === "skipped") timer = "skipped";
   // A building phase the collector cannot call ended or not, because the
   // worker reported a PR nothing could verify, is a question, not a stale run.
   else if (state === "unknown") timer = st && !(spec.key === "building" && reportedOnly(agent)) ? "stale" : "?";
 
-  // The second line says how long the word above it has been true. It is drawn
-  // only for the two states that used to carry no time at all: a step that is
-  // running, and one parked on the findings it produced. A finished step states
-  // its own duration on the first line already, and a pending or skipped one has
-  // no elapsed to state.
+  // The second line says how long a parked step's word has been true. A running
+  // step's time is already on the first line, and a finished step states its
+  // own duration there too.
   let timer2 = "";
-  if (state === "live") timer2 = dur(activeMs(agent, spec));
-  else if (state === "waiting") timer2 = st?.duration_ms ? dur(st.duration_ms) : "";
+  if (state === "waiting") timer2 = st?.duration_ms ? dur(st.duration_ms) : "";
 
-  // Which model is pushing this cell through, on the two rows below the timer,
-  // and only while the cell is one the captain is actually watching: a step
-  // that is running, and one parked on its findings. Both axes are named
-  // whenever the label is drawn at all, an axis with no machine record behind
-  // it as a dash, so "nobody recorded it" is never read as "there is none".
-  //
-  // The question is asked only of a cell that launches an agent at all. The
-  // collector states which those are by putting the field there; a step that is
-  // the pipeline's own shell work carries none, and gets no label rather than a
-  // dash - a dash says nobody recorded the model, and here there is none.
-  let model = "";
-  let effort = "";
-  if (state === "live" || state === "waiting") {
-    const m = stepModel(agent, spec);
-    if (m && "model" in m) {
-      model = modelShort(m.model);
-      effort = effortShort(m.effort);
-    }
-  }
-
-  const b = box(spec.label, state, W, { timer, timer2, model, effort, anim });
-  const paint = PAINT[state] ?? dim;
+  // Who runs this stage and on which model, on the two rows below the timers,
+  // for every stage rather than only the active one (the captain's order of
+  // 2026-12-29). stageWho() owns the words and where each model comes from.
+  const who = stageWho(agent, spec, state);
+  const tone = roleTone(state, who.who);
+  const b = box(spec.label, state, W, { timer, timer2, ...underRows(who), anim, band, tone });
+  const paint = tone?.paint ?? PAINT[state] ?? dim;
   return {
-    ...b,
+    ...b, state, doer: who.who,
     timer: timer ? paint(b.timer) : b.timer,
     timer2: timer2 ? paint(b.timer2) : b.timer2,
-    // Cyan and dim, never one of this view's alarm slots: a label naming which
-    // model is working is an identity, never a fault.
-    model: model ? cyan(b.model) : b.model,
-    effort: effort ? dim(b.effort) : b.effort,
   };
 }
 
@@ -889,6 +1174,10 @@ function stepBox(agent, spec, anim) {
 export function ciVerdict(agent) {
   const ci = agent.ci;
   if (!ci || ci.collection?.ok === false) return agent.pr?.url || reportedOnly(agent) ? "unread" : "none";
+  // The worker's copy is ahead of the PR - it is merging main in, has merged it
+  // and not pushed, or holds commits the PR does not - so these checks describe
+  // the version before that, whatever they say.
+  if (catchUpHolds(agent)) return "old-version";
   const { total = 0, failed = 0, pending = 0, excused = 0 } = ci;
   // A failure is this cell's VERDICT only once there is nothing left to hear
   // from. While checks on this same head are still running, the run has not
@@ -939,16 +1228,17 @@ export function wrapWords(text, width) {
   return lines;
 }
 
-// Which sentences, in the captain's order: main moved first, new commits
-// second, both when both hold. When the heads differ but the collector could
-// not read why, the cell still says what is certain - the branch changed - so
-// the yellow is never left unexplained.
-export function supersededLines(sup, width) {
-  const msgs = [];
-  if (sup?.main_moved) msgs.push("main moved, must retest");
-  if (sup?.new_commits) msgs.push("new branch commit, must retest");
-  if (msgs.length === 0) msgs.push("branch changed, must retest");
-  return msgs.flatMap((m) => wrapWords(m, width));
+// Why, in two fifteen-column rows, the captain's order: main moved first, new
+// commits second, both when both hold. When the heads differ but the collector
+// could not read why, the cell still says what is certain - the branch changed
+// - so the yellow is never left unexplained. Two rows, because the rows below
+// them now say who runs the cell (2026-12-29), so the captain's longer
+// sentences were shortened to fit them.
+export function supersededLines(sup) {
+  if (sup?.main_moved && sup?.new_commits) return ["main moved, new", "commit, retest"];
+  if (sup?.main_moved) return ["main moved,", "must retest"];
+  if (sup?.new_commits) return ["new branch", "commit, retest"];
+  return ["branch changed,", "must retest"];
 }
 
 const shortSha = (s) => (typeof s === "string" && /^[0-9a-f]{7,}$/i.test(s) ? s.slice(0, 7) : "");
@@ -961,25 +1251,47 @@ export function ciCommit(agent) {
   return head ? `checks ran on commit ${head}` : "";
 }
 
-function ciBox(agent, anim) {
+// GITHUB CI is GitHub's, so its who row says so on every frame - dimmed before
+// there is a PR for it to check - and its model row stays blank. Every text the
+// cell has is on its two timer rows.
+function ciBox(agent, anim, band = null) {
+  const c = ciCell(agent, anim, band);
+  return { model: ["", cyan], ...c, who: ["GitHub", rolePaint("GitHub", ciVerdict(agent) === "none")], effort: ["", dim] };
+}
+
+function ciCell(agent, anim, band = null) {
   const ci = agent.ci;
   const { passed = 0, total = 0, failed = 0 } = ci ?? {};
+  // Checks for the version before the worker's own copy. Neutral border, the
+  // words in purple, and the tally kept beneath them: this cell is saying the
+  // checks are about the old version, not replacing what it knows of them.
+  if (ciVerdict(agent) === "old-version") {
+    const tally = total ? `${passed}/${total} passed` : "no checks";
+    const b = box("GITHUB CI", "pending", CIW, {
+      dashed: true, timer: "for old version", timer2: tally, band, anim,
+    });
+    // In `by-role` the words take GitHub's pink, the colour of the band round
+    // this box; `merging in main` on the head line stays purple.
+    return { ...b, state: "old-version", timer: (byRole() ? pink95 : purple)(b.timer), timer2: dim(b.timer2) };
+  }
   // Asked BEFORE the verdict, and only ever reached when the checks are not a
   // failure - upstreamWaitState is what guarantees that, so the invariant is
   // enforced in one place rather than re-derived here. The checks keep their
   // own count on the row below the sentence: this cell is saying who the ball
   // is with, not replacing what it knows about the PR.
   if (upstreamWaitState(agent) === "waiting") {
+    // The sentence takes both timer rows, so the tally it keeps rides the row
+    // under GitHub, which no model ever fills for this cell.
     const [l1 = "", l2 = ""] = wrapWords("action needed from upstream", CIW + 2);
     const tally = total ? `${passed}/${total} passed` : "";
     const b = box("GITHUB CI", "upstream", CIW, {
-      dashed: true, timer: l1, timer2: l2, model: tally,
+      dashed: true, timer: l1, timer2: l2, model: [tally, green],
     });
     return {
       ...b,
+      state: "upstream",
       timer: lilac(b.timer),
       timer2: l2 ? lilac(b.timer2) : b.timer2,
-      model: tally ? green(b.model) : b.model,
     };
   }
   switch (ciVerdict(agent)) {
@@ -1004,7 +1316,9 @@ function ciBox(agent, anim) {
       // the two cannot drift. Only the credibly live case gets a second line: a
       // cell drawn `unknown` because its worker is gone is not counting, and an
       // elapsed under a state that is not counting would be a lie.
-      const timer2 = state === "live" ? dur(activeMs(agent, { key: "ci" })) : "";
+      // The elapsed rides the count on the first line, where the word
+      // `running` used to be: the moving band already says it is running.
+      const elapsed = state === "live" ? dur(activeMs(agent, { key: "ci" })) : "";
       // A check that has already gone red while its siblings are still running
       // is stated here rather than promoted to the box's verdict. Hiding it
       // until the run finishes would cost the captain the fifteen minutes he
@@ -1013,19 +1327,23 @@ function ciBox(agent, anim) {
       // far` is 14 columns inside the 15-column detail row, so the count never
       // needs shortening.
       const failing = failed > 0 ? `${failed} fail so far` : "";
+      const tone = roleTone(state, "GitHub");
       const b = box("GITHUB CI", state, CIW, {
-        dashed: true,
-        timer: `${passed}/${total} running`,
-        timer2,
-        model: failing,
+        dashed: true, tone,
+        // With no elapsed to state - no pipeline run is timing it - a live
+        // cell says `running`, the captain's own picture for a task whose
+        // local skip leaves GitHub as the only check (2026-12-29); a cell whose
+        // worker is gone is not counting, so it says only how far it got.
+        timer: elapsed ? `${passed}/${total}  ${elapsed}`
+          : state === "live" ? `${passed}/${total} running` : `${passed}/${total} so far`,
+        timer2: failing,
         anim,
       });
-      const paint = PAINT[state] ?? dim;
+      const paint = tone?.paint ?? PAINT[state] ?? dim;
       return {
         ...b,
         timer: paint(b.timer),
-        timer2: timer2 ? paint(b.timer2) : b.timer2,
-        model: failing ? PAINT.failed(b.model) : b.model,
+        timer2: failing ? PAINT.failed(b.timer2) : b.timer2,
       };
     }
     case "no-checks":
@@ -1045,17 +1363,9 @@ function ciBox(agent, anim) {
     case "superseded": {
       // Yellow, and the sentences in yellow with it: the colour is the verdict
       // "passed, but not on the head that will land", and the words say why.
-      // Two sentences wrap to five rows, which is why the block has five.
-      const [l1 = "", l2 = "", l3 = "", l4 = "", l5 = ""] = supersededLines(ci.superseded, CIW + 2);
-      const b = box("GITHUB CI", "waiting", CIW, {
-        dashed: true, timer: l1, timer2: l2, model: l3, effort: l4, extra: l5,
-      });
-      const y = (s, v) => (v ? yellow(s) : s);
-      return {
-        ...b,
-        timer: y(b.timer, l1), timer2: y(b.timer2, l2),
-        model: y(b.model, l3), effort: y(b.effort, l4), extra: y(b.extra, l5),
-      };
+      const [l1 = "", l2 = ""] = supersededLines(ci.superseded);
+      const b = box("GITHUB CI", "waiting", CIW, { dashed: true, timer: l1, timer2: l2 });
+      return { ...b, state: "waiting", timer: yellow(b.timer), timer2: yellow(b.timer2) };
     }
     default: {
       // Every check passed on the head that will land. Green is the verdict and
@@ -1063,11 +1373,12 @@ function ciBox(agent, anim) {
       // is a different fact and is drawn on the pre-merge box, which is the
       // gate that actually waits for it. "N/N passed" is 12 columns at
       // two-digit counts and 14 at three, inside the 15-column timer field.
+      const tone = roleTone("passed", "GitHub");
       const b = box("GITHUB CI", "passed", CIW, {
-        dashed: true,
+        dashed: true, tone,
         timer: `${passed}/${total} passed`,
       });
-      return { ...b, timer: green(b.timer) };
+      return { ...b, timer: (tone?.paint ?? green)(b.timer) };
     }
   }
 }
@@ -1169,6 +1480,9 @@ export function premergeVerdict(agent) {
   const v = ciVerdict(agent);
   const clear = v === "ready" || ((v === "no-checks" || v === "nothing-ran") && zeroChecksOk(agent) !== "");
   if (!clear) return v === "unread" ? "unknown" : "pending";
+  // Whether the worker's copy is level with the PR could not be read, so the
+  // captain's word is not asked for on a PR that may be out of date.
+  if (catchUpState(agent) === "unknown") return "unknown";
   if (state === "OPEN") return "ready";
   return raw === undefined || raw === null ? "ready" : "unknown";
 }
@@ -1283,8 +1597,8 @@ export function enterHint(agent, cell, hints = {}) {
 //   Run ?    the collector could not read this task's pipeline, so it has no
 //            number to state either way
 //
-// Pink rather than red, by his ruling of 2026-09-24 - the same slot `scouting`
-// already uses - except the unreadable class, which wears this view's unknown
+// Slot 94 rather than red, by his ruling of 2026-09-24 - the same slot
+// `scouting` already uses, which his 2026-12-29 screenshots show as blue - except the unreadable class, which wears this view's unknown
 // colour everywhere else and has to stay tellable apart from the two classes
 // that are a real reading.
 function runCounter(agent) {
@@ -1302,10 +1616,66 @@ function runCounter(agent) {
 export function runEnd(agent) {
   const status = agent?.run?.status;
   if (status !== "failed" && status !== "cancelled") return "";
+  if (restartStopped(agent)) return RESTART_NOTE;
+  if (restartCutCIOnly(agent)) return "";
   let reason = String(agent.run?.error ?? "").trim();
   if (reason.toLowerCase().startsWith(`${status}:`)) reason = reason.slice(status.length + 1).trim();
   return reason ? `run ${status}: ${reason}` : `run ${status}`;
 }
+
+// A run the no-mistakes service restart stopped, which is not a failure of the
+// code: installing a new no-mistakes restarts its service, and every run in
+// progress is recorded failed with exactly this error. Matched exactly, never by
+// a loose word, so any other failure keeps its FAIL and its own message.
+const RESTART_ERROR = "daemon shutting down";
+const RESTART_NOTE = "stopped: no-mistakes restarted";
+const restarted = (agent) =>
+  agent?.run?.status === "failed" && String(agent?.run?.error ?? "").trim() === RESTART_ERROR;
+// The restart cut off only the pipeline's own CI watching: every step before it
+// finished, so the PR is out and GitHub's own checks are the truth from there.
+export function restartCutCIOnly(agent) {
+  if (!restarted(agent)) return false;
+  const steps = (agent.steps ?? []).filter((s) => s?.step && s.step !== "building" && s.step !== "ci");
+  return steps.length > 0 && steps.every((s) => ["done", "skipped"].includes(stepState(s.status)));
+}
+export function restartStopped(agent) {
+  return restarted(agent) && !restartCutCIOnly(agent);
+}
+
+// --- catching up with main --------------------------------------------------
+//
+// A branch bringing main's latest code in OUTSIDE a pipeline run, read by the
+// collector into `catch_up` (docs/flow-tui.md "Catching up with main" owns the
+// states). The view draws it in purple: the words on the head line where the
+// run message goes, and - while the merge is under way or done but not pushed -
+// a purple band around the stage the branch is at.
+export function catchUpState(agent) {
+  const st = agent?.catch_up?.state;
+  return typeof st === "string" ? st : "";
+}
+// Whether the worker's copy holds anything the PR does not, so the PR's checks
+// and the captain's word describe an older version.
+export function catchUpHolds(agent) {
+  return ["behind", "merging", "merged", "unpushed"].includes(catchUpState(agent));
+}
+export function catchUpNote(agent) {
+  switch (catchUpState(agent)) {
+    case "behind": return "behind main";
+    case "merging": return "merging in main";
+    case "merged": return "merged main, not pushed yet";
+    case "unpushed": {
+      const n = agent.catch_up?.ahead;
+      return Number.isInteger(n) && n > 0
+        ? `${n} commit${n === 1 ? "" : "s"} not pushed yet`
+        : "commits not pushed yet";
+    }
+    case "unknown": return `up to date with main? not read: ${agent.catch_up?.reason || "no reason recorded"}`;
+    default: return "";
+  }
+}
+// The band rides only while the work is happening: merging, or merged and
+// waiting on the push. Behind main alone is words, with no band.
+const catchUpBand = (agent) => ["merging", "merged"].includes(catchUpState(agent));
 
 // The name the captain gave this worker with `! crewmate-rename`, else its id.
 // Display only: every command this view runs is still handed the id.
@@ -1313,11 +1683,81 @@ function shownName(agent) {
   return typeof agent.name === "string" && agent.name !== "" ? agent.name : agent.id;
 }
 
-function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
+// One of the three under-rows, laid out across the cells on screen. Each text
+// starts at its own cell's left edge; one longer than the room up to the next
+// cell (keeping a column clear before it) shifts left into the free space the
+// text before it left, so a name is never cut to its cell's width. Only a name
+// too long even for that takes its shorter spelling (WHO_SHORT), and only then
+// the visible ellipsis fit() leaves.
+export function underLine(shown, lay, shape, row) {
+  const starts = [];
+  let x = 0;
+  shown.forEach((c, i) => {
+    const idx = lay.first + i;
+    if (i > 0) x += gutterWidth(idx, lay.gap, shape);
+    starts.push(x);
+    x += shape.widths[idx];
+  });
+  let out = "";
+  let cursor = 0;
+  shown.forEach((c, i) => {
+    const [raw = "", paint = (v) => v] = Array.isArray(c[row]) ? c[row] : [];
+    let t = String(raw ?? "");
+    if (!t) return;
+    const limit = i < shown.length - 1 ? starts[i + 1] - 1 : x;
+    const room = limit - cursor;
+    if (t.length > room) t = WHO_SHORT.get(t) ?? t;
+    t = fit(t, room);
+    if (!t) return;
+    const at = Math.max(cursor, Math.min(starts[i], limit - t.length));
+    out += " ".repeat(at - visibleLen(out)) + paint(t);
+    cursor = at + t.length + 1;
+  });
+  return out + " ".repeat(Math.max(0, x - visibleLen(out)));
+}
+const visibleLen = (s) => s.replace(ANSI, "").length;
+
+// The cell a catching-up branch's band runs around: the first stage that has
+// not finished, which is GITHUB CI once its checks are for the old version.
+const catchUpAt = (cells) => cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
+
+
+// How old this row's GitHub answer is, in seconds, when that is worth saying
+// on the row itself: older than STALE_GITHUB_S AND older than the newest
+// round by as much, so a row the header already speaks for stays quiet and
+// only a PR that this round could not answer carries its own age. The answer
+// is the collector's `ci.read`, or the shared reader's newer read of the same
+// content when the view holds one (`gh.prs`, matched by hash, so a newer
+// confirmation is credited only to the answer it confirmed). A merged or
+// closed PR is not asked again and says nothing: its facts cannot change.
+export const STALE_GITHUB_S = 10;
+export function githubRowAge(agent, gh) {
+  const read = agent?.ci?.read;
+  if (!read?.epoch || agent.ci.collection?.ok === false) return null;
+  if (["MERGED", "CLOSED"].includes(String(agent.ci.pr_state ?? "").toUpperCase())) return null;
+  const seen = gh?.prs?.[read.key];
+  const at = seen && seen.hash && seen.hash === read.hash ? Math.max(read.epoch, seen.read_epoch || 0) : read.epoch;
+  const now = gh?.now ?? 0;
+  const age = now - at;
+  const newest = gh?.read_epoch ? now - gh.read_epoch : 0;
+  return age > STALE_GITHUB_S && age - newest > STALE_GITHUB_S ? age : null;
+}
+
+function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
   const shape = rowShape(agent);
-  const cells = rowSteps(agent).map((s) => stepBox(agent, s, anim));
+  const specs = rowSteps(agent);
+  const cells = specs.map((s) => stepBox(agent, s, anim));
   cells.push(ciBox(agent, anim));
   cells.push(premergeBox(agent));
+  // The purple band goes round the stage the branch is at: the first stage
+  // that has not finished, which is GITHUB CI once its checks are marked as
+  // being for the old version.
+  // In `by-role` the band takes the colour of the box it runs around.
+  if (catchUpBand(agent)) {
+    const at = catchUpAt(cells);
+    if (at >= 0 && at < specs.length) cells[at] = stepBox(agent, specs[at], anim, catchUpTail(cells[at].doer));
+    else if (at === specs.length) cells[at] = ciBox(agent, anim, catchUpTail("GitHub"));
+  }
 
   // Selection is reverse video, deliberately NOT green: green already means
   // "the agent is here" and must keep exactly one meaning.
@@ -1326,12 +1766,12 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     const mark = (s) => `${ESC}7m${s.replace(ANSI, "")}${R}`;
     cells[cell] = {
       top: mark(c.top), mid: mark(c.mid), bot: mark(c.bot),
-      timer: c.timer, timer2: c.timer2, model: c.model, effort: c.effort, extra: c.extra,
+      timer: c.timer, timer2: c.timer2, who: c.who, model: c.model, effort: c.effort,
     };
   }
 
   const shown = cells.slice(lay.first, lay.first + lay.count);
-  const top = [], mid = [], bot = [], tim = [], tim2 = [], mod = [], eff = [], ext = [];
+  const top = [], mid = [], bot = [], tim = [], tim2 = [];
   shown.forEach((c, i) => {
     const idx = lay.first + i;
     if (i > 0) {
@@ -1345,11 +1785,11 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
       // because not evaluated and absent are different answers and a blank
       // says neither.
       bot.push(idx === shape.prConnector ? dim(pad(prLabel(agent), g)) : blank);
-      tim.push(blank); tim2.push(blank); mod.push(blank); eff.push(blank); ext.push(blank);
+      tim.push(blank); tim2.push(blank);
     }
     top.push(c.top); mid.push(c.mid); bot.push(c.bot);
     tim.push(c.timer); tim2.push(c.timer2);
-    mod.push(c.model); eff.push(c.effort); ext.push(c.extra);
+
   });
 
   const onHead = selected && cell < 0;
@@ -1376,8 +1816,12 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   // died leaves the captain to go and find out. It sits beside `worker gone`
   // rather than replacing it: the run's end and the worker's absence are two
   // facts, and either can hold without the other.
+  // Catching up with main sits in the same place, in purple, ahead of a run's
+  // end: it is what the worker is doing now.
+  const catching = catchUpNote(agent);
+  if (catching) notes.push(catchUpState(agent) === "unknown" ? magenta(catching) : purple(catching));
   const ended = runEnd(agent);
-  if (ended) notes.push(PAINT.failed(ended));
+  if (ended) notes.push(ended === RESTART_NOTE ? neutral(ended) : PAINT.failed(ended));
   // A run the CLI would not render, read straight from the daemon database
   // instead. Muted, because the row is healthy - but stated, because these
   // steps are not the view `no-mistakes axi status` would have printed. It sits
@@ -1412,7 +1856,9 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
   // The commit the checks ran on comes last: it is the newest fact on the line
   // and the one a narrow terminal can afford to lose first.
   const commit = ciCommit(agent);
+  const rowAge = githubRowAge(agent, gh);
   const facts = dim(ciTally(agent)) +
+    (rowAge != null ? `  ${dim("·")}  ${yellow(`GitHub answer ${rowAge}s old${agent.ci.read.error ? `: ${agent.ci.read.error}` : ""}`)}` : "") +
     (skip ? `  ${dim("·")}  ${blue(skip)}` : "") +
     (commit ? `  ${dim("·")}  ${dim(commit)}` : "");
 
@@ -1423,9 +1869,9 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
     "  " + bot.join(""),
     "  " + tim.join(""),
     "  " + tim2.join(""),
-    "  " + mod.join(""),
-    "  " + eff.join(""),
-    "  " + ext.join(""),
+    "  " + underLine(shown, lay, shape, "who"),
+    "  " + underLine(shown, lay, shape, "model"),
+    "  " + underLine(shown, lay, shape, "effort"),
     // One blank row, always, so the tally below is read as a summary of the
     // whole agent rather than as a fifth detail line under the last box.
     "",
@@ -1768,16 +2214,27 @@ const startsSection = (agents, i) => i === 0 || repoKey(agents[i]) !== repoKey(a
 export const frameHeights = (agents) =>
   agents.map((a, i) => blockRows(a) + (startsSection(agents, i) ? 1 : 0));
 
-function sectionLabel(agents, i, width) {
-  const key = repoKey(agents[i]);
+// A section's name on screen, and in the flash that confirms its colour.
+function sectionName(agents, key) {
   const short = shortProject(key);
   // Two repositories sharing a last path segment are told apart by full path.
   const clash = agents.some((a) => repoKey(a) !== key && shortProject(repoKey(a)) === short);
-  const name = key === "" ? "no repository recorded" : clash ? key : short;
+  return key === "" ? "no repository recorded" : clash ? key : short;
+}
+
+function sectionLabel(agents, i, width, colours = {}) {
+  const key = repoKey(agents[i]);
+  const name = sectionName(agents, key);
   const n = agents.filter((a) => repoKey(a) === key).length;
   const text = `── ${name} `;
   const tail = `${n} agent${n === 1 ? "" : "s"} `;
-  return white(text) + dim(tail + "─".repeat(Math.max(2, width - text.length - tail.length)));
+  const line = "─".repeat(Math.max(2, width - text.length - tail.length));
+  // The repository's own colour paints its title and its line; the count keeps
+  // its dim colour either way.
+  const code = BAR_SGR.get(colours[repoColourKey(key)]);
+  if (!code) return white(text) + dim(tail + line);
+  const paint = sgr(code);
+  return paint(text) + dim(tail) + paint(line);
 }
 
 // --- the captain's bar colour per agent -----------------------------------------
@@ -1788,17 +2245,44 @@ function sectionLabel(agents, i, width) {
 // the same whatever bar an agent wears. Chosen per task id and saved by the
 // watch loop to the file --colours-file names (bin/fm-flow.sh passes
 // config/flow-bar-colours.json), so it survives refreshes and restarts.
+// `purple` is the captain's addition of 2026-12-29: `magenta` is already his
+// theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
+// colour where the terminal announces it (COLORTERM) and otherwise the nearest
+// 256-colour value, 103 (#8787af).
+const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
   ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
-  ["magenta", "35"], ["cyan", "36"], ["white", "37"],
+  ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
+// A repository's colour, chosen with `C`, is saved in the same file under
+// `repo:<project>`. A task id cannot contain `:` (fm_task_id_path_safe in
+// bin/fm-pr-lib.sh), so the two kinds of key can never clash, and a file from
+// before repository colours is read unchanged.
+export const repoColourKey = (project) => `repo:${project}`;
+// The bar an agent wears: its own colour, else its repository's.
+export const barColourOf = (colours, a) => colours[a.id] ?? colours[repoColourKey(repoKey(a))];
+// `C` on any agent: the whole section moves to the colour after the
+// repository's own, and the single-agent colours in it are cleared, so a mixed
+// section becomes one colour at once. "" means none.
+export function cycleRepoColour(colours, agents, project) {
+  const key = repoColourKey(project);
+  const next = nextBarColour(colours[key] ?? "");
+  const updated = { ...colours };
+  for (const a of agents) if (repoKey(a) === project) delete updated[a.id];
+  if (next) updated[key] = next; else delete updated[key];
+  return { colours: updated, next };
+}
 // The colour after `cur` in the cycle; after the last one, back to none.
 export function nextBarColour(cur) {
   const i = BAR_COLOURS.findIndex(([n]) => n === cur);
   return i === BAR_COLOURS.length - 1 ? "" : BAR_COLOURS[i + 1][0];
 }
 
+// The bar always wears the colour chosen with c or C, in every state: the
+// captain's ruling of 2026-12-29, after a branch behind main overrode it with
+// purple and C on a section changed only one bar of four. Catching up with
+// main is shown by the band and the words, never by the bar.
 function withBar(lines, colour) {
   const code = BAR_SGR.get(colour);
   if (!code) return lines;
@@ -1830,19 +2314,87 @@ export function saveColours(file, colours) {
   fs.renameSync(tmp, file);
 }
 
+// The header's word on GitHub in a live view: nothing while its answer is
+// fresh, its age once older than STALE_GITHUB_S, why the last round failed,
+// and the rate rule's own words when it is spacing reads out.
+export function githubHeader(github) {
+  if (!github) return "";
+  const parts = [];
+  if (!github.read_epoch) parts.push(github.round?.error ? `GitHub not read: ${github.round.error}` : "GitHub not read yet");
+  else {
+    const age = github.now - github.read_epoch;
+    if (age > STALE_GITHUB_S) parts.push(`GitHub ${age}s old${github.round?.ok === false && github.round.error ? `: ${github.round.error}` : ""}`);
+  }
+  if (github.slowed) parts.push(github.slowed);
+  return parts.length ? yellow(parts.join("  ")) : "";
+}
+// Measures what every box on the frame needs to show whole, picks the frame's
+// sizes from it (frameSizes), and draws with them.
+const sizesFor = (snap, cols) => frameSizes(groupByRepo(snap.agents ?? []), cols, (a) => {
+  for (const s of rowSteps(a)) stepBox(a, s, 0);
+  ciBox(a, 0);
+  premergeBox(a);
+});
+
+// `opts.crowsnest` is the style crowsnestStyle() or loadCrowsnest() returned;
+// absent, the frame is drawn by-status in the theme purple.
+//
+// The frame never draws in the terminal's last column: Windows Terminal partly
+// hides it, which cut the right border off the pre-merge boxes at 255 columns
+// (the captain, 2026-12-29). usable() is that one column less, everywhere.
+const usable = (cols) => Math.max(1, Math.floor(cols) - 1);
 export function render(snap, opts) {
+  const style = opts.crowsnest ?? crowsnestStyle(undefined);
+  const cols = usable(opts.cols);
+  return withStyle(style, () => {
+    const z = sizesFor(snap, cols);
+    return withSizes(z, () => drawFrame(snap, { ...opts, cols, maxGap: z.gap, styleError: style.error }));
+  });
+}
+
+// Where each of an agent's cells sits on this frame, as [start column, width]
+// for every cell index, so a test reads a cell exactly where render() put it.
+// A cell outside the frame's stage window is null.
+export function cellSpans(snap, cols, agent, focus = 0) {
+  const { shape, lay } = frameRow(snap, cols, agent, focus);
+  let x = INDENT;
+  return shape.widths.map((w, i) => {
+    if (i < lay.first || i >= lay.first + lay.count) return null;
+    if (i > lay.first) x += gutterWidth(i, lay.gap, shape);
+    const at = x;
+    x += w;
+    return [at, w];
+  });
+}
+
+// One agent's row shape and layout as render() draws it on this frame, so a
+// test addresses a cell by the frame's own widths rather than the base ones.
+export function frameRow(snap, termCols, agent, focus = 0) {
+  const cols = usable(termCols);
+  const z = sizesFor(snap, cols);
+  return withSizes(z, () => {
+    const shape = rowShape(agent);
+    return { shape, lay: layout(cols, focus, shape, z.gap) };
+  });
+}
+
+function drawFrame(snap, opts) {
   const {
     rows, cols, anim = 0, sel = 0, cell = -1, top: topIn = 0,
     flash = "", note = "", openHint = "", openPrHint = "", refreshing = false,
-    colours = {},
+    colours = {}, github = null,
   } = opts;
+  // GitHub's answer, as the view holds it: the shared reader's saved answer in
+  // a live view, or nothing, in which case each row's own read time is
+  // measured against the snapshot's.
+  const gh = { now: github?.now ?? snap.generated_epoch ?? 0, prs: github?.prs ?? {}, read_epoch: github?.read_epoch ?? 0 };
   const agents = groupByRepo(snap.agents ?? []);
   // Rows can have different stages, so the cursor is held to the selected
   // row's own cells, and every row shares the spacing the widest one affords.
   const pipes = agents.filter(hasPipeline);
   const widest = pipes.reduce((m, a) => (cellCount(a) > cellCount(m) ? a : m), pipes[0] ?? {});
   const widestShape = rowShape(widest);
-  const gapCap = layout(cols, 0, widestShape).gap;
+  const gapCap = layout(cols, 0, widestShape, opts.maxGap).gap;
   const selAgent = agents[sel];
   const selCell = selAgent && hasPipeline(selAgent) ? Math.min(cell, cellCount(selAgent) - 1) : cell;
   const focus = selCell < 0 ? 0 : selCell;
@@ -1855,12 +2407,10 @@ export function render(snap, opts) {
   // seconds stale is a lie the captain has no way to detect.
   const ageSec = opts.ageSeconds ?? 0;
   const needs = agents.filter((a) => premergeVerdict(a) === "ready").length;
-  const broken = agents.filter((a) => a.collection?.ok === false).length;
-  // Records the collector held back because nothing is running behind them.
-  // Stated, never drawn: they are not agents, so counting them in "N agents"
-  // or giving them a row would put a finished worker on screen beside live
-  // ones. Saying how many were held back is what keeps the omission honest.
-  const hidden = (snap.omitted ?? []).length;
+  // The unreadable and hidden counts left this line on the captain's order of
+  // 2026-12-29, for the colour key below. They stay in the snapshot's own data
+  // (`collection`, `omitted`), and an agent that cannot be read still says so
+  // on its own block.
   // Every live worker is an agent and every agent is drawn, so `N agents` needs
   // no companion count to be honest. What it does need is not to be read as N
   // PIPELINES: the workers without one are named so the two numbers can be told
@@ -1873,11 +2423,14 @@ export function render(snap, opts) {
   // count this view was reported for.
   const wide = agents.some(hasPipeline);
   out.push(headerLine([
-    { s: white("fleet pipeline"), pri: 0 },
+    // The view is the crowsnest, the captain's name for it (2026-12-29).
+    { s: white("crowsnest"), pri: 0 },
     { s: dim(`${agents.length} agents`), pri: 3 },
     { s: needs ? yellow(`${needs} ready to merge`) : dim("0 ready to merge"), pri: needs ? 1 : 4 },
-    { s: broken ? magenta(`${broken} unreadable`) : dim("0 unreadable"), pri: broken ? 1 : 5 },
-    { s: hidden ? dim(`${hidden} hidden, worker gone`) : "", pri: 3 },
+    // The key to the role names' colours under the boxes: who does a step.
+    { s: wide ? rolePaint("crewmate")("llm") : "", pri: 3 },
+    { s: wide ? rolePaint("deterministic")("deterministic") : "", pri: 3 },
+    { s: wide ? rolePaint("GitHub")("github-ci") : "", pri: 3 },
     { s: flat ? dim(`${flat} without a pipeline`) : "", pri: 3 },
     { s: wide && lay.count < lay.n ? yellow(`stages ${lay.first + 1}-${lay.first + lay.count} of ${lay.n}`) : "", pri: 1 },
     // The legend for the one colour a reader cannot decode from the word
@@ -1885,12 +2438,18 @@ export function render(snap, opts) {
     // otherwise, so it names something the captain can actually see.
     { s: agents.some(drawsSkippedStages) ? blue("skipped") : "", pri: 2 },
     { s: dim(`updated ${ageSec}s ago`), pri: 2 },
+    // How old GitHub's answer is, once that is worth saying: the local half of
+    // this frame is as old as `updated` says, and the GitHub half is read
+    // beside it, so the two ages are different facts.
+    { s: githubHeader(github), pri: 1 },
     // The answer to "did my key land": shown from a refresh key until the run
     // it started returns, so a slow collector is visibly working, never idle.
     { s: refreshing ? cyan("refreshing") : "", pri: 1 },
     // Belongs beside the age, not in the key hints: an age that keeps climbing
     // while nothing on screen changes needs its reason on the same line.
     { s: note ? magenta(note) : "", pri: 1 },
+    // A colours file that could not be used says so once, here, naming why.
+    { s: opts.styleError ? magenta(opts.styleError) : "", pri: 1 },
   ], cols));
 
   // The rule spans the pipeline only when a pipeline is on screen. A fleet of
@@ -1913,15 +2472,15 @@ export function render(snap, opts) {
   shown.forEach((a, i) => {
     const n = win.top + i;
     const selected = n === sel;
-    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW));
+    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW, colours));
     // The sentence is resolved per ROW and per CELL rather than handed down as
     // one string, because enter no longer does one thing.
     const c = selected ? selCell : cell;
     const hint = enterHint(a, c, { window: openHint, pr: openPrHint });
     const block = hasPipeline(a)
-      ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
+      ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint, gh)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], colours[a.id]));
+    out.push(...withBar([...block, ""], barColourOf(colours, a)));
   });
 
   out.push(rule);
@@ -1934,7 +2493,7 @@ export function render(snap, opts) {
         // cell, so this line says only that there are two rather than spelling
         // out cell names a row's own hint states more precisely.
         "up/down agent   left/right stage   enter open worker or PR   " +
-          "c bar colour   r/R refresh   q quit",
+          "c bar colour   C repo colour   r/R refresh   q quit",
       ),
   );
   if (flash) out.push(yellow(flash));
@@ -1950,7 +2509,7 @@ function parseArgs(argv) {
   const o = {
     watch: false, cols: null, rows: null, tick: 0, tickGiven: false,
     refreshCmd: "", refreshMs: 10000, openCmd: "", openHint: "",
-    openPrCmd: "", openPrHint: "", coloursFile: "",
+    openPrCmd: "", openPrHint: "", coloursFile: "", crowsnestFile: "", prFacts: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -1965,6 +2524,8 @@ function parseArgs(argv) {
     else if (a === "--open-pr-cmd") o.openPrCmd = String(argv[++i] ?? "");
     else if (a === "--open-pr-hint") o.openPrHint = String(argv[++i] ?? "");
     else if (a === "--colours-file") o.coloursFile = String(argv[++i] ?? "");
+    else if (a === "--crowsnest-file") o.crowsnestFile = String(argv[++i] ?? "");
+    else if (a === "--pr-facts") o.prFacts = String(argv[++i] ?? "");
     else if (a === "-h" || a === "--help") o.help = true;
     else { o.bad = a; }
   }
@@ -1985,6 +2546,9 @@ const ageOf = (snap) =>
   snap?.generated_epoch
     ? Math.max(0, Math.floor(Date.now() / 1000) - snap.generated_epoch)
     : 0;
+
+// The shared GitHub read's cadence while a view is open: the captain's 3 s.
+const GH_EVERY_MS = 3000;
 
 const firstLine = (s) => String(s ?? "").split("\n").find((l) => l.trim()) ?? "";
 
@@ -2007,9 +2571,13 @@ async function main() {
     process.stdout.write(
       "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
-        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
+        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
+        "       [--crowsnest-file PATH]\n" +
+        "       --crowsnest-file chooses how boxes are coloured (by-status or by-role).\n" +
+        "       --pr-facts reads GitHub every 3 s through bin/fm-pr-facts.sh's shared\n" +
+        "       answer in STATE_DIR, beside the refresh rather than inside it.\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
-        "       selected agent's colour and saves it there.\n" +
+        "       selected agent's colour and C its whole repository's, saved there.\n" +
         "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
     );
     return 0;
@@ -2019,10 +2587,10 @@ async function main() {
     return 2;
   }
   if (!opts.watch && (opts.refreshCmd || opts.openCmd || opts.openHint ||
-      opts.openPrCmd || opts.openPrHint)) {
+      opts.openPrCmd || opts.openPrHint || opts.prFacts)) {
     process.stderr.write(
-      "fm-flow-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd and " +
-        "--open-pr-hint need --watch\n",
+      "fm-flow-tui: --refresh-cmd, --open-cmd, --open-hint, --open-pr-cmd, " +
+        "--open-pr-hint and --pr-facts need --watch\n",
     );
     return 2;
   }
@@ -2056,6 +2624,7 @@ async function main() {
       anim: opts.tick,
       ageSeconds: opts.tickGiven ? 0 : ageOf(snap),
       colours: loadColours(opts.coloursFile),
+      crowsnest: loadCrowsnest(opts.crowsnestFile),
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -2126,10 +2695,11 @@ const KEY = {
   refresh: new Set(["r", "R"]),
   first: new Set(["g", "\x1b[H"]),
   colour: new Set(["c"]),
+  repoColour: new Set(["C"]),
   last: new Set(["G", "\x1b[F"]),
 };
 
-function watch(snap0, cols0, rows0, opts) {
+async function watch(snap0, cols0, rows0, opts) {
   let snap = snap0;
   let sel = 0, cell = -1, anim = 0, flash = "", flashUntil = 0;
   // Kept BETWEEN frames, which is the whole of the scroll rule: see
@@ -2138,6 +2708,8 @@ function watch(snap0, cols0, rows0, opts) {
   let top = 0;
   // Each agent's bar colour, read once and written back on every change.
   let colours = loadColours(opts.coloursFile);
+  // How boxes are coloured, read once at start (docs/configuration.md).
+  const crowsnest = loadCrowsnest(opts.crowsnestFile);
   // The frame's own order, which is what `sel` indexes: agents grouped by
   // repository (groupByRepo), never the snapshot's order.
   const ordered = () => groupByRepo(snap.agents ?? []);
@@ -2167,6 +2739,7 @@ function watch(snap0, cols0, rows0, opts) {
       openHint: opts.openHint,
       openPrHint: opts.openPrHint,
       colours,
+      crowsnest,
     });
     process.stdout.write(frame.join("\n") + "\n");
     return 0;
@@ -2242,6 +2815,8 @@ function watch(snap0, cols0, rows0, opts) {
       ageSeconds: ageOf(snap),
       refreshing: keyWait,
       colours,
+      crowsnest,
+      github: githubFrame(),
     });
     let buf = "\x1b[?2026h";
     const n = Math.max(prev.length, next.length);
@@ -2281,16 +2856,26 @@ function watch(snap0, cols0, rows0, opts) {
   // process's own group where a group kill cannot single it out.
   let child = null;
   let keyWait = false;
+  // The shared GitHub reader's state, below; declared here because paint()
+  // and refresh() read it.
+  let facts = null;
+  let github = null;
+  let ghBusy = false, ghForce = false, ghSeen = null, unregister = null;
+  // A timed or GitHub-driven refresh asked for while one runs is remembered
+  // and run when that one lands, because the reason it was asked for - a new
+  // GitHub answer - is newer than the run in flight.
+  let pending = false;
   const stop = (c) => {
     try { process.kill(-c.pid, "SIGTERM"); } catch { /* already gone */ }
   };
   process.on("exit", () => { if (child) stop(child); });
-  const refresh = (byKey = false) => {
+  const refresh = (byKey = false, queue = false) => {
     if (!opts.refreshCmd) return;
     if (child) {
-      if (!byKey) return;
+      if (!byKey) { pending ||= queue; return; }
       stop(child);
     }
+    pending = false;
     if (byKey) keyWait = true;
     let timedOut = false, out = "", err = "", done = false;
     const c = spawn("/bin/sh", ["-c", opts.refreshCmd], {
@@ -2306,6 +2891,7 @@ function watch(snap0, cols0, rows0, opts) {
       if (child !== c) return;
       child = null;
       keyWait = false;
+      if (pending) setImmediate(() => refresh(false, true));
       if (timedOut) { setFlash("refresh failed: the snapshot took longer than 60s"); paint(); return; }
       if (failure) { setFlash(`refresh failed: ${firstLine(err) || failure}`); paint(); return; }
       const { snap: next, error } = parseSnapshot(out);
@@ -2313,6 +2899,7 @@ function watch(snap0, cols0, rows0, opts) {
       // The cursor stays on the same WORKER, wherever the new document puts it.
       const was = ordered()[sel]?.id;
       snap = next;
+      noteTargets();
       const now = ordered();
       const at = was == null ? -1 : now.findIndex((a) => a.id === was);
       sel = at >= 0 ? at : Math.max(0, Math.min(sel, now.length - 1));
@@ -2323,6 +2910,58 @@ function watch(snap0, cols0, rows0, opts) {
       finish(code === 0 ? "" : signal ? `killed by ${signal}` : `exit ${code}`);
     });
     child = c;
+  };
+
+  // GitHub, read beside the refresh rather than inside it (docs/flow-tui.md
+  // "GitHub is read beside the view, not inside a refresh"). Every GH_EVERY_MS
+  // this view asks bin/fm-pr-facts.mjs - the one shared reader, in this
+  // process - for an answer at most that old; the reader asks GitHub only if
+  // no other caller already has, and only one round is ever in flight here. A
+  // round whose answer differs from the one on screen queues a local refresh,
+  // which re-derives every row from it, so the local half is never held for
+  // GitHub and GitHub's half lands as soon as it is read.
+  if (opts.prFacts) {
+    facts = await import(new URL("./fm-pr-facts.mjs", import.meta.url).href);
+    ghSeen = facts.contentHash(facts.loadFacts(facts.factsPaths(opts.prFacts).file));
+    process.on("exit", () => {
+      try { unregister?.(); } catch { /* gone */ }
+      facts.releaseLock(opts.prFacts);
+      facts.closeTransport();
+    });
+  }
+  function noteTargets() {
+    if (!facts) return;
+    try { unregister?.(); unregister = facts.registerTargets(opts.prFacts, snap.github_targets); } catch { /* read-only state dir */ }
+  }
+  function githubFrame() {
+    return facts
+      ? { ...(github ?? {}), now: Math.floor(Date.now() / 1000), read_epoch: github?.read_epoch ?? 0 }
+      : null;
+  }
+  const ghRead = async (force = false) => {
+    if (!facts) return;
+    if (ghBusy) { ghForce ||= force; return; }
+    ghBusy = true;
+    try {
+      // Fresh while its round started under GH_EVERY_MS ago, whoever asked,
+      // so a second open view shares this round instead of adding its own.
+      const { facts: f } = await facts.readFacts(opts.prFacts, { periodMs: GH_EVERY_MS, force });
+      github = f;
+      const h = facts.contentHash(f);
+      if (h !== ghSeen) { ghSeen = h; refresh(false, true); }
+    } catch (e) {
+      setFlash(`GitHub read failed: ${e.message}`);
+    }
+    ghBusy = false;
+    if (ghForce) { ghForce = false; ghRead(true); }
+    paint();
+  };
+  // One round every GH_EVERY_MS, measured from the start of the last, and
+  // never two at once: a round slower than the period sets the cadence.
+  const ghLoop = async () => {
+    const t0 = Date.now();
+    await ghRead();
+    setTimeout(ghLoop, Math.max(0, GH_EVERY_MS - (Date.now() - t0)));
   };
 
   // Hand the terminal to one command and take it back afterwards. Shared by
@@ -2445,23 +3084,31 @@ function watch(snap0, cols0, rows0, opts) {
     } else setFlash(said || `${a.id}: open command exited 0 without saying what it did`);
   };
 
+  // Applies the change on screen first, then saves it, and says which.
+  const commitColours = (updated, said) => {
+    colours = updated;
+    if (!opts.coloursFile) { setFlash(`${said} (not saved: no --colours-file)`); return; }
+    try {
+      saveColours(opts.coloursFile, colours);
+      setFlash(said);
+    } catch (e) {
+      setFlash(`${said} (not saved: ${e.message})`);
+    }
+  };
   const cycleColour = () => {
     const a = ordered()[sel];
     if (!a?.id) return;
     const next = nextBarColour(colours[a.id] ?? "");
     const updated = { ...colours };
     if (next) updated[a.id] = next; else delete updated[a.id];
-    colours = updated;
-    if (!opts.coloursFile) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: no --colours-file)`);
-      return;
-    }
-    try {
-      saveColours(opts.coloursFile, colours);
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"}`);
-    } catch (e) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: ${e.message})`);
-    }
+    commitColours(updated, `bar colour for ${a.name || a.id}: ${next || "none"}`);
+  };
+  const cycleRepo = () => {
+    const a = ordered()[sel];
+    if (!a) return;
+    const project = repoKey(a);
+    const { colours: updated, next } = cycleRepoColour(colours, snap.agents ?? [], project);
+    commitColours(updated, `repo colour for ${sectionName(ordered(), project)}: ${next || "none"}`);
   };
 
   keyboard.setRawMode(true);
@@ -2479,9 +3126,10 @@ function watch(snap0, cols0, rows0, opts) {
       else if (KEY.right.has(k)) cell = Math.min(lastCell(), cell + 1);
       else if (KEY.left.has(k)) cell = Math.max(-1, Math.min(lastCell(), cell) - 1);
       else if (KEY.colour.has(k)) cycleColour();
+      else if (KEY.repoColour.has(k)) cycleRepo();
       else if (KEY.first.has(k)) sel = 0;
       else if (KEY.last.has(k)) sel = Math.max(0, count() - 1);
-      else if (KEY.refresh.has(k)) refresh(true);
+      else if (KEY.refresh.has(k)) { refresh(true); ghRead(true); }
       else if (KEY.open.has(k)) open();
     }
     paint();
@@ -2496,6 +3144,10 @@ function watch(snap0, cols0, rows0, opts) {
   if (opts.refreshCmd) {
     const every = Number.isFinite(opts.refreshMs) && opts.refreshMs >= 500 ? opts.refreshMs : 10000;
     setInterval(refresh, every);
+  }
+  if (facts) {
+    noteTargets();
+    ghLoop();
   }
   paint();
   return new Promise(() => {});

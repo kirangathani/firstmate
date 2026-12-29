@@ -1,0 +1,25 @@
+2026-12-29T02:06:32.8929508Z [36;1m# this workflow after main moves measures against the new main without[0m
+2026-12-29T02:06:32.8929833Z [36;1m# the PR's head changing at all.[0m
+2026-12-29T02:06:32.8930169Z [36;1mgit fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"[0m
+2026-12-29T02:06:32.8930544Z [36;1mgit log -1 --format='base %H %s' "origin/$BASE_REF"[0m
+2026-12-29T02:06:32.8962786Z shell: /usr/bin/bash -e {0}
+2026-12-29T02:06:32.8962998Z env:
+2026-12-29T02:06:32.8963166Z   BASE_REF: main
+2026-12-29T02:06:32.8963364Z ##[endgroup]
+2026-12-29T02:06:33.0731492Z base 20a0c7cc3f5c959c43ccee5e1440a38c70453967 Save decisions Intent finds, and send decision changes to the reviewer (#169)
+2026-12-29T02:06:33.0827847Z ##[group]Run set -eu
+2026-12-29T02:06:33.0828073Z [36;1mset -eu[0m
+2026-12-29T02:06:33.0828486Z [36;1mbin/fm-reverify-base.sh \[0m
+2026-12-29T02:06:33.0828717Z [36;1m  --worktree . \[0m
+2026-12-29T02:06:33.0828926Z [36;1m  --base "origin/$BASE_REF" \[0m
+2026-12-29T02:06:33.0829311Z [36;1m  --branch "$HEAD_SHA" \[0m
+2026-12-29T02:06:33.0829531Z [36;1m  --assume-branch-suite-green[0m
+2026-12-29T02:06:33.0861263Z shell: /usr/bin/bash -e {0}
+2026-12-29T02:06:33.0861467Z env:
+2026-12-29T02:06:33.0861626Z   BASE_REF: main
+2026-12-29T02:06:33.0861832Z   HEAD_SHA: d9bd1806398ef3b0803db0451235ecd24c77d116
+2026-12-29T02:06:33.0862087Z   FM_SUPERSESSION_ENTRIES: 
+2026-12-29T02:06:33.0862283Z ##[endgroup]
+2026-12-29T02:14:21.4437361Z reverify: verified
+2026-12-29T02:14:21.4439450Z reverify-detail: the base's assertions hold: 3 base test file(s) differed from this branch's copies and were re-run against its code with no finding; the remaining 2708 assertion(s) sit in byte-identical files the branch's own verified-green suite already ran
+2026-12-29T02:14:21.4482971Z base: origin/main (explicit --base)

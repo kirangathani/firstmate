@@ -62,6 +62,16 @@
 #                                 read for a non-pipeline agent (default 15,
 #                                 above that reader's own 10s no-mistakes bound
 #                                 so its answer arrives rather than being cut)
+#   FM_FLOW_SNAPSHOT_PR_FACTS     read GitHub from this saved answer of
+#                                 bin/fm-pr-facts.sh (state/.pr-facts.json)
+#                                 instead of running `gh`: the snapshot is then
+#                                 local and never waits on the network, and
+#                                 every PR or branch it would have asked about
+#                                 is listed in `github_targets` for that reader
+#                                 to ask. Each `ci` carries `read`, the answer's
+#                                 key, read time and hash. A PR the answer does
+#                                 not hold yet is reported as not read, never as
+#                                 absent. --no-ci wins.
 #   FM_FLOW_SNAPSHOT_DB           override the no-mistakes state database path
 #                                 (default $HOME/.no-mistakes/state.sqlite).
 #                                 Tests point this at a fixture database.
@@ -92,6 +102,7 @@ CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 NM_TIMEOUT=${FM_FLOW_SNAPSHOT_NM_TIMEOUT:-10}
 GH_TIMEOUT=${FM_FLOW_SNAPSHOT_GH_TIMEOUT:-20}
+GH_CACHE=${FM_FLOW_SNAPSHOT_PR_FACTS:-}
 STATE_TIMEOUT=${FM_FLOW_SNAPSHOT_STATE_TIMEOUT:-15}
 NM_DB=${FM_FLOW_SNAPSHOT_DB:-$HOME/.no-mistakes/state.sqlite}
 TRANSCRIPT_ROOT=${FM_FLOW_SNAPSHOT_TRANSCRIPT_ROOT:-$HOME/.claude/projects}
@@ -102,7 +113,7 @@ ONLY_TASK=
 INCLUDE_DEAD=0
 
 usage() {
-  sed -n '2,86p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,94p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -167,11 +178,22 @@ NOW_ISO=${FM_FLOW_SNAPSHOT_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 # Bound one external read. `timeout` is not on stock macOS, so its absence
 # degrades to an unbounded call rather than to a failed snapshot: losing the
 # bound is worse than losing the data, but losing both is worst.
+#
+# --foreground keeps the read in this snapshot's own process group. Without it
+# GNU timeout moves itself and its child into a group of their own, so the
+# viewer stopping a superseded snapshot by its group left every `timeout gh`
+# it had started running on for up to GH_TIMEOUT: measured 2026-12-29, each
+# `timeout 20 gh ...` had its own pgid beside the collector's (docs/flow-tui.md).
+# A timeout without that flag (busybox) still bounds the read, in its own group.
+TIMEOUT_ARGS=()
+if command -v timeout >/dev/null 2>&1 && timeout --foreground 5 true 2>/dev/null; then
+  TIMEOUT_ARGS=(--foreground)
+fi
 run_bounded() {  # <seconds> <command...>
   local secs=$1
   shift
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$secs" "$@"
+    timeout "${TIMEOUT_ARGS[@]+"${TIMEOUT_ARGS[@]}"}" "$secs" "$@"
   else
     "$@"
   fi
@@ -213,7 +235,7 @@ run_bounded() {  # <seconds> <command...>
 RUN_INDEX_COLS=''
 run_index_has() {  # <column> -> 0 when the runs table has it
   if [ -z "$RUN_INDEX_COLS" ]; then
-    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" 'PRAGMA table_info(runs);' 2>/dev/null |
+    RUN_INDEX_COLS=" $(sqlite3 "file:$NM_DB?mode=ro" "PRAGMA table_info(runs); SELECT '0|' || name FROM sqlite_master WHERE type = 'table' AND name IN ('agent_invocations', 'step_agents');" 2>/dev/null |
       cut -d'|' -f2 | tr '\n' ' ') "
   fi
   case "$RUN_INDEX_COLS" in
@@ -222,7 +244,12 @@ run_index_has() {  # <column> -> 0 when the runs table has it
   return 1
 }
 
-run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<error>" or empty
+# Whether the database has the agent_invocations table, which an older daemon's
+# does not. The column probe above answers it, and step_agents, in the same
+# read: it lists each table as a token beside the runs columns.
+run_index_has_invocations() { run_index_has agent_invocations; }
+
+run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<prev_ended>|<head>|<worktree>|<default_branch>|<invocations>|<error>" or empty
   [ -f "$NM_DB" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
   # created_at is read as well as updated_at because it is the one machine
@@ -250,6 +277,35 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
   if run_index_has worktree_dir; then
     wt_col="COALESCE(r.worktree_dir, '')"
   fi
+  # Who each of the run's own agents is, from the daemon's own records, in this
+  # same statement so the refresh starts no new process: `<step>=<model>=<mode>=<effort>`
+  # per step, `;`-separated, mode being `single` or `council` for a review.
+  # Read in the captain's order (2026-12-29): `step_agents`, written when a
+  # step STARTS, so it answers for a step still running; else the run's
+  # finished `agent_invocations`, whose rows appear only when an agent finishes
+  # - any review-plan or review-assignment row there is a council, a review row
+  # a single reviewer - with the model of the step's latest invocation (SQLite
+  # takes a bare column from the row MAX() picked); else nothing, which the
+  # viewer draws as not yet known. Either table may be absent from an older
+  # daemon's database, which is the next case down, never an error.
+  local inv_col="''" inv_sel="SELECT '' AS step, NULL AS model, '' AS mode WHERE 0"
+  if run_index_has_invocations; then
+    inv_sel="SELECT a.step_name AS step, a.model AS model, MAX(a.started_at) AS at,
+               CASE WHEN SUM(a.purpose IN ('review-plan', 'review-assignment')) > 0 THEN 'council'
+                    WHEN SUM(a.purpose = 'review') > 0 THEN 'single' ELSE '' END AS mode
+          FROM agent_invocations a WHERE a.run_id = r.id GROUP BY a.step_name"
+  fi
+  if run_index_has step_agents; then
+    inv_col="COALESCE((SELECT group_concat(n.step || '=' || COALESCE(s.model, i.model, '') || '='
+                 || COALESCE(s.mode, i.mode, '') || '=' || COALESCE(s.effort, ''), ';')
+        FROM (SELECT step_name AS step FROM step_agents WHERE run_id = r.id
+              UNION SELECT step FROM ($inv_sel)) n
+        LEFT JOIN step_agents s ON s.run_id = r.id AND s.step_name = n.step
+        LEFT JOIN ($inv_sel) i ON i.step = n.step), '')"
+  elif run_index_has_invocations; then
+    inv_col="COALESCE((SELECT group_concat(i.step || '=' || COALESCE(i.model, '') || '=' || i.mode || '=', ';')
+        FROM ($inv_sel) i), '')"
+  fi
   sqlite3 "file:$NM_DB?mode=ro" \
     "SELECT r.id, r.status, r.updated_at, r.created_at,
             (SELECT COUNT(*) FROM runs c WHERE c.branch = r.branch),
@@ -257,7 +313,7 @@ run_index() {  # <branch> -> "<id>|<status>|<updated_at>|<created_at>|<count>|<p
                        WHERE c.branch = r.branch AND c.created_at < r.created_at
                        ORDER BY c.created_at DESC LIMIT 1), 0),
             COALESCE(r.head_sha, ''), $wt_col,
-            COALESCE(p.default_branch, 'main'), COALESCE(r.error, '')
+            COALESCE(p.default_branch, 'main'), $inv_col, COALESCE(r.error, '')
        FROM runs r JOIN repos p ON p.id = r.repo_id
       WHERE r.branch = '$(printf '%s' "$1" | sed "s/'/''/g")'
       ORDER BY r.created_at DESC LIMIT 1;" 2>/dev/null | head -1
@@ -350,6 +406,39 @@ ci_unread() {  # <reason>
   printf '%s' "$CI_EMPTY" | jq --arg r "$1" '.collection.reason = $r'
 }
 
+# Every GitHub question this snapshot asks or would ask, one line per question,
+# appended to the row's own file and gathered into `github_targets` at the end,
+# so bin/fm-pr-facts.mjs asks exactly what the rows draw and nothing else.
+target_add() {  # <pr|head> <key> <owner> <repo> <number|branch>
+  [ -n "${FM_TARGETS_FILE:-}" ] || return 0
+  printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$FM_TARGETS_FILE"
+}
+
+# One PR's answer from the GitHub cache: sets FM_CACHE_RAW, the object
+# `gh pr view --json` would have printed, with FM_CACHE_EPOCH, FM_CACHE_HASH and
+# FM_CACHE_ERR beside it. Returns 1 with FM_CACHE_WHY when there is no answer to
+# use. Fields are split on the unit separator, because `read` folds runs of a
+# whitespace separator such as a tab, and an empty error would shift the rest.
+cache_pr() {  # <key>
+  local line
+  FM_CACHE_RAW=
+  FM_CACHE_EPOCH=0
+  FM_CACHE_HASH=
+  FM_CACHE_ERR=
+  FM_CACHE_WHY=
+  line=$(jq -r --arg k "$1" '.prs[$k] // empty
+    | [(.read_epoch // 0 | tostring), (.hash // ""), (.error // ""),
+       (if .data then (.data | tojson) else "" end)] | join("\u001f")' "$GH_CACHE" 2>/dev/null) || line=
+  if [ -n "$line" ]; then
+    IFS=$'\x1f' read -r FM_CACHE_EPOCH FM_CACHE_HASH FM_CACHE_ERR FM_CACHE_RAW <<< "$line"
+  fi
+  if [ -z "$FM_CACHE_RAW" ]; then
+    FM_CACHE_WHY=${FM_CACHE_ERR:+GitHub: $FM_CACHE_ERR}
+    FM_CACHE_WHY=${FM_CACHE_WHY:-GitHub not read yet}
+    return 1
+  fi
+}
+
 ci_json() {  # <pr-url> <task-id> <meta-file>
   local url=$1 id=$2 meta=$3 raw norm excuse=false authority='[]'
   local owner repo num
@@ -363,10 +452,22 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   owner=$FM_PR_OWNER
   repo=$FM_PR_REPO
   num=$FM_PR_NUMBER
-  if ! command -v gh >/dev/null 2>&1; then
+  local key read_epoch=$NOW_EPOCH read_hash='' read_error=''
+  key="$(fm_pr_github_slug_fold "$owner" "$repo")#$num"
+  target_add pr "$key" "$owner" "$repo" "$num"
+  if [ -n "$GH_CACHE" ]; then
+    if ! cache_pr "$key"; then
+      ci_unread "$FM_CACHE_WHY"
+      return
+    fi
+    raw=$FM_CACHE_RAW
+    read_epoch=$FM_CACHE_EPOCH
+    read_hash=$FM_CACHE_HASH
+    read_error=$FM_CACHE_ERR
+  elif ! command -v gh >/dev/null 2>&1; then
     ci_unread "gh not found"
     return
-  fi
+  else
   # --repo is what makes the answer the TASK's repository. Without it gh
   # resolves the repository from the working directory, which is the firstmate
   # root for every task this view draws: measured 2026-09-07, an ELN PR 28 with
@@ -384,6 +485,7 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   # A worker-reported PR needs its head repository, branch and creation time
   # in the same response so verify_reported_pr can check ownership in one read.
   raw=$(run_bounded "$GH_TIMEOUT" gh pr view "$num" --repo "$owner/$repo" --json statusCheckRollup,headRefOid,headRefName,headRepository,headRepositoryOwner,createdAt,state 2>/dev/null) || raw=
+  fi
   if [ -z "$raw" ]; then
     ci_unread "gh read failed or timed out"
     return
@@ -420,7 +522,7 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   norm=$(printf '%s' "$raw" | jq -c '
     def normalize:
       if (.__typename // "") == "StatusContext" then
-        { workflow: "", name: (.context // ""), started: (.createdAt // ""),
+        { workflow: "", name: (.context // ""), started: (.startedAt // .createdAt // ""),
           status: (if (.state // "") == "PENDING" or (.state // "") == "EXPECTED"
                    then "IN_PROGRESS" else "COMPLETED" end),
           conclusion: (if (.state // "") == "SUCCESS" then "SUCCESS" else (.state // "") end) }
@@ -490,16 +592,17 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
   fi
 
   local head pr_state head_ref head_repo created_epoch
-  head=$(printf '%s' "$raw" | jq -r '.headRefOid // ""' 2>/dev/null) || head=
-  head_ref=$(printf '%s' "$raw" | jq -r '.headRefName // ""' 2>/dev/null) || head_ref=
-  head_repo=$(printf '%s' "$raw" | jq -r '.headRepository.nameWithOwner
-    // (if (.headRepositoryOwner.login // "") != "" and (.headRepository.name // "") != ""
-        then "\(.headRepositoryOwner.login)/\(.headRepository.name)" else "" end)' 2>/dev/null) || head_repo=
-  created_epoch=$(printf '%s' "$raw" | jq -r '(.createdAt // "") | (fromdateiso8601? // 0)' 2>/dev/null) || created_epoch=0
+  # One jq for the five, split on the unit separator (see row_common). A
+  # state GitHub did not report stays empty, which the renderer treats as a
+  # state it could not read rather than as an open PR.
+  IFS=$'\x1f' read -r head head_ref head_repo created_epoch pr_state <<< "$(printf '%s' "$raw" | jq -r '[
+      (.headRefOid // ""), (.headRefName // ""),
+      (.headRepository.nameWithOwner
+        // (if (.headRepositoryOwner.login // "") != "" and (.headRepository.name // "") != ""
+            then "\(.headRepositoryOwner.login)/\(.headRepository.name)" else "" end)),
+      ((.createdAt // "") | (fromdateiso8601? // 0)), (.state // "")]
+    | map(tostring) | join("\u001f")' 2>/dev/null)"
   case "$created_epoch" in ''|*[!0-9]*) created_epoch=0 ;; esac
-  # Empty when GitHub did not report it, which the renderer treats as a state it
-  # could not read rather than as an open PR.
-  pr_state=$(printf '%s' "$raw" | jq -r '.state // ""' 2>/dev/null) || pr_state=
   printf '%s' "$norm" | jq \
     --arg attest "$FM_ATTESTATION_CHECK_NAME" \
     --arg head "$head" \
@@ -508,6 +611,10 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
     --arg head_ref "$head_ref" \
     --arg head_repo "$head_repo" \
     --argjson created_epoch "$created_epoch" \
+    --arg read_key "$key" \
+    --argjson read_epoch "${read_epoch:-0}" \
+    --arg read_hash "$read_hash" \
+    --arg read_error "$read_error" \
     --argjson excuse "$excuse" \
     --argjson authority "$authority" '
     map(if $excuse and .verdict == "failed" and .name == $attest
@@ -528,7 +635,8 @@ ci_json() {  # <pr-url> <task-id> <meta-file>
         head_repo: $head_repo,
         created_epoch: $created_epoch,
         pr_state: $pr_state,
-        superseded: null
+        superseded: null,
+        read: {key: $read_key, epoch: $read_epoch, hash: $read_hash, error: $read_error}
       }'
 }
 
@@ -651,8 +759,32 @@ lookup_branch_pr() {  # <task-id> <meta> <worktree>
   [ "$(git -C "$wt" symbolic-ref --quiet HEAD 2>/dev/null || true)" = "refs/heads/fm/$id" ] || return 1
   origin=$(git -C "$wt" remote get-url origin 2>/dev/null || true)
   [ -n "$origin" ] && fm_pr_remote_parse "$origin" || return 1
-  raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
-    --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  local key cache_why='GitHub not read yet'
+  key="$(fm_pr_github_slug_fold "$FM_PR_REMOTE_OWNER" "$FM_PR_REMOTE_REPO"):fm/$id"
+  target_add head "$key" "$FM_PR_REMOTE_OWNER" "$FM_PR_REMOTE_REPO" "fm/$id"
+  if [ -n "$GH_CACHE" ]; then
+    # The cache holds the branch's PRs newest first; each carries its opening
+    # time from the PR's own entry so the sort below keeps that order.
+    raw=$(jq -c --arg k "$key" '. as $c | .heads[$k] // empty
+      | if .urls then .urls | map(. as $u | {url: $u, createdAt: (($u
+          | capture("^https://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/(?<n>[0-9]+)$")
+          | "\(.o | ascii_downcase)/\(.r | ascii_downcase)#\(.n)") as $pk
+          | $c.prs[$pk].data.createdAt // "")})
+        else empty end' "$GH_CACHE" 2>/dev/null) || raw=
+    if [ -z "$raw" ]; then
+      local err
+      err=$(jq -r --arg k "$key" '.heads[$k].error // ""' "$GH_CACHE" 2>/dev/null) || err=
+      [ -z "$err" ] || cache_why="GitHub: $err"
+    fi
+  else
+    raw=$(run_bounded "$GH_TIMEOUT" gh pr list --repo "$FM_PR_REMOTE_OWNER/$FM_PR_REMOTE_REPO" \
+      --head "fm/$id" --state all --limit 5 --json url,createdAt 2>/dev/null) || raw=
+  fi
+  if [ -z "$raw" ] && [ -n "$GH_CACHE" ]; then
+    FM_LOOKUP_RESULT=failed
+    FM_LOOKUP_REASON=$cache_why
+    return 1
+  fi
   if [ -z "$raw" ] || ! urls=$(printf '%s' "$raw" | jq -r 'if type == "array"
       then sort_by(.createdAt // "") | reverse | .[].url // empty else error end' 2>/dev/null); then
     FM_LOOKUP_RESULT=failed
@@ -721,6 +853,73 @@ superseded_json() {  # <run-worktree> <ci-head> <run-head> <default-branch> -> j
   [ "$ids1" = "$ids2" ] || new_commits=true
   jq -cn --argjson m "$main_moved" --argjson n "$new_commits" \
     '{main_moved:$m, new_commits:$n, reason:""}'
+}
+
+# Whether this task's branch is catching up with main OUTSIDE a pipeline run,
+# and how far it has got. docs/flow-tui.md "Catching up with main" owns the
+# states and what each one draws. Every input is git or firstmate's own record:
+# bin/fm-stale-base.sh --records, the one owner of "is this branch behind main",
+# answers whether the pushed branch and the worker's own copy contain main and
+# whether firstmate has already told the worker to merge it (its
+# acknowledgement). This adds only the two facts that question does not cover,
+# read from the worker's copy without writing to it: whether a merge is in
+# progress there, and whether that copy holds commits the PR does not. The PR's
+# head is GitHub's when the CI read already brought it and the commit is in the
+# local store, otherwise the pushed branch.
+#
+# Asked only of a task with an open PR and no live run; null otherwise. Anything
+# that cannot be read is `unknown` with its reason, never an all-clear.
+catch_up_json() {  # <stale-ok> <stale-file> <id> <worktree> <pr-url> <live-run> <ci-json>
+  local ok=$1 file=$2 id=$3 wt=$4 pr=$5 live=$6 ci=$7 rec status acked pushed head lhb reason
+  local pr_head merging=0 ahead='' state
+  if [ -z "$pr" ] || [ "$live" = 1 ]; then printf 'null'; return; fi
+  case "$(printf '%s' "$ci" | jq -r '.pr_state // ""')" in
+    MERGED|CLOSED|merged|closed) printf 'null'; return ;;
+  esac
+  if [ "$ok" != true ]; then catch_up_unknown "the behind-main check could not run"; return; fi
+  rec=$(awk -F'\t' -v id="$id" '$2 == id { print; exit }' "$file" 2>/dev/null)
+  if [ -z "$rec" ]; then catch_up_unknown "the behind-main check has no answer for this task"; return; fi
+  # bin/fm-stale-base.sh --records never leaves a field empty (a dash is none),
+  # because read collapses consecutive tabs.
+  IFS=$'\t' read -r status _ acked _ pushed head lhb reason <<< "$rec"
+  [ "$pushed" != - ] || pushed=
+  [ "$head" != - ] || head=
+  case "$status" in
+    unknown) catch_up_unknown "$reason"; return ;;
+    unpushed) catch_up_unknown "the PR's branch is not in the local copy"; return ;;
+    behind|level) ;;
+    *) catch_up_unknown "the behind-main check gave an answer this view does not know"; return ;;
+  esac
+  if [ -z "$head" ] || [ -z "$pushed" ] || [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    catch_up_unknown "the worker's copy cannot be read"; return
+  fi
+  git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && merging=1
+  pr_head=$(printf '%s' "$ci" | jq -r '.head // ""')
+  if [ -z "$pr_head" ] || ! git -C "$wt" cat-file -e "$pr_head^{commit}" 2>/dev/null; then
+    pr_head=$pushed
+  fi
+  if [ "$head" = "$pr_head" ] || git -C "$wt" merge-base --is-ancestor "$head" "$pr_head" 2>/dev/null; then
+    ahead=0
+  else
+    ahead=$(git -C "$wt" rev-list --count "$pr_head..$head" 2>/dev/null) || ahead=
+  fi
+  case "$ahead" in ''|*[!0-9]*) catch_up_unknown "the worker's copy could not be compared with the PR"; return ;; esac
+  if [ "$status" = behind ]; then
+    if [ "$merging" = 1 ]; then state=merging
+    elif [ "$lhb" = 1 ]; then state=merged
+    elif [ "$lhb" != 0 ]; then catch_up_unknown "the worker's copy could not be compared with main"; return
+    elif [ "$acked" = 1 ]; then state=merging
+    else state=behind
+    fi
+  elif [ "$merging" = 1 ]; then state=merging
+  elif [ "$ahead" -gt 0 ]; then state=unpushed
+  else state=level
+  fi
+  jq -cn --arg s "$state" --argjson a "$ahead" '{state:$s, reason:"", ahead:$a}'
+}
+
+catch_up_unknown() {  # <reason>
+  jq -cn --arg r "${1:-the behind-main check could not tell}" '{state:"unknown", reason:$r, ahead:null}'
 }
 
 # Which model is pushing ONE PIPELINE STEP through, which is a different
@@ -922,12 +1121,18 @@ pr_recorded_at() {  # <meta-path> -> epoch seconds, or empty
 # document. Sets the FM_ROW_* globals rather than echoing, because several of
 # them are needed as separate jq arguments.
 row_common() {  # <task-json>
-  local task=$1
-  FM_ROW_ID=$(printf '%s' "$task" | jq -r '.id')
-  FM_ROW_KIND=$(printf '%s' "$task" | jq -r '.kind // ""')
-  FM_ROW_MODE=$(printf '%s' "$task" | jq -r '.mode // ""')
-  FM_ROW_PROJECT=$(printf '%s' "$task" | jq -r '.project // ""')
-  FM_ROW_WORKTREE=$(printf '%s' "$task" | jq -r '.paths.worktree.path // ""')
+  local task=$1 backend
+  # Every field this row reads from its task, in ONE jq rather than one each:
+  # a row used to launch twelve here, and launches are most of what a local
+  # refresh costs (docs/flow-tui.md "Why it came back"). Split on the unit
+  # separator, which `read` does not fold the way it folds a tab.
+  IFS=$'\x1f' read -r FM_ROW_ID FM_ROW_KIND FM_ROW_MODE FM_ROW_PROJECT FM_ROW_WORKTREE \
+    FM_ROW_WINDOW FM_ROW_ENDPOINT_ALIVE FM_ROW_AGENT_ALIVE backend FM_ROW_PR_URL FM_ROW_META \
+    FM_ROW_HARNESS <<< "$(printf '%s' "$task" | jq -r '[.id, (.kind // ""), (.mode // ""),
+      (.project // ""), (.paths.worktree.path // ""), (.endpoint.target // ""),
+      (if .endpoint.exists then "true" else "false" end), (.endpoint.agent_alive // "not_checked"),
+      (.backend // "tmux"), (.pr.url // ""), (.paths.meta.path // ""), (.harness // "")]
+      | map(tostring) | join("\u001f")')"
   # Whether the captain has taken this worker's window himself, by either of the
   # two routes bin/fm-ack-lib.sh's fm_captain_driven combines: his own
   # state/<id>.monitor-exempt record (`bin/fm-monitor.sh --exempt`, removed by
@@ -967,8 +1172,6 @@ row_common() {  # <task-json>
     FM_ROW_UPSTREAM_ACTION=$(awk -F'\t' 'NR==1 {print $3; exit}' \
       "$STATE_DIR/$FM_ROW_ID.upstream-wait" 2>/dev/null || true)
   fi
-  FM_ROW_WINDOW=$(printf '%s' "$task" | jq -r '.endpoint.target // ""')
-  FM_ROW_ENDPOINT_ALIVE=$(printf '%s' "$task" | jq -r 'if .endpoint.exists then "true" else "false" end')
   # `endpoint.exists` only says a pane is there. The deeper probe asks what is
   # RUNNING in it, which distinguishes a torn-down worker from a live one for
   # about 15ms. fm-fleet-snapshot.sh runs it for secondmates only, so it is
@@ -978,26 +1181,20 @@ row_common() {  # <task-json>
   # a stuck claude is still claude. It upgrades "a pane exists" to "an agent
   # process exists" and nothing further, which is why the renderer treats
   # `unknown` as unknown rather than as alive.
-  FM_ROW_AGENT_ALIVE=$(printf '%s' "$task" | jq -r '.endpoint.agent_alive // "not_checked"')
   if [ "$FM_ROW_AGENT_ALIVE" = "not_checked" ] \
      && [ "$FM_ROW_ENDPOINT_ALIVE" = true ] && [ -n "$FM_ROW_WINDOW" ]; then
-    local backend
-    backend=$(printf '%s' "$task" | jq -r '.backend // "tmux"')
     FM_ROW_AGENT_ALIVE=$(fm_backend_agent_alive "$backend" "$FM_ROW_WINDOW" 2>/dev/null || printf 'unknown')
   fi
-  FM_ROW_PR_URL=$(printf '%s' "$task" | jq -r '.pr.url // ""')
   # The path comes from the fleet document when it carries one, because
   # bin/fm-fleet-snapshot.sh is this view's owner of fleet state and already
   # resolved it; the standard construction is the fallback for a fleet document
   # that predates the field.
-  FM_ROW_META=$(printf '%s' "$task" | jq -r '.paths.meta.path // ""')
   [ -n "$FM_ROW_META" ] || FM_ROW_META="$STATE_DIR/$FM_ROW_ID.meta"
   # Which model and effort the WORKER itself runs on, from the one machine
   # record of it: the fields bin/fm-spawn.sh wrote at dispatch. `default` means
   # the harness picked, which is not a known model, so it is emitted as absent
   # rather than as the word - a dash on screen is honest and "default" is not
   # the name of anything.
-  FM_ROW_HARNESS=$(printf '%s' "$task" | jq -r '.harness // ""')
   [ -n "$FM_ROW_HARNESS" ] || FM_ROW_HARNESS=$(fm_meta_get "$FM_ROW_META" harness)
   FM_ROW_MODEL=$(fm_meta_get "$FM_ROW_META" model)
   [ "$FM_ROW_MODEL" != default ] || FM_ROW_MODEL=
@@ -1008,10 +1205,16 @@ row_common() {  # <task-json>
 agent_json() {  # <task-json>
   local task=$1 id kind mode project worktree window branch endpoint_alive agent_alive pr_url
   local idx run_id run_status run_updated run_created run_number axi rc steps actives ci meta skip_local skip_ci
-  local run_count prev_ended run_head run_worktree run_error default_branch
+  local run_count prev_ended run_head run_worktree run_error default_branch run_inv=
 
   row_common "$task"
   id=$FM_ROW_ID
+  FM_TARGETS_FILE="$ROWS_DIR/targets.$id"
+  # The behind-main read, started now and joined after the GitHub read below,
+  # so its git work hides behind a network wait rather than adding to the row.
+  local stale_file="$ROWS_DIR/stale.$id" stale_pid
+  "$SCRIPT_DIR/fm-stale-base.sh" --records "$id" > "$stale_file" 2>/dev/null &
+  stale_pid=$!
   kind=$FM_ROW_KIND
   mode=$FM_ROW_MODE
   project=$FM_ROW_PROJECT
@@ -1055,20 +1258,56 @@ agent_json() {  # <task-json>
   default_branch=main
   local collect_ok=true collect_reason='' collect_source=axi
 
-  local plan='[]'
+  local plan='[]' history='' granted hist_created hist_status
   idx=$(run_index "$branch")
+  # A LOCAL testing skip, the captain's rule (2026-12-29). Granted after the
+  # branch had already run no-mistakes, its runs are history: ELN's Bureaucrat
+  # was granted one after run #10 and kept drawing run #10, its FAIL and its
+  # restart message. The row then draws the whole pipeline the last run had,
+  # every stage skipped, with none of that run's number, message, times or
+  # results. bin/fm-authority.sh records the grant's time as
+  # local_skip_granted_at: a run created after it is newer than the grant and
+  # drawn as a normal run; with no readable grant time a run still going is
+  # drawn as today and a finished one counts as history. A local-skip task that
+  # never ran no-mistakes draws the short line, building to pre-merge.
+  if [ "$skip_local" = true ]; then
+    if [ -z "$idx" ]; then
+      history=never
+    else
+      hist_status=$(printf '%s' "$idx" | cut -d'|' -f2)
+      hist_created=$(printf '%s' "$idx" | cut -d'|' -f4)
+      granted=$(fm_meta_get "$meta" local_skip_granted_at)
+      case "$granted" in
+        ''|*[!0-9]*)
+          case $hist_status in completed|failed|cancelled) history=$(printf '%s' "$idx" | cut -d'|' -f1) ;; esac ;;
+        *)
+          case "$hist_created" in
+            ''|*[!0-9]*) ;;
+            *) [ "$granted" -le "$hist_created" ] || history=$(printf '%s' "$idx" | cut -d'|' -f1) ;;
+          esac ;;
+      esac
+      [ -z "$history" ] || idx=
+    fi
+  fi
   if [ -z "$idx" ]; then
     collect_reason='no pipeline run for this branch'
     # What this row will run, only where history speaks for it: this row's
     # repository under the build installed now. Empty otherwise, and the viewer
     # then draws only the stages every task has.
-    plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .)
+    case "$history" in
+      '') plan=$(fm_nm_db_plan "$NM_DB" "$project" "${NM_BUILD:-}" 2>/dev/null | jq -R . | jq -sc .) ;;
+      never) ;;
+      *)
+        collect_reason="the local testing skip was granted after this branch's last pipeline run"
+        plan=$(sqlite3 "file:$NM_DB?mode=ro" "SELECT step_name FROM step_results WHERE run_id = '$history' ORDER BY step_order;" \
+          2>/dev/null | jq -R . | jq -sc .) ;;
+    esac
     [ -n "$plan" ] || plan='[]'
   else
     # The error text is the last field on purpose: `read` hands the remainder
     # of the line to the last name, so a separator inside the text stays in it.
     IFS='|' read -r run_id run_status run_updated run_created run_count \
-      prev_ended run_head run_worktree default_branch run_error <<<"$idx"
+      prev_ended run_head run_worktree default_branch run_inv run_error <<<"$idx"
     # Never 0: a branch with a run always has at least one, so a zero here would
     # mean the read went wrong, and blank is the honest answer for that.
     case ${run_count:-} in
@@ -1332,6 +1571,13 @@ agent_json() {  # <task-json>
     actives='[]'
   fi
 
+  # A live no-mistakes run brings main in itself, through its own rebase step,
+  # so the catch-up read below is not asked of it.
+  local run_present_live=0
+  if [ -n "$run_id" ]; then
+    case $run_status in completed|failed|cancelled) ;; *) run_present_live=1 ;; esac
+  fi
+
   ci=$(ci_unread "skipped")
   if [ "$WANT_CI" = 1 ] && [ -n "$pr_url" ]; then
     if [ -n "$ci_pre" ]; then ci=$ci_pre; else ci=$(ci_json "$pr_url" "$id" "$meta"); fi
@@ -1355,6 +1601,17 @@ agent_json() {  # <task-json>
     fi
     ci=$(printf '%s' "$ci" | jq -c --argjson s "$sup" '.superseded = $s')
   fi
+
+  # The run's own agents, by step: `{<step>: {model, mode, effort}}`, each null
+  # where the records name none.
+  local invocations
+  invocations=$(printf '%s' "$run_inv" | jq -Rc 'split(";") | map(select(. != "") | split("=")
+    | {key: .[0], value: ([.[1], .[2], .[3]] | map(if (. // "") == "" then null else . end)
+        | {model: .[0], mode: .[1], effort: .[2]})}) | from_entries')
+  [ -n "$invocations" ] || invocations='{}'
+  local stale_ok=true catch_up
+  wait "$stale_pid" || stale_ok=false
+  catch_up=$(catch_up_json "$stale_ok" "$stale_file" "$id" "$worktree" "$pr_url" "$run_present_live" "$ci")
 
   # The number the view labels the PR with comes from the same parser the CI
   # read used, so a link one of them refuses cannot be numbered by the other.
@@ -1407,10 +1664,14 @@ agent_json() {  # <task-json>
     --argjson actives "$actives" \
     --argjson plan "$plan" \
     --argjson ci "$ci" \
+    --argjson catch_up "$catch_up" \
+    --argjson stage_agents "$invocations" \
     '{
       id:$id, branch:$branch, project:$project, worktree:$worktree,
       window:$window, kind:$kind, mode:$mode,
       pipeline:true,
+      catch_up:$catch_up,
+      stage_agents:$stage_agents,
       state:null,
       run_number:$run_number,
       endpoint_alive:$endpoint_alive,
@@ -1668,6 +1929,14 @@ wait
   printf ']'
 } > "$AGENTS_FILE"
 
+# What GitHub is to be asked, gathered from every row and de-duplicated: a PR
+# two rows name is one question.
+TARGETS_FILE="$ROWS_DIR/github-targets.json"
+cat "$ROWS_DIR"/targets.* 2>/dev/null | sort -u | jq -R -s '
+  split("\n") | map(select(. != "") | split("\t"))
+  | { prs: map(select(.[0] == "pr") | {key: .[1], owner: .[2], repo: .[3], number: (.[4] | tonumber)}),
+      heads: map(select(.[0] == "head") | {key: .[1], owner: .[2], repo: .[3], branch: .[4]}) }' > "$TARGETS_FILE"
+
 # The agents array is passed by FILE, never as an argv string. fm-fleet-snapshot.sh
 # passes its whole document through a single --argjson argument, so it stops
 # working entirely once the fleet outgrows ARG_MAX; this script must not inherit
@@ -1678,11 +1947,13 @@ jq -n \
   --arg fm_home "$FM_HOME" \
   --argjson omitted "$OMITTED" \
   --slurpfile agents "$AGENTS_FILE" \
+  --slurpfile targets "$TARGETS_FILE" \
   '{
     schema:"fm-flow-snapshot.v2",
     generated:$generated,
     generated_epoch:$generated_epoch,
     fm_home:$fm_home,
     agents:($agents[0] // []),
-    omitted:$omitted
+    omitted:$omitted,
+    github_targets:($targets[0] // {prs:[], heads:[]})
   }'
