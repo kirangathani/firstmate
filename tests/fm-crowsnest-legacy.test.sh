@@ -46,6 +46,7 @@ fm_crowsnest_migrate_colours "$D"
 pass "the saved bar colours are copied once to the new name, and an old and a new view never overwrite each other"
 
 # Old settings count where the new name is not set; the new name wins.
+# shellcheck disable=SC2016  # the inner shell expands them, not this one
 got=$(env -u FM_CROWSNEST_X FM_FLOW_X=old bash -c '. "$1"; fm_crowsnest_legacy_env; printf %s "$FM_CROWSNEST_X"' _ "$ROOT/bin/fm-crowsnest-legacy-lib.sh")
 [ "$got" = old ] || fail "an old setting was not taken: $got"
 got=$(FM_FLOW_X=old FM_CROWSNEST_X=new bash -c '. "$1"; fm_crowsnest_legacy_env; printf %s "$FM_CROWSNEST_X"' _ "$ROOT/bin/fm-crowsnest-legacy-lib.sh")
