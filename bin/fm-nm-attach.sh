@@ -189,6 +189,14 @@
 # scored without the captain's decisions is the failure the decision record
 # exists to stop. A task with no decisions sends an empty file, meaning none yet.
 #
+# EVERY RETURN SAVES WHAT THE INTENT STEP FOUND. Before the status line is
+# appended, the hold runs `bin/fm-nm-decision.sh import`, which appends the
+# captain's decisions the Intent step found in the conversation to the record,
+# once each, so the next run is handed them as the caller's own. On its way out,
+# after its marker, it also retries a decision change still marked unsent
+# (`sync`), which may reopen a finished run and attach to it. Both are best
+# effort: neither can cost the notification, and that script's header owns them.
+#
 # THE INTENT TRAVELS ON ARGV, and that is bounded on purpose. The follower is
 # this same script re-executed, and the intent is handed to it as one argument,
 # so it is subject to the kernel's per-argument limit (MAX_ARG_STRLEN, 131072
@@ -308,6 +316,12 @@ if [ "$1" = --follow-internal ]; then
     # its next attach, so releasing the marker before the wake means the wake is
     # never observable while a stale marker still blocks acting on it.
     unlink "$MARKER" 2>/dev/null || true
+    # A decision change that never reached the reviewer - the daemon was down,
+    # or the recorder died between its write and its hand-off - is retried here,
+    # after the marker, so a reopened run can be attached again.
+    if [ -e "${FM_DATA_OVERRIDE:-$FM_HOME/data}/$ID/decisions.unsent" ]; then
+      FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-nm-decision.sh" sync "$ID" </dev/null || true
+    fi
     if [ "$CLASSIFIED" != 1 ]; then
       fallback="$(stamp)blocked [key=nm-run]: the background attach for $ID stopped before it could report what the run did; read the attach log"
       printf '%s\n' "$fallback" >> "$STATUS_FILE"
@@ -378,6 +392,11 @@ if [ "$1" = --follow-internal ]; then
   observation=$(awk -v task="$ID" -v drive_rc="$ATTACH_RC" -v status_rc="$STATUS_RC" -v launch_head="$LAUNCH_HEAD" \
     -f "$SCRIPT_DIR/fm-nm-attach-result.awk" "$CAPTURE/drive.stdout" "$CAPTURE/status.stdout")
   { read -r event run value detail; IFS= read -r refusal || true; IFS= read -r next_cmd || true; } <<< "$observation"
+  # Save what the Intent step found in the conversation before the line that
+  # wakes anyone, so whoever acts on this return reads a record that holds it.
+  # A failed query loses nothing: the next return asks again.
+  say '--- decisions found in the conversation ---'
+  FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-nm-decision.sh" import "$ID" </dev/null || true
   owned=
   case "$event" in
     gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout") ;;
@@ -792,6 +811,8 @@ fi
 # worker's shell would take it too. A worker's turn ending sends no such signal,
 # so the ordinary case is unaffected; this is stated rather than engineered
 # around because the fleet this defends runs on Linux.
+# The detached half writes the decisions record, so it needs this home.
+export FM_HOME
 if command -v setsid >/dev/null 2>&1; then
   setsid "$0" --follow-internal "$ID" "$STATE" "$MARKER" "$WAIT" "$RESPOND" "$CAPTURE" \
     "${INTENT:-}" "$@" </dev/null >>"$LOG" 2>&1 &
