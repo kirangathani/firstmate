@@ -310,7 +310,7 @@ pass "every timing row on screen belongs to an agent row on screen"
 
 out=$(setsid node "$TUI" --watch --cols 130 --rows 24 --tick 0 <<<"$BIG" 2>"$TMP_ROOT/watch.err"); rc=$?
 expect_code 0 $rc "a --watch run with no controlling terminal must exit 0"
-assert_contains "$out" "fleet pipeline" "the non-interactive fallback emitted no frame"
+assert_contains "$out" "crowsnest" "the non-interactive fallback emitted no frame"
 assert_contains "$(cat "$TMP_ROOT/watch.err")" "one frame" "the fallback did not say why it is not watching"
 printf '%s' "$out" | grep -q $'\x1b\[?1049h' &&
   fail "the non-interactive fallback entered the alternate screen"
