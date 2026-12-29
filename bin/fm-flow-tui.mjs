@@ -1717,6 +1717,56 @@ export function underLine(shown, lay, shape, row) {
 }
 const visibleLen = (s) => s.replace(ANSI, "").length;
 
+// --- Docs and the PR text at the same time --------------------------------------
+//
+// The captain's approved design (2026-12-29: "just a line in between and band
+// running around both"): no-mistakes asks the crewmate for the PR text when
+// Docs starts, and the crewmate writes it while Docs runs. The start and the
+// finish come from no-mistakes' own record (`pr_text`, the collector's read of
+// its run_pr_texts table), never from a log. A text reused from an earlier run
+// counts as accepted from the start. No record means today's drawing.
+//   1. Docs running, text being written: the band runs round both boxes, and
+//      push+PR says how long since the text was asked for, `writing text`.
+//   2. Text accepted, Docs running: only Docs has the band; push+PR says
+//      `text ready`.
+//   3. Docs finished: push+PR is drawn as any stage is.
+//   4. While 1 or 2 holds, the arrow from Docs to push+PR is a plain line.
+//   5. Docs finished, text still missing: push+PR has the band and says
+//      `writing text`.
+// `writing` or `ready`, or null when there is no record to go by.
+export function prTextState(agent) {
+  const t = agent?.pr_text;
+  if (!t || typeof t.requested_at !== "number") return null;
+  return t.accepted_at || t.reused_from ? "ready" : "writing";
+}
+const PR_TEXT_LIVE = new Set(["live"]);
+// The push+PR cell for a text being written or ready while the pipeline's own
+// push and PR have not finished; null where the design leaves the cell as is.
+function prTextCell(agent, spec, docsState, prCell, anim) {
+  const pt = prTextState(agent);
+  if (!pt || ["done", "failed", "stopped", "skipped", "unknown"].includes(prCell.state)) return null;
+  const docsRunning = PR_TEXT_LIVE.has(docsState);
+  if (!docsRunning && !(docsState === "done" && pt === "writing")) return null;
+  const who = { ...stageWho(agent, spec, "live"), who: "crewmate" };
+  if (pt === "ready") {
+    const b = box(spec.label, "pending", W, { timer: "text ready", ...underRows(who) });
+    return { ...b, state: "pending", doer: "crewmate", timer: white(b.timer), plainBefore: true };
+  }
+  const now = agent.collection?.epoch;
+  const since = typeof now === "number" ? dur(Math.max(0, now - agent.pr_text.requested_at) * 1000) : "";
+  const tone = roleTone("live", "crewmate");
+  const b = box(spec.label, "live", W, { timer: since, timer2: "writing text", ...underRows(who), anim, tone });
+  const paint = tone?.paint ?? PAINT.live;
+  return {
+    ...b, state: "live", doer: "crewmate",
+    timer: since ? paint(b.timer) : b.timer,
+    // `writing text` is one column wider than the cell's own field, so it is
+    // laid out with the gutter after the box, which no timer row uses.
+    timer2: "", timer2Wide: [b.timer2 && "writing text", paint],
+    plainBefore: docsRunning,
+  };
+}
+
 // The cell a catching-up branch's band runs around: the first stage that has
 // not finished, which is GITHUB CI once its checks are for the old version.
 const catchUpAt = (cells) => cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
@@ -1752,6 +1802,19 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
   // The purple band goes round the stage the branch is at: the first stage
   // that has not finished, which is GITHUB CI once its checks are marked as
   // being for the old version.
+  // Docs and the PR text at the same time (prTextCell above).
+  {
+    const d = specs.findIndex((s) => s.key === "document");
+    const p = specs.findIndex((s) => s.key === "pr");
+    if (d >= 0 && p >= 0) {
+      const c = prTextCell(agent, specs[p], cells[d].state, cells[p], anim);
+      if (c) {
+        // The plain line joins the two only where they sit side by side.
+        if (p !== d + 1) c.plainBefore = false;
+        cells[p] = c;
+      }
+    }
+  }
   // In `by-role` the band takes the colour of the box it runs around.
   if (catchUpBand(agent)) {
     const at = catchUpAt(cells);
@@ -1764,31 +1827,38 @@ function agentBlock(agent, n, selected, cell, anim, lay, openHint, gh = null) {
   if (selected && cell >= 0 && cell < cells.length) {
     const c = cells[cell];
     const mark = (s) => `${ESC}7m${s.replace(ANSI, "")}${R}`;
-    cells[cell] = {
-      top: mark(c.top), mid: mark(c.mid), bot: mark(c.bot),
-      timer: c.timer, timer2: c.timer2, who: c.who, model: c.model, effort: c.effort,
-    };
+    cells[cell] = { ...c, top: mark(c.top), mid: mark(c.mid), bot: mark(c.bot) };
   }
 
   const shown = cells.slice(lay.first, lay.first + lay.count);
   const top = [], mid = [], bot = [], tim = [], tim2 = [];
+  let wideTaken = false;
   shown.forEach((c, i) => {
     const idx = lay.first + i;
     if (i > 0) {
       const g = gutterWidth(idx, lay.gap, shape);
       const blank = " ".repeat(g);
       top.push(blank);
-      mid.push(dim("─".repeat(Math.max(0, g - 1)) + "→"));
+      mid.push(dim(c.plainBefore ? "─".repeat(g) : "─".repeat(Math.max(0, g - 1)) + "→"));
       // The one labelled gutter. It rides the row UNDER the arrow so it reads
       // as belonging to the connector rather than to either box, and it is
       // drawn on every frame a PR cell is on: a task with no PR gets a dash,
       // because not evaluated and absent are different answers and a blank
       // says neither.
       bot.push(idx === shape.prConnector ? dim(pad(prLabel(agent), g)) : blank);
-      tim.push(blank); tim2.push(blank);
+      tim.push(blank);
+      // A wide second timer line from the cell before takes this gutter.
+      if (!wideTaken) tim2.push(blank);
+      wideTaken = false;
     }
     top.push(c.top); mid.push(c.mid); bot.push(c.bot);
-    tim.push(c.timer); tim2.push(c.timer2);
+    tim.push(c.timer);
+    if (c.timer2Wide?.[0]) {
+      const next = i + 1 < shown.length ? gutterWidth(idx + 1, lay.gap, shape) : 0;
+      const w = shape.widths[idx] + next;
+      tim2.push(c.timer2Wide[1](padLeft(c.timer2Wide[0], w)));
+      wideTaken = next > 0;
+    } else tim2.push(c.timer2);
 
   });
 
@@ -2249,9 +2319,12 @@ function sectionLabel(agents, i, width, colours = {}) {
 // theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
 // colour where the terminal announces it (COLORTERM) and otherwise the nearest
 // 256-colour value, 103 (#8787af).
+// `orange` is the captain's addition of the same day, the orange of his Claude
+// Code input border, measured exactly #D78787: 256-colour 174, so it needs no
+// truecolor.
 const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
-  ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
+  ["red", "31"], ["orange", "38;5;174"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
   ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
