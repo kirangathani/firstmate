@@ -196,11 +196,12 @@ It is the captain's standing instruction that a PR going green on work they alre
 It is absent by default, and absent means today's behaviour: a green PR waits to be mentioned.
 
 Present, it changes exactly one thing.
-The watcher's existing merge poll (`bin/fm-pr-poll.sh`, armed per task by `bin/fm-pr-check.sh`) already wakes firstmate when a PR is merged; with this file present it also wakes firstmate when an open PR has gone green, and firstmate then runs `bin/fm-merge-green.sh`.
+The watcher's existing merge poll (`bin/fm-pr-polls.sh`, one poll for every recorded PR, which reads the shared answer of `bin/fm-pr-facts.sh` and reports each fact once) already wakes firstmate when a PR is merged; with this file present it also wakes firstmate when an open PR has gone green, and firstmate then runs `bin/fm-merge-green.sh`.
 
 The poll never merges anything and never decides what green means.
 It reads greenness from `bin/fm-pr-green.sh`, the same owner a ship worker reports its own green from, so it cannot wake firstmate on a definition the merge gate would then refuse; and the merge itself still goes through `bin/fm-pr-merge.sh` and every gate in its header, including the attribution, merge-resolution, up-to-date, kept-tests, and checks-green gates.
 It also stays silent while the task's own last status event says the worker is still working, because a worker mid-run can have a head GitHub already calls green, and `bin/fm-pr-poll.sh`'s header owns that rule.
+A green PR held, refused, or waiting behind another branch is reported once rather than on every poll, and `bin/fm-pr-polls.sh`'s header owns what makes it worth reporting again.
 So this file buys one thing only: firstmate is told, rather than asked.
 It does not make several green PRs of one project land at once: `bin/fm-merge-green.sh` lands them one at a time, oldest dispatch first, and steers only the branch next to land when main has moved, which its header owns.
 It grants no authority over destructive, irreversible, or security-sensitive choices, and it does not weaken a single gate.
@@ -209,8 +210,11 @@ Create it with `touch "$FM_HOME/config/merge-green"` and remove the file to revo
 The rule is read fresh on every poll, so both take effect immediately.
 It is a per-home file and is not inherited by secondmate homes.
 
-Changing `bin/fm-pr-poll.sh` changes the bytes every armed `state/<id>.check.sh` is compared against, so already-armed polls stop validating until `bin/fm-pr-check-migrate.sh` rebuilds them, which `bin/fm-bootstrap.sh` runs at the next session start.
-That is the designed self-healing path for a poll-template change, not a fault, and it reports `PR_CHECK_MIGRATION: canonical polls rebuilt and armed`.
+A home without node or jq has no shared answer to read, so there the watcher runs `bin/fm-pr-poll.sh` for each armed task instead, which asks GitHub itself and repeats its report on every poll.
+
+Changing `bin/fm-pr-polls.sh` needs no re-arming, because nothing per task is compared with it.
+Changing `bin/fm-pr-poll.sh` changes the bytes every armed `state/<id>.check.sh` is compared against, so the watcher publishes an armed poll again from the new script on its next check, and only when that poll still matches the record made when it was armed (`fm_pr_poll_rearm_outdated` in `bin/fm-pr-lib.sh`).
+A watcher that starts after the change rebuilds them through `bin/fm-pr-check-migrate.sh` instead, which reports `PR_CHECK_MIGRATION: canonical polls rebuilt and armed`.
 
 ## Release-failure watch (data/release-workflows/<project>)
 

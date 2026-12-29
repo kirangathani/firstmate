@@ -118,6 +118,17 @@
 #   fm-stale-base.sh --ack <task-id> [<id>...]   silence those findings at the current base
 #   fm-stale-base.sh --ack-all                   silence every current finding
 #   fm-stale-base.sh --records [<task-id>...]    machine records for the fleet view
+#   fm-stale-base.sh --queue <task-id>...        each task's place in the landing queue
+#
+# --queue prints `<task-id><TAB><place><TAB><detail>` for each named task that
+# is in its project's landing queue, for bin/fm-pr-polls.sh, and always exits 0:
+#   next       it is the head of the queue
+#   parked     detail is the task at the head, which it waits behind
+#   sidelined  it would be the head but is never next; detail says why
+# A task the queue does not hold (no branch pushed, captain-driven, or not
+# determinable) prints nothing. Unlike a report it asks whether a task is
+# sidelined even when nothing is behind, and only from the front of the queue up
+# to its head, so a held task that is level cannot hide the ones after it.
 #
 # --records prints one tab-separated line per ship task this sweep can place,
 # for bin/fm-crowsnest-snapshot.sh, which draws "behind main" from it rather than
@@ -175,6 +186,7 @@ usage() {
 usage: fm-stale-base.sh [--project <dir>] [--all]
        fm-stale-base.sh --ack <task-id> [<task-id>...]
        fm-stale-base.sh --ack-all
+       fm-stale-base.sh --queue <task-id> [<task-id>...]
 EOF
 }
 
@@ -182,6 +194,7 @@ ONLY_PROJECT=
 SHOW_ACKED=0
 RECORDS_MODE=0
 ONLY_IDS=
+QUEUE_IDS=
 MODE=report
 ACK_IDS=
 
@@ -205,6 +218,17 @@ while [ "$#" -gt 0 ]; do
       done
       ;;
     --ack-all) MODE=ack-all; shift ;;
+    --queue)
+      MODE=queue
+      shift
+      [ "$#" -ge 1 ] || { usage; exit 2; }
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -*) break ;;
+          *) QUEUE_IDS="$QUEUE_IDS $1"; shift ;;
+        esac
+      done
+      ;;
     --ack)
       MODE=ack
       shift
@@ -602,6 +626,43 @@ sidelined() {  # <task-id>
   SIDELINED_WHY="it has no live worker"
 }
 
+# Every branch in a queue, one `<project><TAB><queue-key><TAB><task-id><TAB>
+# <behind|level>` line each, projects together and each in landing order.
+queue_rows() {
+  local q_status q_id q_proj
+  while IFS=$TAB read -r q_status q_id _ q_proj _; do
+    case "$q_status" in behind|level) ;; *) continue ;; esac
+    printf '%s\t%s\t%s\t%s\n' "$q_proj" "$(fm_landing_queue_key "$STATE" "$q_id")" "$q_id" "$q_status"
+  done <<< "$RECORDS" | sort -t"$TAB" -k1,1 -k2,2 -k3,3
+}
+
+if [ "$MODE" = queue ]; then
+  ROWS=$(queue_rows)
+  # Only a project holding a task that was asked about is worth a probe.
+  ASKED_PROJECTS=$(printf '%s\n' "$ROWS" | awk -F'\t' -v ids="$QUEUE_IDS " \
+    'index(ids, " " $3 " ") && !seen[$1]++ { print $1 }')
+  cur=$NO_PROJECT_YET
+  head_id=
+  while IFS=$TAB read -r q_proj _ q_id _; do
+    [ -n "$q_id" ] || continue
+    printf '%s\n' "$ASKED_PROJECTS" | grep -qxF -- "$q_proj" || continue
+    if [ "$q_proj" != "$cur" ]; then
+      cur=$q_proj
+      head_id=
+    fi
+    if [ -n "$head_id" ]; then
+      place="parked$TAB$head_id"
+    elif sidelined "$q_id"; then
+      place="sidelined$TAB$SIDELINED_WHY"
+    else
+      head_id=$q_id
+      place="next$TAB-"
+    fi
+    case "$QUEUE_IDS " in *" $q_id "*) printf '%s\t%s\n' "$q_id" "$place" ;; esac
+  done <<< "$ROWS"
+  exit 0
+fi
+
 # One `<task-id><TAB><why>` line per sidelined task, read only when a branch is
 # behind, since only then does the queue decide anything.
 SIDELINED=
@@ -621,12 +682,10 @@ sidelined_why() {  # <task-id> -> the reason, or nothing
 # One `<project><TAB><task-id><TAB><behind|level>` line per project that has a
 # branch in the queue, naming that project's head and what state it is in.
 QUEUE_HEADS=$(
-  while IFS=$TAB read -r q_status q_id _q_key q_proj _q_rest; do
-    case "$q_status" in behind|level) ;; *) continue ;; esac
+  queue_rows | while IFS=$TAB read -r q_proj q_key q_id q_status; do
     [ -z "$(sidelined_why "$q_id")" ] || continue
-    printf '%s\t%s\t%s\t%s\n' "$q_proj" "$(fm_landing_queue_key "$STATE" "$q_id")" "$q_id" "$q_status"
-  done <<< "$RECORDS" | sort -t"$TAB" -k1,1 -k2,2 -k3,3 \
-    | awk -F'\t' '!seen[$1]++ { print $1 "\t" $3 "\t" $4 }'
+    printf '%s\t%s\t%s\t%s\n' "$q_proj" "$q_key" "$q_id" "$q_status"
+  done | awk -F'\t' '!seen[$1]++ { print $1 "\t" $3 "\t" $4 }'
 )
 
 head_of_project() {  # <project> -> "<task-id><TAB><behind|level>"

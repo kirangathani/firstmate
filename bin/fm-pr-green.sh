@@ -105,7 +105,13 @@
 # the rollup and the SHA describe different commits, which is exactly the
 # false-green this command exists to prevent, so that is not green either.
 #
-# Usage: fm-pr-green.sh <task-id> [<pr-url>]
+# Usage: fm-pr-green.sh [--answer <file>] <task-id> [<pr-url>]
+#   --answer judges one PR from an answer somebody already read, an object in
+#   the shape `gh pr view --json headRefOid,statusCheckRollup` prints, and asks
+#   GitHub nothing. bin/fm-pr-polls.sh uses it with the shared reader's answer,
+#   so its green and this command's are one definition. Rules 2 and 3 above need
+#   a further GitHub read and are skipped; they only name a red, never change
+#   whether a PR is green.
 #   The PR URL wins when given, which is the worker's case: at the moment a
 #   worker polls, the pipeline has opened the PR but firstmate has not yet
 #   recorded it. With no URL the task's recorded pr= is used, which is
@@ -130,8 +136,14 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-attestation-lib.sh
 . "$SCRIPT_DIR/fm-attestation-lib.sh"
 
+ANSWER=
+if [ "${1-}" = --answer ]; then
+  ANSWER=${2-}
+  [ -f "$ANSWER" ] || { echo "error: --answer names no readable file" >&2; exit 2; }
+  shift 2
+fi
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-  echo "usage: fm-pr-green.sh <task-id> [<pr-url>]" >&2
+  echo "usage: fm-pr-green.sh [--answer <file>] <task-id> [<pr-url>]" >&2
   exit 2
 fi
 ID=$1
@@ -158,7 +170,7 @@ else
 fi
 URL=$FM_PR_URL
 
-if ! command -v gh >/dev/null 2>&1; then
+if [ -z "$ANSWER" ] && ! command -v gh >/dev/null 2>&1; then
   echo "error: gh is not installed, so the PR's checks cannot be read" >&2
   exit 1
 fi
@@ -171,6 +183,12 @@ ERR="$WORK/gh.err"
 # worker calls this on a loop and a hung read would wedge it.
 head_read() {
   local sha
+  if [ -n "$ANSWER" ]; then
+    sha=$(jq -r '.headRefOid // ""' "$ANSWER" 2> "$ERR") || return 1
+    fm_pr_head_valid "$sha" || return 1
+    printf '%s' "$sha"
+    return 0
+  fi
   sha=$(fm_pr_bounded gh pr view "$URL" --json headRefOid -q .headRefOid 2> "$ERR") || return 1
   fm_pr_head_valid "$sha" || return 1
   printf '%s' "$sha"
@@ -183,7 +201,11 @@ if ! HEAD_BEFORE=$(head_read); then
 fi
 
 set +e
-fm_pr_rollup_read "$URL" "$ERR"
+if [ -n "$ANSWER" ]; then
+  FM_PR_ROLLUP_TSV=$(jq -r "$FM_PR_ROLLUP_JQ" "$ANSWER" 2> "$ERR")
+else
+  fm_pr_rollup_read "$URL" "$ERR"
+fi
 rollup_rc=$?
 set -e
 if [ "$rollup_rc" -ne 0 ]; then
@@ -192,7 +214,10 @@ if [ "$rollup_rc" -ne 0 ]; then
   exit 1
 fi
 
-if ! HEAD_AFTER=$(head_read); then
+# One answer already describes one instant, so only a live read is repeated.
+if [ -n "$ANSWER" ]; then
+  HEAD_AFTER=$HEAD_BEFORE
+elif ! HEAD_AFTER=$(head_read); then
   cat "$ERR" >&2
   echo "error: could not re-read the PR's head commit (see above); not green" >&2
   exit 1
@@ -279,7 +304,7 @@ INFRA_JQ='
   else empty end
 | @tsv
 '
-if ! fm_pr_bounded gh api --paginate \
+if [ -z "$ANSWER" ] && ! fm_pr_bounded gh api --paginate \
     "repos/$FM_PR_OWNER/$FM_PR_REPO/commits/$HEAD_BEFORE/check-runs?per_page=100" \
     --jq "$INFRA_JQ" > "$INFRA_HINTS" 2> "$ERR"; then
   # Said out loud rather than swallowed: the verdict below is unaffected, but a

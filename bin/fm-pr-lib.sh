@@ -887,8 +887,33 @@ fm_pr_poll_publish_prepared() {
   fi
 }
 
+# Three questions about one armed poll, strictest last to be answered:
+#   fm_pr_poll_artifacts_bound    are the check, its sidecar, its registration
+#                                 and the task record private, ordinary files
+#                                 that still agree with each other and with the
+#                                 bytes and inodes recorded when it was armed?
+#   fm_pr_poll_artifacts_valid    ... and is the check byte-for-byte TODAY's
+#                                 bin/fm-pr-poll.sh? Only this one authenticates.
+#   fm_pr_poll_rearm_outdated     bound but not valid means an update replaced
+#                                 the template after arming: publish the poll
+#                                 again from its validated data and today's
+#                                 template. The old bytes are never run and never
+#                                 accepted; anything not bound stays rejected.
 fm_pr_poll_artifacts_valid() {
-  local state=$1 id=$2 template=$3 state_device check data registration meta data_hash template_hash data_identity check_identity
+  fm_pr_poll_artifacts_bound "$1" "$2" && cmp -s "$3" "$1/$2.check.sh"
+}
+
+fm_pr_poll_rearm_outdated() {  # <state-dir> <id> <template>
+  local state=$1 id=$2 template=$3
+  fm_pr_poll_artifacts_bound "$state" "$id" || return 1
+  ! cmp -s "$template" "$state/$id.check.sh" || return 0
+  fm_pr_poll_prepare "$state" "$id" "$FM_PR_DATA_URL" "$FM_PR_DATA_OWNER" \
+    "$FM_PR_DATA_REPO" "$FM_PR_DATA_NUMBER" "$template" || return 1
+  fm_pr_poll_publish_prepared || { fm_pr_poll_cleanup; return 1; }
+}
+
+fm_pr_poll_artifacts_bound() {
+  local state=$1 id=$2 state_device check data registration meta data_hash template_hash data_identity check_identity
   fm_pr_task_id_valid "$id" || return 1
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
   state_device=$(fm_pr_file_device "$state") || return 1
@@ -901,7 +926,6 @@ fm_pr_poll_artifacts_valid() {
   fm_pr_private_file_valid "$registration" 600 "$state_device" || return 1
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
   [ "$(fm_pr_file_link_count "$meta")" = 1 ] || return 1
-  cmp -s "$template" "$check" || return 1
   fm_pr_poll_data_parse "$data" || return 1
   data_hash=$(fm_pr_sha256 "$data") || return 1
   template_hash=$(fm_pr_sha256 "$check") || return 1

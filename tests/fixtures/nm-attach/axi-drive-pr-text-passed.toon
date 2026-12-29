@@ -1,0 +1,51 @@
+run:
+  id: "01MB06A14EJMCHYEYTCXB15J5F"
+  branch: fm/eln-drop-variables-w7
+  status: completed
+  head: 32da724c
+  head_sha: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+  resume: "full review: no head a review passed in this repository is an ancestor of this head"
+  verification_plan: none
+  pr: "http://gitea.example.com/owner/repo/pulls/99"
+  findings: none
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,6
+    rebase,completed,0,89
+    lint,skipped,0,11
+    test,skipped,0,10
+    review,completed,0,109
+    screenshots,skipped,0,10
+    document,completed,0,3108
+    push,completed,0,145
+    pr,completed,0,64
+    ci,completed,0,40
+branch_sync:
+  state: merged_remote_retained
+  changed: false
+  local:
+    branch: fm/eln-drop-variables-w7
+    head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    clean: true
+  pipeline:
+    run: "01MB06A14EJMCHYEYTCXB15J5F"
+    status: completed
+    phase: ""
+    submitted_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    current_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    pushed_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    pushed_at: 1798524179
+    push_generation: 1
+  target:
+    kind: upstream
+    remote: origin
+    url: "https://gitea.example.com/owner/repo.git"
+    ref: refs/heads/fm/eln-drop-variables-w7
+  remote:
+    observed_head: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+    freshness: pipeline_push
+    observed_at: 1798524179
+  relation: unknown
+  safety: blocked_merged
+  pr_state: merged
+outcome: passed
+help[4]: "Open the PR: http://gitea.example.com/owner/repo/pulls/99","Summarize this pipeline run for the user in a concise, easily readable format: what was validated and what was found.","Commit follow-up work on top of the existing branch so every pipeline commit (the Document step's edits) remains present: run `no-mistakes axi sync` first to take them. Never abort-and-restart, reset, or replace the branch in a way that drops them.","Before a post-pipeline local commit or fresh run, follow the exact structured `branch_sync.next_action.command`. A `sync` action may be a strict fast-forward or a content-equivalent diverged advance that anchors the pre-sync head before moving the branch with reset semantics. A `recover_custody` action may be ordinary `no-mistakes axi sync --recover` when unpublished pipeline commits are preserved in the local gate, or exact `no-mistakes axi sync --recover --keep-local` when a bound archive preserves a divergent later head while custody returns at the reported required head, or when that preserved head is unavailable and you are explicitly discarding the missing commits; never substitute one recovery command for the other. A `recover_remote_rewritten` action is exact `no-mistakes axi sync --recover` after a terminal run whose push target was force-rewritten outside the pipeline: it anchors the superseded pipeline head and rebinds only the recorded push binding to the re-verified live head, and refuses anything it cannot verify. An `adopt_published` action is exact `no-mistakes axi sync --adopt-published`: it verifies the configured push target already has the exact rebased local head, then updates only the stale gate lane. A `user_owned` state means cancellation released the branch before changing the submitted head: the exact branch and head are yours, immediately usable, and no sync action is needed. Process blocked or pipeline-owned states instead of improvising reset, stash, merge, rebase, force, or branch replacement."

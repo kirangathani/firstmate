@@ -1,0 +1,2 @@
+error: active run 01MB068YM4B51D6AMKR1BJWDP3 already has --pr-text-author agent; it cannot change to coding-agent on attach
+help[1]: "Omit --pr-text-author to reattach, or abort the active run before starting a new one"
