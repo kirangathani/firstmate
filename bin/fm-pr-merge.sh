@@ -537,6 +537,14 @@
 #     the local run, exactly as before. A failed check therefore keeps the
 #     base-re-verification exemption above working: the local run reads the
 #     captain's supersession records and decides.
+#   - It is not asked when the PR changes what that job runs from the PR's own
+#     tree, since a pull_request run executes the PR's copies and an edited
+#     check could pass itself: the workflow file, or any bin/ script its run
+#     steps name or those scripts source or execute, derived from the head's
+#     tree at merge time by reverify_job_files_changed. Only the supersession
+#     verifier comes from the base's checkout, so it is not in that set.
+#     Measured 2026-12-29: that set is 26 scripts, fm-assert-tests-kept.sh and
+#     fm-reverify-base.sh among them.
 #   - It is not asked when the local run would re-run every base test file (an
 #     unsigned ci_skip, or a no-pr-ci project), because the check's own verdict
 #     leans on the branch's green suite exactly as that skip does.
