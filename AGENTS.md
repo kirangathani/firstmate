@@ -134,6 +134,7 @@ state/               volatile runtime signals; gitignored
   .hash-* .count-* .stale-* .stale-since-* .paused-* .wedge-escalations-* .seen-* .hb-surfaced-* .last-* .heartbeat-streak   watcher internals; never touch
   .watch-triage.log  watcher's absorbed-wake debug log (size-capped); never relied on, safe to delete
   .watch-arm.log     the handover lines a dormant arm does not print, so a pool wake costs exactly one notification (size-capped, diagnostic only, safe to delete); docs/watcher-continuity.md owns the contract
+  .pr-facts.json .pr-facts.lock .pr-facts.targets.<pid>  the one shared GitHub answer about this home's PRs, its round lock, and live callers' extra questions; bin/fm-pr-facts.sh is the only way to read or refresh it, and bin/fm-pr-facts.mjs owns the format
   .last-watcher-beat watcher liveness beacon, touched every poll (including while absorbing benign wakes); guard scripts read it
   .latency-last .latency-turn  last harness hook event and last turn end, in epoch ms, so the latency ledger can measure the gap between them; bin/fm-latency-lib.sh owns both
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch
