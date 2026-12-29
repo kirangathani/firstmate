@@ -1622,14 +1622,17 @@ qw_facts() {
   shift 4
   checks=$(IFS=,; printf '%s' "$*")
   now=$(date +%s)
+  # QW_ENTRY_EPOCH, when set, is this PR's own read_epoch: an older answer kept.
   printf '{"schema":"fm-pr-facts.v1","read_epoch":%s,"age_s":0,"round":{"ok":true,"error":""},"rate":{"remaining":4000},"prs":{"example/proj#9":{"read_epoch":%s,"error":"","data":{"number":9,"state":"OPEN","merged":false,"headRefOid":"x","statusCheckRollup":[%s]}},"example/proj#7":{"read_epoch":%s,"error":"","data":{"number":7,"state":"%s","merged":%s,"isDraft":false,"headRefOid":"%s","baseRefName":"main","baseRefTip":"b","statusCheckRollup":[%s]}}},"heads":{}}\n' \
-    "$now" "$now" "$QW_RUNNING" "$now" "$st" "$merged" "$head" "$checks" > "$f"
+    "$now" "$now" "$QW_RUNNING" "${QW_ENTRY_EPOCH:-$now}" "$st" "$merged" "$head" "$checks" > "$f"
 }
 QW_RUNNING='{"__typename":"CheckRun","name":"tests","status":"IN_PROGRESS","conclusion":"","detailsUrl":"l"}'
 QW_QUEUED='{"__typename":"CheckRun","name":"lint","status":"QUEUED","conclusion":"","detailsUrl":"l"}'
 QW_GREEN='{"__typename":"CheckRun","name":"tests","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"l"}'
 QW_SKIPPED='{"__typename":"CheckRun","name":"macos","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":"l"}'
 QW_RED='{"__typename":"CheckRun","name":"tests","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"l"}'
+QW_ATTEST_RED='{"__typename":"CheckRun","name":"PR must be raised via no-mistakes","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"l"}'
+QW_LINT_RED='{"__typename":"CheckRun","name":"Lint shell scripts","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"l"}'
 QW_STATUS_PENDING='{"__typename":"StatusContext","context":"ext","state":"PENDING","targetUrl":"l"}'
 
 # Run crew_quiet_wait once for task "waiter" in <dir>; prints its verdict line.
@@ -1714,6 +1717,54 @@ test_quiet_wait_finished_checks_unseen_running_alert_at_once() {
   pass "checks already finished when first looked at alert at once, saying how they finished"
 }
 
+test_quiet_wait_uses_this_prs_entry_from_a_partial_round() {
+  local dir v
+  qw_repo
+  # Exit 3 because some other PR went unanswered: this PR's own entry is fresh.
+  dir=$(qw_case qw-partial-round)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=3)
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "a fresh entry in a partial round was not used: $v" ;; esac
+  QW_ENTRY_EPOCH=$(( $(date +%s) - 31 )) qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=3)
+  [ -z "$v" ] || fail "an entry older than the max age in a partial round was used: $v"
+  v=$(qw_run "$dir" "$QW_PANE")
+  [ -z "$v" ] || fail "an entry older than the max age was used even from a complete round: $v"
+  QW_ENTRY_EPOCH=$(( $(date +%s) - 20 )) qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=3)
+  case "$v" in 'wait PR checks still running on '*) ;; *) fail "an entry inside the max age in a partial round was not used: $v" ;; esac
+  pass "a partial round still answers for this PR when its own entry is fresh and has no error"
+}
+
+test_quiet_wait_names_failing_checks_and_excuses_the_attestation() {
+  local dir v home
+  qw_repo
+  # Nothing excuses the attestation check here: it is named with the real red.
+  dir=$(qw_case qw-name-failing)
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN" "$QW_LINT_RED" "$QW_ATTEST_RED"
+  v=$(qw_run "$dir" "$QW_PANE" FM_HOME="$dir/nohome")
+  printf 'unexcused verdict: %s\n' "$v"
+  case "$v" in 'alert quiet since its PR checks failed on '*'(Lint shell scripts, PR must be raised via no-mistakes)') ;;
+    *) fail "the alert did not name every failing check: $v" ;; esac
+  # A direct-PR registration excuses it, exactly as bin/fm-pr-green.sh reads it.
+  dir=$(qw_case qw-excused)
+  home="$dir/fmhome"; mkdir -p "$home/data" "$dir/project"
+  printf -- '- project [direct-PR] - fixture (added 2026-12-29)\n' > "$home/data/projects.md"
+  printf 'project=%s\n' "$dir/project" >> "$dir/state/waiter.meta"
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN" "$QW_ATTEST_RED"
+  v=$(qw_run "$dir" "$QW_PANE" FM_HOME="$home")
+  case "$v" in 'alert quiet since its PR checks passed on '*) ;; *) fail "an excused attestation check still counted as failing: $v" ;; esac
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_GREEN" "$QW_LINT_RED" "$QW_ATTEST_RED"
+  printf '' > "$dir/state/.wedge-wait-k"
+  v=$(qw_run "$dir" "$QW_PANE" FM_HOME="$home")
+  case "$v" in 'alert quiet since its PR checks failed on '*'(Lint shell scripts)') ;; *) fail "an excused attestation check was named, or a real red was not: $v" ;; esac
+  # Without that registration the same task counts it again.
+  printf '' > "$dir/state/.wedge-wait-k"
+  v=$(qw_run "$dir" "$QW_PANE" FM_HOME="$dir/nohome")
+  case "$v" in *'PR must be raised via no-mistakes'*) ;; *) fail "an attestation check nothing excuses was not named: $v" ;; esac
+  pass "the alert names the failing checks and leaves out the attestation check when this task's authority excuses it"
+}
+
 test_quiet_wait_bounds_a_background_command() {
   local dir v
   qw_repo
@@ -1735,9 +1786,10 @@ test_quiet_wait_unreadable_alerts_as_today() {
   qw_repo
   # GitHub unreachable: the reader keeps its older answer and says so by exit 3.
   dir=$(qw_case qw-unreachable)
-  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
+  QW_ENTRY_EPOCH=$(( $(date +%s) - 600 )) qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
   v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=3)
   [ -z "$v" ] || fail "an unreachable GitHub was read as a wait: $v"
+  qw_facts "$dir/facts.json" "$QW_HEAD" OPEN false "$QW_RUNNING"
   v=$(qw_run "$dir" "$QW_PANE" FM_FAKE_PR_FACTS_EXIT=1)
   [ -z "$v" ] || fail "a reader that could not run was read as a wait: $v"
   sed 's/"example\/proj#7":{"read_epoch":\([0-9]*\),"error":""/"example\/proj#7":{"read_epoch":\1,"error":"timeout"/' "$dir/facts.json" > "$dir/facts.err"
@@ -2583,6 +2635,8 @@ test_quiet_wait_replays_the_2026_12_29_check_waits
 test_quiet_wait_alerts_once_after_checks_finish_green
 test_quiet_wait_alerts_once_after_checks_fail
 test_quiet_wait_finished_checks_unseen_running_alert_at_once
+test_quiet_wait_uses_this_prs_entry_from_a_partial_round
+test_quiet_wait_names_failing_checks_and_excuses_the_attestation
 test_quiet_wait_bounds_a_background_command
 test_quiet_wait_unreadable_alerts_as_today
 test_quiet_wait_never_silences_a_worker_owed_an_answer

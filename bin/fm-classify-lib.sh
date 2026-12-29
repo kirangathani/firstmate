@@ -594,60 +594,95 @@ crew_quiet_wait() {  # <id> <state-dir> <wait-file>
   esac
   status_is_captain_relevant "$(last_status_line "$state/$id.status")" && return 0
   [ -z "$(status_open_decisions "$state/$id.status")" ] || return 0
-  _crew_checks_wait "$state/$id.meta" "$wf" && return 0
+  _crew_checks_wait "$id" "$state/$id.meta" "$wf" && return 0
   case "$out" in *'source: subprocess'*) _crew_subprocess_wait "$wf" ;; esac
   return 0
 }
 
-# "<head>\t<running|passed|failed|none|closed>" for <pr-url> from the shared
-# reader, or exit 1 when it is missing, fails, answers anything but a complete
-# round at most FM_PR_FACTS_MAX_AGE old (exit 0), has no current entry for that
-# PR, or holds a check bin/fm-pr-lib.sh's table cannot classify. That table,
-# fm_pr_rollup_classify over FM_PR_ROLLUP_JQ, is the one owner of what each
-# check state means; the reader's entries are in the `gh pr view --json` shape
-# it reads. Call it in a command substitution: it may source bin/fm-pr-lib.sh.
-_crew_pr_checks() {  # <pr-url>
+# "<head>\t<running|passed|failed|none|closed>[\t<failing check names>]" for
+# <pr-url> from the shared reader, or exit 1 when it is missing, times out,
+# fails outright, has no entry for that PR, holds an entry GitHub could not
+# answer or one older than FM_PR_FACTS_MAX_AGE, or holds a check
+# bin/fm-pr-lib.sh's table cannot classify.
+# Reader exit 3 (an old or partial round) is not refused by itself: a partial
+# round may only mean some OTHER recorded PR went unanswered, and refusing it
+# would switch this wait off for every worker over one PR, so this PR's own
+# entry decides, by its own error and read_epoch.
+# fm_pr_rollup_classify over FM_PR_ROLLUP_JQ is the one owner of what each check
+# state means, and fm_attestation_authority (bin/fm-attestation-lib.sh, the
+# owner bin/fm-pr-green.sh uses) decides whether "PR must be raised via
+# no-mistakes", red by design on a direct-PR task, is excused for <task-id>; an
+# excused one is not counted, an unexcused one is a failing check like any
+# other. The names are comma-separated, failing then infrastructure.
+# Call it in a command substitution: it may source those two libraries.
+_crew_pr_checks() {  # <pr-url> <task-id> <meta>
   # Never name a variable here `pr`: shellcheck then reads a sourcing file's
   # `id=pr-ready-z8` as arithmetic (SC2100, tests/fm-unactioned-guard.test.sh).
-  local pr_url=$1 facts rc=0 key entry head state merged
+  local pr_url=$1 task=$2 meta=$3 facts rc=0 key entry head state merged epoch now max names='' name n
   [ -x "$FM_PR_FACTS_BIN" ] || return 1
   if ! command -v fm_pr_rollup_classify >/dev/null 2>&1; then
     # shellcheck source=bin/fm-pr-lib.sh
     . "$_FM_CLASSIFY_LIB_DIR/fm-pr-lib.sh" || return 1
   fi
+  if ! command -v fm_attestation_authority >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-attestation-lib.sh
+    . "$_FM_CLASSIFY_LIB_DIR/fm-attestation-lib.sh" || return 1
+  fi
+  max=$FM_PR_FACTS_MAX_AGE
+  case "$max" in ''|*[!0-9]*) max=30 ;; esac
   fm_pr_url_parse "$pr_url" || return 1
   key="$(fm_pr_github_slug_fold "$FM_PR_OWNER" "$FM_PR_REPO")#$FM_PR_NUMBER"
-  facts=$(fm_bounded_run "$FM_PR_FACTS_READ_TIMEOUT" "$FM_PR_FACTS_BIN" read --max-age "$FM_PR_FACTS_MAX_AGE" 2>/dev/null) || rc=$?
-  [ "$rc" -eq 0 ] || return 1
+  facts=$(fm_bounded_run "$FM_PR_FACTS_READ_TIMEOUT" "$FM_PR_FACTS_BIN" read --max-age "$max" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || return 1
   # Schema fm-pr-facts.v1 (bin/fm-pr-facts.mjs): .prs[<folded key>] carries
-  # .data, and an .error when GitHub could not answer that PR this round.
+  # read_epoch, .data, and an .error when GitHub could not answer it.
   entry=$(printf '%s' "$facts" | jq -er --arg k "$key" \
-    '.prs[$k] | select(. != null and ((.error // "") == "")) | .data
-     | ([.headRefOid // "", .state // "", (.merged == true | tostring)] | @tsv), ('"$FM_PR_ROLLUP_JQ"')' 2>/dev/null) || return 1
-  IFS="$(printf '\t')" read -r head state merged <<< "${entry%%$'\n'*}"
+    '.prs[$k] | select(. != null and ((.error // "") == "")) | (.read_epoch // 0) as $e | .data
+     | ([$e, .headRefOid // "", .state // "", (.merged == true | tostring)] | @tsv), ('"$FM_PR_ROLLUP_JQ"')' 2>/dev/null) || return 1
+  IFS="$(printf '\t')" read -r epoch head state merged <<< "${entry%%$'\n'*}"
+  case "$epoch" in ''|*[!0-9]*) return 1 ;; esac
+  now=$(date +%s)
+  [ $(( now - epoch )) -le "$max" ] || return 1
   [ -n "$head" ] || return 1
   if [ "$merged" = true ] || [ "$state" != OPEN ]; then
     printf '%s\tclosed\n' "$head"; return 0
   fi
-  case "$entry" in *$'\n'*) fm_pr_rollup_classify "${entry#*$'\n'}" ;; *) fm_pr_rollup_classify '' ;; esac
+  case "$entry" in
+    *$'\n'*) fm_pr_rollup_classify "${entry#*$'\n'}" "$FM_ATTESTATION_CHECK_NAME" ;;
+    *) fm_pr_rollup_classify '' "$FM_ATTESTATION_CHECK_NAME" ;;
+  esac
   [ "$FM_PR_ROLLUP_UNKNOWN" -eq 0 ] || return 1
-  if [ "$FM_PR_ROLLUP_TOTAL" -eq 0 ]; then printf '%s\tnone\n' "$head"
-  elif [ "$FM_PR_ROLLUP_PENDING" -gt 0 ]; then printf '%s\trunning\n' "$head"
-  elif [ $(( FM_PR_ROLLUP_FAILING + FM_PR_ROLLUP_INFRA )) -gt 0 ]; then printf '%s\tfailed\n' "$head"
+  if [ "$FM_PR_ROLLUP_EXEMPT_FAILING" -gt 0 ] \
+    && ! FM_ATTESTATION_QUIET=1 fm_attestation_authority "$task" "$meta" \
+      "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}" "${FM_HOME:-}" "$_FM_CLASSIFY_LIB_DIR" >/dev/null 2>&1; then
+    n=0
+    while [ "$n" -lt "$FM_PR_ROLLUP_EXEMPT_FAILING" ]; do
+      FM_PR_ROLLUP_FAILING=$(( FM_PR_ROLLUP_FAILING + 1 ))
+      FM_PR_ROLLUP_FAILING_NAMES=$FM_PR_ROLLUP_FAILING_NAMES$FM_ATTESTATION_CHECK_NAME$'\n'
+      n=$(( n + 1 ))
+    done
+  fi
+  while IFS= read -r name; do
+    names=${names:+$names, }$name
+  done < <(fm_pr_rollup_each "$FM_PR_ROLLUP_FAILING_NAMES$FM_PR_ROLLUP_INFRA_NAMES")
+  if [ "$FM_PR_ROLLUP_PENDING" -gt 0 ]; then printf '%s\trunning\n' "$head"
+  elif [ $(( FM_PR_ROLLUP_FAILING + FM_PR_ROLLUP_INFRA )) -gt 0 ]; then printf '%s\tfailed\t%s\n' "$head" "$names"
+  elif [ "$FM_PR_ROLLUP_TOTAL" -eq "$FM_PR_ROLLUP_EXEMPT_FAILING" ]; then printf '%s\tnone\n' "$head"
   else printf '%s\tpassed\n' "$head"
   fi
 }
 
 # The checks wait for crew_quiet_wait; exit 1 when it has nothing to say.
-_crew_checks_wait() {  # <meta> <wait-file>
-  local meta=$1 wf=$2 pr_url wt local_head res head verdict short prev
+_crew_checks_wait() {  # <task-id> <meta> <wait-file>
+  local task=$1 meta=$2 wf=$3 pr_url wt local_head res head verdict failing short prev detail=''
   pr_url=$(sed -n 's/^pr=//p' "$meta" 2>/dev/null | tail -n 1)
   wt=$(sed -n 's/^worktree=//p' "$meta" 2>/dev/null | tail -n 1)
   [ -n "$pr_url" ] && [ -n "$wt" ] || return 1
   local_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
-  res=$(_crew_pr_checks "$pr_url") || return 1
-  IFS="$(printf '\t')" read -r head verdict <<< "$res"
+  res=$(_crew_pr_checks "$pr_url" "$task" "$meta") || return 1
+  IFS="$(printf '\t')" read -r head verdict failing <<< "$res"
   [ -n "$head" ] || return 1
+  [ -z "$failing" ] || detail=" ($failing)"
   short=${local_head:0:7}
   prev=$(cat "$wf" 2>/dev/null || true)
   if [ "$head" != "$local_head" ]; then
@@ -671,7 +706,7 @@ _crew_checks_wait() {  # <meta> <wait-file>
           echo "wait PR checks $verdict on $short, already reported" ;;
         *)
           printf 'alerted %s %s\n' "$head" "$verdict" > "$wf"
-          echo "alert quiet since its PR checks $verdict on $short" ;;
+          echo "alert quiet since its PR checks $verdict on $short$detail" ;;
       esac ;;
     *) return 1 ;;
   esac
