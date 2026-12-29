@@ -2566,6 +2566,10 @@ eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colou
 c = cycleRepoColour(before, agents, "/p/eln");
 eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
 eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+// Each further press moves the whole once-mixed section on together.
+const after = cycleRepoColour(c.colours, agents, "/p/eln");
+eq(after.next, "yellow", "a second C on a once-mixed section");
+eq(barsOf(after.colours), { e1: "33", e2: "33", e3: "33", f1: "none" }, "a once-mixed section moves on as one");
 eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
   { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
 // c after C: one agent again wins over the section.
