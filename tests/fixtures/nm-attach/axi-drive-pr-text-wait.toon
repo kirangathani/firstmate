@@ -1,0 +1,31 @@
+run:
+  id: "01MB0692D35S0EHBBS5GFDFPGS"
+  branch: fm/eln-drop-variables-w7
+  status: running
+  awaiting_agent: parked 6s
+  head: 32da724c
+  head_sha: 32da724c809ec4a5da9614ca4b738ec486ebfc9d
+  resume: "full review: no head a review passed in this repository is an ancestor of this head"
+  verification_plan: none
+  findings: 1 awaiting
+  steps[10]{step,status,findings,duration_ms}:
+    intent,completed,0,4
+    rebase,completed,0,86
+    lint,skipped,0,5
+    test,skipped,0,5
+    review,completed,0,65
+    screenshots,skipped,0,6
+    document,completed,0,3093
+    push,completed,0,135
+    pr,awaiting_approval,1,36
+    ci,pending,0,0
+pr_text_request:
+  flag: PR_TEXT_REQUESTED
+  files[1]: feature.txt
+gate:
+  step: pr
+  status: awaiting_approval
+  summary: waiting for PR text
+  findings[1]{id,severity,file,action,description}:
+    pr-text,warning,"",ask-user,"waiting for the PR text: the coding agent sends it with `no-mistakes axi pr-text --title ... --body-file ...`; the step goes on by itself once it arrives"
+help[8]: "This PR step is waiting for the PR text, not stalled or failed. Approve is rejected.","PR_TEXT_REQUESTED: Review passed and Document is running. Write the PR title and the description of the reviewed code (the files in pr_text_request.files): the \"## What Changed\" section, that heading then 1-3 short bullets on what the code and behaviour change - or, when the repository sets pr.template, that template's narrative with every top-level # heading in order. Code adds Intent, Risk, Testing, decisions, the attestation, and the docs Document changed.","The title follows the repository's rule: conventional commit (`type(scope): description`), or the bare title when pr.title_format is set. No home-directory paths, credentials, JSON, or Intent/Risk/Testing/Pipeline sections.","Then run `no-mistakes axi pr-text --title \"<title>\" --body-file <markdown file kept outside the repository>` and `no-mistakes axi run` to reattach. Text that breaks a rule is refused with the rule named; send it again fixed. The run waits for it only at the PR step.",Run `no-mistakes axi respond --action skip` to skip this step,Run `no-mistakes axi logs --step pr --full` to read the complete step summary and log,"A long-running call is working, not stalled - background it if your harness needs to, but the run never advances past a gate on its own. Read every return; on a `gate:`, respond; loop until an `outcome:`.","Commit follow-up work on top of the existing branch so every pipeline commit (the Document step's edits) remains present: run `no-mistakes axi sync` first to take them. Never abort-and-restart, reset, or replace the branch in a way that drops them."

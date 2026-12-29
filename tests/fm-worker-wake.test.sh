@@ -32,6 +32,7 @@ WAKE="$ROOT/bin/fm-worker-wake.sh"
 ATTACH="$ROOT/bin/fm-nm-attach.sh"
 WATCH="$ROOT/bin/fm-watch.sh"
 FIXTURES="$ROOT/tests/fixtures/nm-attach"
+NM_STALL_FIXTURES="$ROOT/tests/fixtures/nm-stall"
 # The branch the parked fixture was captured on; the follower refuses another.
 TASK=eln-drop-variables-w7
 RUN=01KZRQJJ2JX66ECFBTNPKPSKGH
@@ -881,6 +882,61 @@ test_a_superseded_update_is_dropped_not_typed() {
   pass "an update the run has moved past, or the worker already answered, is dropped rather than asked again"
 }
 
+# A run that hands the worker its own step - a merge conflict with main - wakes
+# a captain-driven worker the same way a gate does, and a passed return that
+# carries a not-taken merge commit still wakes it.
+test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
+  new_case base-merge
+  grant
+  # The pipeline records a stopped run as failed; that must not make it moot.
+  if command -v sqlite3 >/dev/null 2>&1; then
+    WW_DB="$C/state.sqlite"
+    make_runs_db "$WW_DB" "01MB0685WW1HWSDA5QR672HMSV:failed:1000"
+  fi
+  fake_hold "$FIXTURES/axi-status-base-merge-conflict.toon" \
+    "needs-decision [key=nm-run]: run 01MB0685WW1HWSDA5QR672HMSV stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $C/tmp/x/base-merge-conflict.txt"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a merge conflict stop was not queued for the worker"
+  ww deliver "$TASK" >/dev/null
+  wait_wake_lines 1 || fail "a merge conflict stop never reached the worker"
+  assert_contains "$(cat "$C/submitted.log")" 'stopped with BASE_MERGE_CONFLICT, which is yours to settle' \
+    "the wake did not name the outcome"
+  assert_contains "$(cat "$C/submitted.log")" "$TASK --await" "the wake did not name the await"
+  sleep 1
+  fake_hold "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" \
+    "resolved [key=nm-run]: run $RUN passed; the Merge step's merge of main is not in your copy (merge_commit not_taken): read $C/tmp/x/merge-commit.txt before your next commit"
+  assert_contains "$(ww hold "$TASK" "$HOLD_LINE")" 'queued' "a passed return with a not-taken merge commit was not queued"
+  unset WW_DB
+  end_case
+  pass "a merge conflict stop, and a passed return carrying a not-taken merge commit, wake the captain-driven worker"
+}
+
+# The PR text request is written while the hold stays attached, so it wakes a
+# captain-driven worker with the commands that read and answer it, and is
+# dropped once the text was accepted before it could be typed.
+test_a_pr_text_request_wakes_the_captain_driven_worker() {
+  new_case pr-text
+  grant
+  local line
+  line="[t=$(date +%s)] needs-decision [key=nm-pr-text]: run $RUN asks for the PR text (PR_TEXT_REQUESTED) while Document runs, yours to write under the run's own protocol in $C/tmp/x/pr-text.txt and send with $ROOT/bin/fm-nm-pr-text.sh $TASK; this hold stays attached"
+  printf '%s\n' "$line" >> "$ST/$TASK.status"
+  assert_contains "$(ww hold "$TASK" "$line")" 'queued' "the PR text request was not queued for the worker"
+  ww deliver "$TASK" >/dev/null
+  wait_wake_lines 1 || fail "the PR text request never reached the worker"
+  assert_contains "$(cat "$C/submitted.log")" "fm-nm-pr-text.sh' $TASK --show" "the wake did not name the command that reads the request"
+  assert_contains "$(cat "$C/submitted.log")" 'Do not re-attach' "the wake did not keep the worker off a second attach"
+  sleep 1
+  line="[t=$(date +%s)] needs-decision [key=nm-pr-text]: run $RUN asks for the PR text (PR_TEXT_REQUESTED) while Document runs, yours to write under the run's own protocol in $C/tmp/y/pr-text.txt and send with $ROOT/bin/fm-nm-pr-text.sh $TASK; this hold stays attached"
+  printf '%s\n' "$line" >> "$ST/$TASK.status"
+  ww hold "$TASK" "$line" >/dev/null
+  printf '[t=%s] resolved [key=nm-pr-text]: PR text accepted for run %s\n' "$(date +%s)" "$RUN" >> "$ST/$TASK.status"
+  ww deliver "$TASK" >/dev/null
+  sleep 1
+  [ "$(wake_lines)" = 1 ] || fail "a PR text request already answered was typed into the window"
+  assert_grep 'the PR text was sent or the hold has returned since' "$ST/$TASK.worker-wake" "the answered request was not dropped as moot"
+  end_case
+  pass "a PR text request wakes the captain-driven worker with its commands, and an answered one is dropped"
+}
+
 test_a_reviewer_question_reaches_the_captain_driven_window() {
   new_case question
   grant
@@ -898,6 +954,8 @@ test_a_reviewer_question_reaches_the_captain_driven_window() {
 }
 
 test_a_parked_review_wakes_the_idle_worker_and_not_firstmate
+test_a_merge_conflict_stop_wakes_the_captain_driven_worker
+test_a_pr_text_request_wakes_the_captain_driven_worker
 test_an_ordinary_worker_still_wakes_firstmate
 test_a_busy_claude_worker_receives_the_update_mid_turn
 test_a_busy_claude_worker_with_a_draft_is_deferred

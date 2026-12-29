@@ -203,6 +203,41 @@
 # prints the same file. Settling it is the worker's: the reviewer judges each
 # override.
 #
+# A MERGE CONFLICT WITH MAIN is the worker's the same way. A run whose Merge
+# step cannot merge the base stops with `outcome: BASE_MERGE_CONFLICT`
+# (no-mistakes' reference/pipeline-steps.md "Merge" owns that contract): the
+# hold copies its `base_merge_conflicts` and `help` blocks word for word into
+# base-merge-conflict.txt behind firstmate's two substitutions (a resolution
+# that must delete either side's content is escalated, docs/merge-resolution-
+# gate.md; re-attach with this script), names that file in a `needs-decision
+# [key=nm-run]: ... (BASE_MERGE_CONFLICT)` line, and --await prints it.
+#
+# THE MERGE COMMIT. When the Merge step merges main cleanly, the drive moves the
+# worker's copy onto that merge commit and reports `merge_commit:` (only the
+# drive prints it, never axi status). On `status: not_taken` the hold copies
+# that block word for word into merge-commit.txt, appends a clause naming it to
+# whatever line it records, and --await prints it. A run head that is only that
+# merge commit is not pipeline custody, so the custody check ignores it.
+#
+# THE PR TEXT. Every run this starts passes `--pr-text-author coding-agent`
+# (to a no-mistakes that lists the flag), stored with the run, so the worker
+# writes the PR title and description; no other run on the shared daemon is
+# affected. A run already going without it keeps its own author, and the CLI
+# refuses an attach naming another, so that one attach is repeated without it. The run asks when Document starts and goes on: the drive returns
+# with `pr_text_request`, and later the PR step parks on a `pr-text` gate if the
+# text has not arrived (no-mistakes' reference/pipeline-steps.md "PR" owns that
+# contract). Neither is this hold's result. The hold copies the run's own
+# `pr_text_request`, `gate` and `help` blocks word for word into pr-text.txt
+# behind firstmate's two substitutions (send it with bin/fm-nm-pr-text.sh, which
+# refuses AI credit lines first; do not re-attach), appends ONE
+# `needs-decision [key=nm-pr-text]: run <id> asks for the PR text ...` line,
+# wakes a captain-driven worker the same way a return does, and stays attached:
+# it polls `axi status` (FM_NM_PR_TEXT_POLL seconds, default 15) until the
+# request clears, then attaches again with `axi run` and goes on as usual. So a
+# worker's own re-attach is refused as a duplicate while the text is awaited.
+# The wait has no timeout; a worker that never answers is caught by the
+# stalled-run alarm, because bin/fm-crew-state.sh reads that gate as working.
+#
 # EVERY RETURN SAVES WHAT THE INTENT STEP FOUND. Before the status line is
 # appended, the hold runs `bin/fm-nm-decision.sh import`, which appends the
 # captain's decisions the Intent step found in the conversation to the record,
@@ -261,8 +296,8 @@ esac
 # next launch (`safety: blocked_pipeline_owned`, "do not make local follow-up
 # commits yet"). Prints that unpublished head (8 digits) from an axi status or
 # drive capture, or nothing.
-pipeline_owned_head() {  # <axi-capture>
-  awk '
+pipeline_owned_head() {  # <axi-status-or-drive-capture> [<drive-capture>]
+  awk -v merged="$(merge_commit_sha "${2:-}")" '
     /^[^ ]/ { bs = ($0 == "branch_sync:"); pl = 0; next }
     bs && /^  [^ ]/ { pl = ($0 == "  pipeline:"); next }
     bs && pl && /^    (submitted_head|current_head|pushed_head):/ {
@@ -270,9 +305,27 @@ pipeline_owned_head() {  # <axi-capture>
     }
     END {
       c = f["current_head:"]
-      if (c != "" && c != f["submitted_head:"] && c != f["pushed_head:"]) print substr(c, 1, 8)
+      if (c != "" && c != merged && c != f["submitted_head:"] && c != f["pushed_head:"]) print substr(c, 1, 8)
     }
   ' "$1" 2>/dev/null
+}
+
+# A head the Merge step moved only by its own clean merge of main holds no work
+# of the pipeline's, so it is not custody (THE MERGE COMMIT above). Prints the
+# full sha of the merge commit a drive capture reports, or nothing.
+merge_commit_sha() {  # [<drive-capture>]
+  [ -n "${1:-}" ] || return 0
+  merge_commit_block "$1" | awk '/^  commit: / { v = $2; gsub(/"/, "", v); print v }'
+}
+
+# The drive's own merge_commit block, verbatim. axi status never prints it.
+merge_commit_block() {  # <drive-capture>
+  awk '/^[^ ]/ { on = ($0 == "merge_commit:") } on' "$1" 2>/dev/null
+}
+
+# Firstmate's lead-in to a merge_commit the CLI could not take into the copy.
+merge_commit_way() {  # <task-id>
+  printf '%s\n' "The Merge step merged main into this run's head, but could not move your copy fm/$1 onto that merge commit. Its own reason and next step follow word for word: do them before your next commit."
 }
 
 # What a worker does under pipeline custody, for the status line and the await.
@@ -286,13 +339,49 @@ old_main_tests_way() {  # <task-id>
   printf '%s\n' "Where it says to run no-mistakes axi run, re-attach with $SCRIPT_DIR/fm-nm-attach.sh $1, which passes the task's overrides record as --main-test-overrides on every run."
 }
 
-# The run's own old_main_tests and help blocks, verbatim, from an axi capture.
-old_main_tests_blocks() {  # <axi-capture>
-  awk '/^[^ ]/ { on = ($0 ~ /^(old_main_tests|help)[[{:]/) } on' "$1" 2>/dev/null
+# Firstmate's two substitutions in a run's BASE_MERGE_CONFLICT protocol, the
+# same shape as OLD_MAIN_TESTS_ONLY's above.
+base_merge_way() {  # <task-id>
+  printf '%s\n' "This run stopped on a merge conflict with main (BASE_MERGE_CONFLICT). The run's own base_merge_conflicts and help blocks, printed with this word for word, are its protocol: follow it on fm/$1, with two substitutions."
+  printf '%s\n' "A conflict you can resolve only by deleting content either side introduced is not yours: do not commit it, and escalate a needs-decision under rule 6 naming both candidate resolutions (docs/merge-resolution-gate.md)."
+  printf '%s\n' "Where it says to run no-mistakes axi run, re-attach with $SCRIPT_DIR/fm-nm-attach.sh $1."
+}
+
+# The run's own protocol fields after its outcome, verbatim, from an axi capture.
+outcome_blocks() {  # <axi-capture>
+  awk '/^[^ ]/ { on = ($0 ~ /^(old_main_tests|base_merge_conflicts|help)[[{:]/) } on' "$1" 2>/dev/null
 }
 
 custody_way() {  # <task-id>
   printf '%s' "you still implement the review fix yourself, but keep both copies - your local commits and the pipeline's - with no reset, amend, rebase, abort or force push, never hand the fix to the pipeline fixer, and report blocked [key=nm-custody] quoting branch_sync.state and next_action so firstmate can route the handoff"
+}
+
+# Firstmate's substitutions in a run's PR text request.
+pr_text_way() {  # <task-id>
+  printf '%s\n' "This run asks you for the PR title and description while its Document step runs (PR_TEXT_REQUESTED). The run's own pr_text_request, gate and help blocks, printed with this word for word, are its protocol: follow it, with two substitutions."
+  printf '%s\n' "Send the text with $SCRIPT_DIR/fm-nm-pr-text.sh $1 --title \"<title>\" --body-file <file>, never no-mistakes axi pr-text: it refuses AI credit lines (docs/attribution-gate.md) before it sends."
+  printf '%s\n' "Do not run no-mistakes axi run or re-attach: this task's hold stays attached and carries on by itself once the text is accepted."
+}
+
+# The run's own PR text request fields, verbatim.
+pr_text_blocks() {  # <axi-capture>
+  awk '/^[^ ]/ { on = ($0 ~ /^(pr_text_request|gate|help)[[{:]/) } on' "$1" 2>/dev/null
+}
+
+# Is this run only waiting for the worker's PR text? Either Document is running
+# with the request open (axi run and axi status both print pr_text_request and
+# no gate), or the PR step is parked on it, a gate whose every finding is the
+# `pr-text` wait (axi status prints that gate without pr_text_request).
+pr_text_waiting() {  # <axi-capture>
+  awk '
+    /^[^ ]/ { sec = $0; infind = 0 }
+    $0 == "pr_text_request:" { req = 1 }
+    $0 == "gate:" { gate = 1 }
+    sec == "gate:" && /^  findings\[[0-9]+\]/ { infind = 1; next }
+    sec == "gate:" && /^  [^ ]/ { infind = 0 }
+    infind && /^    / { n++; if (substr($0, 5, 8) == "pr-text,") wait++ }
+    END { exit !((req && !gate) || (gate && n > 0 && n == wait)) }
+  ' "$1" 2>/dev/null
 }
 
 # --- the detached half ------------------------------------------------------
@@ -321,12 +410,29 @@ if [ "$1" = --follow-internal ]; then
   # the findings it came from as one hold's record rather than pairing the
   # newest status line with whichever capture happens to be newest. Best effort:
   # the status line is the notification, and a failed copy must not cost it.
+  MERGE_NOTE=
   note() {
     local line
-    line="$(stamp)$1"
+    line="$(stamp)$1$MERGE_NOTE"
     printf '%s\n' "$line" >> "$STATUS_FILE"
     CLASSIFIED=1
     printf '%s\n' "$line" > "$CAPTURE/result.line" 2>/dev/null || true
+  }
+
+  # The PR text request, announced while this hold stays attached: one keyed
+  # line of its own, which bin/fm-nm-pr-text.sh closes on acceptance, and the
+  # same captain-driven wake a return gets.
+  PR_TEXT_POLL=${FM_NM_PR_TEXT_POLL:-15}
+  case "$PR_TEXT_POLL" in ''|*[!0-9]*) PR_TEXT_POLL=15 ;; esac
+  announce_pr_text() {
+    local line run_id
+    run_id=$(awk '/^[^ ]/ { r = ($0 == "run:") } r && /^  id: / { v = $2; gsub(/"/, "", v); print v; exit }' "$CAPTURE/drive.stdout")
+    { pr_text_way "$ID"; pr_text_blocks "$CAPTURE/drive.stdout"; } > "$CAPTURE/pr-text.txt"
+    line="$(stamp)needs-decision [key=nm-pr-text]: run ${run_id:-unknown} asks for the PR text (PR_TEXT_REQUESTED) while Document runs, yours to write under the run's own protocol in $CAPTURE/pr-text.txt and send with $SCRIPT_DIR/fm-nm-pr-text.sh $ID; this hold stays attached"
+    printf '%s\n' "$line" >> "$STATUS_FILE"
+    local wake=("$SCRIPT_DIR/fm-worker-wake.sh" own "$ID" --line "$line")
+    command -v setsid >/dev/null 2>&1 && wake=(setsid "${wake[@]}")
+    FM_STATE_OVERRIDE="$STATE_DIR" nohup "${wake[@]}" </dev/null >>"$CAPTURE/worker-wake.log" 2>&1 &
   }
 
   # The status line this process appends is the ONLY thing that tells firstmate
@@ -373,26 +479,40 @@ if [ "$1" = --follow-internal ]; then
   # other attach. tee preserves the existing live diagnostic log. A failed tee
   # triggers the EXIT trap; the CLI's own exit status comes from PIPESTATUS.
   set +o pipefail
+  # The run this hold re-attaches to once a PR text request clears (THE PR
+  # TEXT below), whichever verb started the hold: never a second response.
+  run_drive=(run --intent "$1" --decisions "$CAPTURE/decisions.jsonl" --main-test-overrides "$CAPTURE/main-test-overrides.jsonl")
+  # One read of the run flags, shared: each newer flag is handed only to a
+  # no-mistakes that knows it, since an older one refuses an unknown flag and
+  # the run would never start.
+  # A respond hold reads them only if it ever re-attaches with axi run.
+  RUN_HELP=
+  run_flags() {
+    RUN_HELP=$(no-mistakes axi run --help 2>/dev/null || true)
+    case "$RUN_HELP" in
+      *--pr-text-author*) run_drive+=(--pr-text-author coding-agent) ;;
+      *) say "PR text not asked of the worker: this no-mistakes has no --pr-text-author flag" ;;
+    esac
+  }
+  [ "$RESPOND" = respond ] || run_flags
   if [ "$RESPOND" = respond ]; then
     shift
     say "attaching: no-mistakes axi respond $* --wait $WAIT"
     drive=(respond "$@")
   else
-    drive=(run --intent "$1" --decisions "$CAPTURE/decisions.jsonl" --main-test-overrides "$CAPTURE/main-test-overrides.jsonl")
+    drive=("${run_drive[@]}")
     [ ! -s "$CAPTURE/conversation.note" ] || say "$(cat "$CAPTURE/conversation.note")"
-    # The conversation the caller built (bin/fm-nm-conversation.mjs) is handed
-    # over only to a no-mistakes that knows the flag: an older one would refuse
-    # the unknown flag and the run would never start.
+    # The conversation the caller built (bin/fm-nm-conversation.mjs).
     conversation=""
     if [ -s "$CAPTURE/conversation.jsonl" ]; then
-      if no-mistakes axi run --help 2>/dev/null | grep -q -- '--conversation'; then
+      if printf '%s\n' "$RUN_HELP" | grep -q -- '--conversation'; then
         conversation="$CAPTURE/conversation.jsonl"
         drive+=(--conversation "$conversation")
       else
         say "conversation not passed: this no-mistakes has no --conversation flag"
       fi
     fi
-    say "attaching: no-mistakes axi run --intent <pinned> --decisions $CAPTURE/decisions.jsonl --main-test-overrides $CAPTURE/main-test-overrides.jsonl${conversation:+ --conversation $conversation} --wait $WAIT"
+    say "attaching: no-mistakes axi run --intent <pinned> --decisions $CAPTURE/decisions.jsonl --main-test-overrides $CAPTURE/main-test-overrides.jsonl${conversation:+ --conversation $conversation}${run_drive[8]:+ --pr-text-author ${run_drive[8]}} --wait $WAIT"
   fi
   # While attached, the same worker-owned path reads this task's own run for a
   # reviewer's live question and types it into a captain-driven worker's window
@@ -407,10 +527,58 @@ if [ "$1" = --follow-internal ]; then
   LAUNCH_HEAD=
   [ "$RESPOND" = respond ] || LAUNCH_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
   SECONDS=0
-  no-mistakes axi "${drive[@]}" --wait "$WAIT" | tee "$CAPTURE/drive.stdout"
-  ATTACH_RC=${PIPESTATUS[0]} ELAPSED=$SECONDS
-  printf '%s\n' "$ATTACH_RC" > "$CAPTURE/drive.rc"
-  say "attach returned rc=$ATTACH_RC at $(date -u +%Y-%m-%dT%H:%M:%SZ) (elapsed ${ELAPSED}s, wait limit $WAIT)"
+  drive_once() {
+    no-mistakes axi "${drive[@]}" --wait "$WAIT" | tee "$CAPTURE/drive.stdout"
+    ATTACH_RC=${PIPESTATUS[0]} ELAPSED=$SECONDS
+    printf '%s\n' "$ATTACH_RC" > "$CAPTURE/drive.rc"
+    say "attach returned rc=$ATTACH_RC at $(date -u +%Y-%m-%dT%H:%M:%SZ) (elapsed ${ELAPSED}s, wait limit $WAIT)"
+  }
+  drive_once
+  # A run that was already going when this setting arrived keeps the author it
+  # started with, and the CLI refuses an attach naming another one, so that
+  # attach is repeated once without the flag rather than stranding the run.
+  if [ "$ATTACH_RC" != 0 ] && grep -q '^error: .*already has --pr-text-author' "$CAPTURE/drive.stdout"; then
+    say "the active run keeps its own PR text author; attaching again without --pr-text-author"
+    keep=() i=0
+    while [ "$i" -lt "${#drive[@]}" ]; do
+      if [ "${drive[$i]}" = --pr-text-author ]; then i=$((i + 2)); continue; fi
+      keep+=("${drive[$i]}"); i=$((i + 1))
+    done
+    drive=("${keep[@]}")
+    run_drive=("${run_drive[@]:0:7}")  # its seven words before the author flag
+    drive_once
+  fi
+  # THE PR TEXT. A return that only hands the worker the PR text request is not
+  # this hold's result: the request is announced once, and the hold waits on
+  # `axi status` (which attaches to nothing) until the request clears, then
+  # re-attaches and carries on, so the worker never attaches a second time.
+  ANNOUNCED=0
+  while :; do
+    if [ "$ANNOUNCED" = 0 ] && grep -qx 'pr_text_request:' "$CAPTURE/drive.stdout"; then
+      announce_pr_text
+      ANNOUNCED=1
+    fi
+    pr_text_waiting "$CAPTURE/drive.stdout" || break
+    say "waiting for the worker's PR text; polling axi status every ${PR_TEXT_POLL}s"
+    # Twenty unreadable polls in a row is a daemon problem, which the attach
+    # below then reports as one; a transient one keeps the request announced.
+    unread=0 cleared=0
+    while sleep "$PR_TEXT_POLL"; do
+      if ! no-mistakes axi status > "$CAPTURE/pr-text-poll.stdout" 2>/dev/null; then
+        unread=$((unread + 1)); [ "$unread" -lt 20 ] && continue; break
+      fi
+      unread=0
+      pr_text_waiting "$CAPTURE/pr-text-poll.stdout" || { cleared=1; break; }
+    done
+    # A run that ended while waiting is classified from the status read alone.
+    [ "$cleared" = 1 ] && grep -q '^outcome: ' "$CAPTURE/pr-text-poll.stdout" && break
+    [ "$RESPOND" = run ] || [ -n "$RUN_HELP" ] || run_flags
+    drive=("${run_drive[@]}")
+    LAUNCH_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
+    [ "$cleared" = 0 ] || ANNOUNCED=0
+    say "the PR text request cleared; attaching again: no-mistakes axi run --intent <pinned> ... --wait $WAIT"
+    drive_once
+  done
 
   say '--- axi status ---'
   no-mistakes axi status | tee "$CAPTURE/status.stdout"
@@ -424,9 +592,15 @@ if [ "$1" = --follow-internal ]; then
   # A failed query loses nothing: the next return asks again.
   say '--- decisions found in the conversation ---'
   FM_STATE_OVERRIDE="$STATE_DIR" "$SCRIPT_DIR/fm-nm-decision.sh" import "$ID" </dev/null || true
+  # A merge commit the CLI could not take into the worker's copy rides on
+  # whatever line this return appends, because the worker's next commit owes it.
+  if merge_commit_block "$CAPTURE/drive.stdout" | grep -qx '  status: not_taken'; then
+    { merge_commit_way "$ID"; merge_commit_block "$CAPTURE/drive.stdout"; } > "$CAPTURE/merge-commit.txt"
+    MERGE_NOTE="; the Merge step's merge of main is not in your copy (merge_commit not_taken): read $CAPTURE/merge-commit.txt before your next commit"
+  fi
   owned=
   case "$event" in
-    gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout") ;;
+    gate) owned=$(pipeline_owned_head "$CAPTURE/status.stdout" "$CAPTURE/drive.stdout") ;;
     refused) owned=$(pipeline_owned_head "$CAPTURE/drive.stdout") ;;
   esac
   case "$event" in
@@ -442,8 +616,11 @@ if [ "$1" = --follow-internal ]; then
     ambiguous) note "blocked [key=nm-run]: ambiguous run status for fm/$ID; see the attach log" ;;
     failed)
       if grep -qx 'outcome: OLD_MAIN_TESTS_ONLY' "$CAPTURE/status.stdout" 2>/dev/null; then
-        { old_main_tests_way "$ID"; old_main_tests_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/old-main-tests.txt"
+        { old_main_tests_way "$ID"; outcome_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/old-main-tests.txt"
         note "needs-decision [key=nm-run]: run $run stopped on main's old tests alone (OLD_MAIN_TESTS_ONLY), yours to settle under the run's own protocol in $CAPTURE/old-main-tests.txt"
+      elif grep -qx 'outcome: BASE_MERGE_CONFLICT' "$CAPTURE/status.stdout" 2>/dev/null; then
+        { base_merge_way "$ID"; outcome_blocks "$CAPTURE/status.stdout"; } > "$CAPTURE/base-merge-conflict.txt"
+        note "needs-decision [key=nm-run]: run $run stopped on a merge conflict with main (BASE_MERGE_CONFLICT), yours to resolve under the run's own protocol in $CAPTURE/base-merge-conflict.txt"
       else
         note "blocked [key=nm-run]: run $run $value: $detail"
       fi ;;
@@ -591,7 +768,7 @@ route_findings() {  # <status-file>
   fi
   [ -z "$own" ] || echo "Yours to answer under your brief, unless one is security-shaped:$own."
   local owned
-  owned=$(pipeline_owned_head "$1")
+  owned=$(pipeline_owned_head "$1" "${1%/*}/drive.stdout")
   if [ -n "$owned" ]; then
     echo "The pipeline holds unpublished commits of its own (head $owned), so a local commit cannot supersede this run and its next launch would be refused. For any review fix: $(custody_way "$ID")."
   fi
@@ -659,9 +836,11 @@ if [ "$RESPOND" = await ]; then
     cat "$capture/status.stdout"
     echo "--- end of status ---"
   fi
+  [ ! -f "$capture/merge-commit.txt" ] || cat "$capture/merge-commit.txt"
   if [ "$evidence" = 0 ]; then
     case "$(status_line_body "$(cat "$capture/result.line")")" in
       "needs-decision [key=nm-run]:"*"(OLD_MAIN_TESTS_ONLY)"*) old_main_tests_way "$ID" ;;
+      "needs-decision [key=nm-run]:"*"(BASE_MERGE_CONFLICT)"*) base_merge_way "$ID" ;;
       "needs-decision [key=nm-run]:"*) route_findings "$capture/status.stdout" ;;
       *) echo "Act on the received line as your brief's re-attach loop says." ;;
     esac
@@ -717,7 +896,7 @@ fi
 # The pinned intent, from its one owner, for a run. `axi respond` takes no
 # --intent, so it is neither composed nor size-checked in that mode.
 INTENT=""
-if [ "$RESPOND" = run ]; then
+if [ "$RESPOND" != await ]; then
   INTENT=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-intent.sh" "$ID") \
     || die "could not compose the pinned intent for $ID (see above); the run is not started"
   RAW_BYTES=$(printf '%s' "$INTENT" | wc -c | tr -d ' ')
@@ -809,12 +988,13 @@ LOG="$CAPTURE/nm-attach-$(date +%s).log"
 # alone. The note saying which is kept beside the file and printed by the hold
 # itself, so the attach log stays empty until the hold has started: a log with
 # bytes in it is the readiness signal the tests wait on before signalling it.
+# Both modes, because a respond hold re-attaches with axi run once a PR text
+# request clears (THE PR TEXT).
+( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-decision.sh" export "$ID" > "$CAPTURE/decisions.jsonl" ) \
+  || die "could not export the recorded decisions for $ID (see above); the run is not started"
+( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-override.sh" export "$ID" > "$CAPTURE/main-test-overrides.jsonl" ) \
+  || die "could not export the recorded main-test overrides for $ID (see above); the run is not started"
 if [ "$RESPOND" = run ]; then
-  # The decisions, before anything detaches, so a refusal reaches the caller.
-  ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-decision.sh" export "$ID" > "$CAPTURE/decisions.jsonl" ) \
-    || die "could not export the recorded decisions for $ID (see above); the run is not started"
-  ( umask 077; FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-override.sh" export "$ID" > "$CAPTURE/main-test-overrides.jsonl" ) \
-    || die "could not export the recorded main-test overrides for $ID (see above); the run is not started"
   if command -v node >/dev/null 2>&1; then
     CONVERSATION_NOTE=$(node "$SCRIPT_DIR/fm-nm-conversation.mjs" --task "$ID" --state "$STATE" \
       --data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" --out "$CAPTURE/conversation.jsonl" 2>&1) \

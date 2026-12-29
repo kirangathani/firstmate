@@ -70,6 +70,8 @@ Part D owns what the wrapper guarantees.
 
 `axi status`, `axi logs`, `axi sync` and `axi abort` all return immediately and are untouched, as are `no-mistakes doctor`, `no-mistakes init`, and `--version`.
 
+It also refuses `no-mistakes axi pr-text`, reason code `nm-raw-pr-text`, naming `bin/fm-nm-pr-text.sh`: that command attaches to nothing, but the text it sends leaves the machine in the PR, so it goes through the sender that applies `docs/attribution-gate.md` first.
+
 An invocation carrying a literal `--help` or `-h` WORD also allows, and that is exact rather than lenient: no-mistakes is a Cobra program, so help short-circuits the command and nothing is driven, and the generated brief itself points a worker at `no-mistakes axi run --help`.
 The test is on a whole word in the argument list, so a `--help` appearing inside a flag's VALUE is a different token and still denies - `no-mistakes axi run --intent "x --help y"` is refused, `no-mistakes axi run --intent x --help` is not, and the suite pins both.
 
@@ -114,6 +116,7 @@ Two deliberate allows:
 | Code | Meaning | Mode |
 | --- | --- | --- |
 | `nm-raw-attach` | A raw `no-mistakes axi run` or `axi respond`, which `bin/fm-nm-attach.sh` owns. | default only |
+| `nm-raw-pr-text` | A raw `no-mistakes axi pr-text`, which `bin/fm-nm-pr-text.sh` owns. | default only |
 | `fix-instructions-missing` | A fix round carries no `--instructions` at all. | both |
 | `fix-instructions-thin` | The instructions are shorter than `MIN_INSTRUCTIONS_CHARS`. | both |
 | `captain-only-authority` | The worker's own call of `authorise-crewmate-push`, or of `bin/fm-authority.sh` `grant`, `revoke` or `in-window-push-pr`; its `check` stays allowed. The trust model is in docs/configuration.md "Mid-task delivery authority". | default only |

@@ -1,0 +1,2 @@
+error: "PR text refused, nothing stored: the description must be the \"## What Changed\" section, starting with that heading"
+help[1]: Fix what the refusal names and send it again
