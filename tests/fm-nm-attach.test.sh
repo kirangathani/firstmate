@@ -397,6 +397,143 @@ test_a_taken_merge_commit_is_not_custody() {
   pass "attach: a head the Merge step moved only by its own merge commit is not pipeline custody"
 }
 
+# --- the PR text the run asks the worker for --------------------------------
+#
+# A fake that serves each verb's captures in order, repeating the last, so one
+# hold can live through a request, its wait, and the run going on. Every
+# capture is real (tests/fixtures/nm-attach/PROVENANCE.md "The PR text").
+pr_text_case() {  # <slug> <drive-seq> <status-seq>  (each a space-separated fixture list)
+  local dir f
+  dir=$(make_case "$1" "$FIXTURE_TASK" "" 0)
+  for f in $2; do printf '%s\n' "$FIXTURES/$f" >> "$dir/drive.seq"; done
+  for f in $3; do printf '%s\n' "$FIXTURES/$f" >> "$dir/status.seq"; done
+  printf '%s\n' '      --pr-text-author string   who writes the PR title and description' > "$dir/help.stdout"
+  cat > "$dir/bin/no-mistakes" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/invocations"
+serve() {
+  local n f
+  n=\$(cat "$dir/\$1.n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$dir/\$1.n"
+  f=\$(sed -n "\${n}p" "$dir/\$1.seq"); [ -n "\$f" ] || f=\$(tail -1 "$dir/\$1.seq")
+  cat "\$f"
+}
+case " \$* " in *" --help "*) cat "$dir/help.stdout"; exit 0 ;; esac
+case "\${2:-}" in
+  status) serve status ;;
+  run|respond) serve drive ;;
+  pr-text) cat "$FIXTURES/axi-pr-text-accepted.toon" ;;
+esac
+exit 0
+FAKE
+  chmod +x "$dir/bin/no-mistakes"
+  printf '%s\n' "$dir"
+}
+
+wait_for_line() {  # <case-dir> <text> <deadline-secs>
+  local i=0
+  while [ "$i" -lt "$(($3 * 10))" ]; do
+    grep -qF -- "$2" "$1/home/state/$FIXTURE_TASK.status" 2>/dev/null && return 0
+    sleep 0.1; i=$((i + 1))
+  done
+  return 1
+}
+
+run_pr_text() {  # <case-dir> [args...]
+  local dir=$1
+  shift
+  ( cd "$dir/repo" && PATH="$dir/bin:$PATH" FM_HOME="$dir/home" FM_TASK_TMP_OVERRIDE="$dir/tmp" \
+      "$ROOT/bin/fm-nm-pr-text.sh" "$FIXTURE_TASK" "$@" )
+}
+
+test_a_pr_text_request_during_docs_reaches_the_worker_and_the_hold_carries_on() {
+  local dir file rc=0 pid body
+  dir=$(pr_text_case pr-text-docs "axi-drive-pr-text-request.toon axi-status-pr-text-passed.toon" \
+    "axi-status-pr-text-request.toon axi-status-pr-text-request.toon axi-status-pr-text-wait.toon axi-status-pr-text-passed.toon")
+  FM_NM_PR_TEXT_POLL=1 run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  wait_for_line "$dir" 'needs-decision [key=nm-pr-text]: run 01MB01FJNXDH1XCPF4JPQ030CZ asks for the PR text (PR_TEXT_REQUESTED)' 15 \
+    || fail "the request never reached the status log: $(status_of "$dir" "$FIXTURE_TASK")"
+  assert_contains "$(grep 'axi run --intent' "$dir/invocations" | head -1)" '--pr-text-author coding-agent' \
+    "the run was not started with the worker as the PR text author"
+  pid=$(sed -n 1p "$dir/home/state/$FIXTURE_TASK.nm-attach")
+  kill -0 "$pid" 2>/dev/null || fail "the hold ended at the request instead of staying attached"
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 3 ] || fail "a second attach while the hold waits for the text was not refused as a duplicate"
+  file=$(status_of "$dir" "$FIXTURE_TASK" | sed -n 's/.* protocol in \([^ ]*pr-text.txt\) and send.*/\1/p' | head -1)
+  [ -f "$file" ] || fail "the request line names no protocol file"
+  assert_grep 'pr_text_request:' "$file" "the protocol file lacks the run's own request"
+  assert_grep 'Then run `no-mistakes axi pr-text' "$file" "the protocol file lacks the run's own help, word for word"
+  assert_grep 'fm-nm-pr-text.sh' "$file" "the protocol file does not substitute the sender"
+  assert_contains "$(run_pr_text "$dir" --show)" 'PR_TEXT_REQUESTED' "the show mode did not print the recorded request"
+  body="$dir/body.md"
+  printf '## What Changed\n\n- retries a transient 503\n' > "$body"
+  run_pr_text "$dir" --title 'fix(upload): retry a transient 503' --body-file "$body" >/dev/null \
+    || fail "an ordinary PR text was refused"
+  assert_contains "$(cat "$dir/invocations")" 'axi pr-text --title fix(upload): retry a transient 503' "the text was not sent"
+  assert_contains "$(status_of "$dir" "$FIXTURE_TASK")" 'resolved [key=nm-pr-text]: PR text accepted for run 01MB01FJNXDH1XCPF4JPQ030CZ' \
+    "the accepted text did not close the request"
+  wait_for_line "$dir" 'resolved [key=nm-run]: run 01MB01FJNXDH1XCPF4JPQ030CZ passed' 20 \
+    || fail "the hold did not carry on to the run's outcome: $(status_of "$dir" "$FIXTURE_TASK")"
+  [ "$(grep -c 'key=nm-pr-text\]: run' "$dir/home/state/$FIXTURE_TASK.status")" = 1 ] \
+    || fail "the request was announced more than once across its wait"
+  [ "$(grep -c 'axi run --intent' "$dir/invocations")" = 1 ] \
+    || fail "the hold attached again to a run that had already finished"
+  pass "attach: a PR text request during Docs reaches the worker once, and the same hold carries on to the outcome"
+}
+
+# When the request clears on a run that is still live, the hold attaches again
+# and reports that attach's return as usual.
+test_a_cleared_pr_text_request_on_a_live_run_attaches_again() {
+  local dir line
+  dir=$(pr_text_case pr-text-live "axi-drive-pr-text-request.toon axi-drive-merge-commit-taken.toon" \
+    "axi-status-pr-text-request.toon axi-status-merge-commit-taken-gate.toon")
+  FM_NM_PR_TEXT_POLL=1 run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  wait_for_line "$dir" 'key=nm-run]: run ' 20 || fail "the hold never reported the run's next return"
+  line=$(status_of "$dir" "$FIXTURE_TASK" | tail -1)
+  case "$line" in "needs-decision [key=nm-run]: run "*" parked at review "*) ;; *) fail "the next return was not reported as its gate, got: $line" ;; esac
+  [ "$(grep -c 'axi run --intent' "$dir/invocations")" = 2 ] \
+    || fail "the hold did not attach exactly once more after the request cleared"
+  assert_contains "$(grep 'axi run --intent' "$dir/invocations" | tail -1)" '--pr-text-author coding-agent' \
+    "the second attach dropped the PR text author"
+  pass "attach: a PR text request that clears on a live run is followed by one more attach from the same hold"
+}
+
+test_a_pr_text_request_nobody_answers_keeps_one_hold_waiting() {
+  local dir pid
+  dir=$(pr_text_case pr-text-silent "axi-drive-pr-text-request.toon" \
+    "axi-status-pr-text-request.toon axi-status-pr-text-wait.toon")
+  FM_NM_PR_TEXT_POLL=1 run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  wait_for_line "$dir" 'key=nm-pr-text]: run ' 15 || fail "the request never reached the status log"
+  sleep 4
+  pid=$(sed -n 1p "$dir/home/state/$FIXTURE_TASK.nm-attach")
+  kill -0 "$pid" 2>/dev/null || fail "the hold gave up while the PR step waits for the text"
+  [ "$(grep -c . "$dir/home/state/$FIXTURE_TASK.status")" = 1 ] \
+    || fail "an unanswered request wrote more than its one line: $(status_of "$dir" "$FIXTURE_TASK")"
+  [ "$(grep -c 'axi run --intent' "$dir/invocations")" = 1 ] || fail "the hold re-attached while the text was still awaited"
+  kill "$pid" 2>/dev/null || true
+  pass "attach: a PR text request nobody answers keeps one hold waiting, writing nothing more"
+}
+
+test_pr_text_with_ai_credit_lines_is_never_sent() {
+  local dir body out rc=0
+  dir=$(pr_text_case pr-text-credit "axi-drive-pr-text-request.toon" "axi-status-pr-text-request.toon")
+  body="$dir/body.md"
+  printf '## What Changed\n\n- retries a transient 503\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n' > "$body"
+  out=$(run_pr_text "$dir" --title 'fix(upload): retry a transient 503' --body-file "$body" 2>&1) || rc=$?
+  [ "$rc" = 1 ] || fail "PR text carrying an AI credit line was not refused"
+  assert_contains "$out" 'nothing sent' "the refusal did not say nothing was sent"
+  assert_not_contains "$(cat "$dir/invocations" 2>/dev/null)" 'pr-text' "PR text carrying an AI credit line reached the pipeline"
+  pass "pr-text: text carrying an AI credit line is refused before it is sent"
+}
+
+test_an_older_no_mistakes_is_not_handed_the_pr_text_flag() {
+  local dir
+  dir=$(make_case pr-text-old "$FIXTURE_TASK" "$NM_STALL_FIXTURES/axi-status-ci-advanced.toon" 0)
+  run_attach "$dir" "$FIXTURE_TASK" >/dev/null || fail "attach refused"
+  await_status "$dir" "$FIXTURE_TASK" 15 || fail "the hold never classified its return"
+  assert_not_contains "$(cat "$dir/invocations")" '--pr-text-author' "a no-mistakes without the flag was handed it"
+  pass "attach: a no-mistakes without the PR text flag is not handed it, so its run still starts"
+}
+
 test_await_hands_decision_record_findings_to_the_worker() {
   local dir out records
   dir=$(make_case await-records "$FIXTURE_TASK" "$FIXTURES/axi-status-parked-intent-records.toon" 2)
@@ -1537,4 +1674,9 @@ test_fix_review_keeps_the_next_review_edit_with_the_worker
 test_a_merge_conflict_hands_the_worker_the_runs_own_protocol
 test_a_merge_commit_not_taken_reaches_the_worker
 test_a_taken_merge_commit_is_not_custody
+test_a_pr_text_request_during_docs_reaches_the_worker_and_the_hold_carries_on
+test_a_pr_text_request_nobody_answers_keeps_one_hold_waiting
+test_a_cleared_pr_text_request_on_a_live_run_attaches_again
+test_pr_text_with_ai_credit_lines_is_never_sent
+test_an_older_no_mistakes_is_not_handed_the_pr_text_flag
 test_scripts_are_shellcheck_clean

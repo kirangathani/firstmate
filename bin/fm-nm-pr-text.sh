@@ -82,13 +82,13 @@ BRANCH=$(git -C "$TOP" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
   || die "$TOP is on '${BRANCH:-a detached HEAD}', not fm/$ID; run this from inside task $ID's own worktree"
 
 rc=0
-findings=$(fm_attribution_scan_text title <<< "$TITLE") || rc=$?
-body_findings=$(fm_attribution_scan_file "$BODY") || rc=$?
+findings=$(printf '%s\n' "$TITLE" | fm_attribution_scan_stdin title) || rc=$?
+body_findings=$(fm_attribution_scan_file "$BODY" body) || rc=$?
 if [ "$rc" != 0 ]; then
   {
     echo "PR text refused, nothing sent: it carries AI attribution."
     [ -z "$findings" ] || printf '%s\n' "$findings"
-    [ -z "$body_findings" ] || printf 'body:%s\n' "$body_findings"
+    [ -z "$body_findings" ] || printf '%s\n' "$body_findings"
     fm_attribution_explain
     echo "Remove those lines and send it again with this same command."
   } >&2

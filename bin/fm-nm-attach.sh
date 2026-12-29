@@ -484,11 +484,16 @@ if [ "$1" = --follow-internal ]; then
   # One read of the run flags, shared: each newer flag is handed only to a
   # no-mistakes that knows it, since an older one refuses an unknown flag and
   # the run would never start.
-  RUN_HELP=$(no-mistakes axi run --help 2>/dev/null || true)
-  case "$RUN_HELP" in
-    *--pr-text-author*) run_drive+=(--pr-text-author coding-agent) ;;
-    *) say "PR text not asked of the worker: this no-mistakes has no --pr-text-author flag" ;;
-  esac
+  # A respond hold reads them only if it ever re-attaches with axi run.
+  RUN_HELP=
+  run_flags() {
+    RUN_HELP=$(no-mistakes axi run --help 2>/dev/null || true)
+    case "$RUN_HELP" in
+      *--pr-text-author*) run_drive+=(--pr-text-author coding-agent) ;;
+      *) say "PR text not asked of the worker: this no-mistakes has no --pr-text-author flag" ;;
+    esac
+  }
+  [ "$RESPOND" = respond ] || run_flags
   if [ "$RESPOND" = respond ]; then
     shift
     say "attaching: no-mistakes axi respond $* --wait $WAIT"
@@ -552,6 +557,7 @@ if [ "$1" = --follow-internal ]; then
     done
     # A run that ended while waiting is classified from the status read alone.
     [ "$cleared" = 1 ] && grep -q '^outcome: ' "$CAPTURE/pr-text-poll.stdout" && break
+    [ "$RESPOND" = run ] || [ -n "$RUN_HELP" ] || run_flags
     drive=("${run_drive[@]}")
     LAUNCH_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
     [ "$cleared" = 0 ] || ANNOUNCED=0

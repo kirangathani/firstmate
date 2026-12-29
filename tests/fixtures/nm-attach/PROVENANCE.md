@@ -118,3 +118,21 @@ The handling under test copies the `old_main_tests` and `help` blocks verbatim, 
 | `axi-status-merge-commit-gate.toon` | the status read after it; it carries no `merge_commit` field |
 | `axi-drive-merge-commit-taken.toon` | the same case with a clean worktree: `merge_commit: status: taken`, the worktree's head now that merge commit |
 | `axi-status-merge-commit-taken-gate.toon` | the status read after it |
+
+## The PR text
+
+[F] Every fixture in this section is real stdout, captured 2026-12-29 the same way as the section above, from no-mistakes built from `kirangathani/no-mistakes` PR 27 at `242e511f`, which was not yet merged or installed.
+[F] The case is that revision's Gitea e2e journey (`internal/e2e/gitea_provider_test.go`'s setup: a git URL rewrite and the fake `tea`), so the PR step really runs; the global config adds `pr_text_author: coding-agent` and `gate_reconcile_interval: "3s"`, and the fake agent's Document turn is delayed 3 s so the request is seen while Document runs.
+[F] The same two substitutions as above were made and nothing else; `gitea.example.com` is the harness's own placeholder host.
+[O] PR 27 is still adding `axi run --pr-text-author`, which `bin/fm-nm-attach.sh` passes; these captures were taken with the global setting instead, and the request shapes are expected to be unchanged by that flag. Re-capture once PR 27 merges.
+
+| Fixture | Case |
+| --- | --- |
+| `axi-drive-pr-text-request.toon` | the drive (exit 0) returning as Document starts: `status: running`, `document,running`, `pr_text_request` and `help[3]` |
+| `axi-status-pr-text-request.toon` | the status read right after it, carrying the same request |
+| `axi-status-pr-text-wait.toon` | the status 8 s later with no text sent: the PR step parked on a gate whose one finding is `pr-text` |
+| `axi-drive-pr-text-wait.toon` | a drive at that point: the same gate, with `pr_text_request` |
+| `axi-pr-text-refused.toon` | `axi pr-text` (exit 1) with a body lacking `## What Changed` |
+| `axi-pr-text-accepted.toon` | `axi pr-text` (exit 0) with a valid title and body |
+| `axi-status-pr-text-passed.toon` | the status 15 s after acceptance: the run passed with its PR |
+| `axi-drive-pr-text-passed.toon` | a drive after that; it started a new run on the same head, so it is kept as evidence only |

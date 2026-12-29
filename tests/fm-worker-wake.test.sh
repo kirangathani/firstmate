@@ -910,6 +910,33 @@ test_a_merge_conflict_stop_wakes_the_captain_driven_worker() {
   pass "a merge conflict stop, and a passed return carrying a not-taken merge commit, wake the captain-driven worker"
 }
 
+# The PR text request is written while the hold stays attached, so it wakes a
+# captain-driven worker with the commands that read and answer it, and is
+# dropped once the text was accepted before it could be typed.
+test_a_pr_text_request_wakes_the_captain_driven_worker() {
+  new_case pr-text
+  grant
+  local line
+  line="[t=$(date +%s)] needs-decision [key=nm-pr-text]: run $RUN asks for the PR text (PR_TEXT_REQUESTED) while Document runs, yours to write under the run's own protocol in $C/tmp/x/pr-text.txt and send with $ROOT/bin/fm-nm-pr-text.sh $TASK; this hold stays attached"
+  printf '%s\n' "$line" >> "$ST/$TASK.status"
+  assert_contains "$(ww hold "$TASK" "$line")" 'queued' "the PR text request was not queued for the worker"
+  ww deliver "$TASK" >/dev/null
+  wait_wake_lines 1 || fail "the PR text request never reached the worker"
+  assert_contains "$(cat "$C/submitted.log")" "fm-nm-pr-text.sh' $TASK --show" "the wake did not name the command that reads the request"
+  assert_contains "$(cat "$C/submitted.log")" 'Do not re-attach' "the wake did not keep the worker off a second attach"
+  sleep 1
+  line="[t=$(date +%s)] needs-decision [key=nm-pr-text]: run $RUN asks for the PR text (PR_TEXT_REQUESTED) while Document runs, yours to write under the run's own protocol in $C/tmp/y/pr-text.txt and send with $ROOT/bin/fm-nm-pr-text.sh $TASK; this hold stays attached"
+  printf '%s\n' "$line" >> "$ST/$TASK.status"
+  ww hold "$TASK" "$line" >/dev/null
+  printf '[t=%s] resolved [key=nm-pr-text]: PR text accepted for run %s\n' "$(date +%s)" "$RUN" >> "$ST/$TASK.status"
+  ww deliver "$TASK" >/dev/null
+  sleep 1
+  [ "$(wake_lines)" = 1 ] || fail "a PR text request already answered was typed into the window"
+  assert_grep 'the PR text was sent or the hold has returned since' "$ST/$TASK.worker-wake" "the answered request was not dropped as moot"
+  end_case
+  pass "a PR text request wakes the captain-driven worker with its commands, and an answered one is dropped"
+}
+
 test_a_reviewer_question_reaches_the_captain_driven_window() {
   new_case question
   grant
@@ -928,6 +955,7 @@ test_a_reviewer_question_reaches_the_captain_driven_window() {
 
 test_a_parked_review_wakes_the_idle_worker_and_not_firstmate
 test_a_merge_conflict_stop_wakes_the_captain_driven_worker
+test_a_pr_text_request_wakes_the_captain_driven_worker
 test_an_ordinary_worker_still_wakes_firstmate
 test_a_busy_claude_worker_receives_the_update_mid_turn
 test_a_busy_claude_worker_with_a_draft_is_deferred
