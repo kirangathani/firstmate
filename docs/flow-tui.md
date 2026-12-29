@@ -82,8 +82,14 @@ The cursor indexes that grouped order, and after every refresh the watch loop fi
 
 `c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, cyan, white and back to none.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
-`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
-The footer names the key, and each change is confirmed on screen, including when it could not be saved.
+`bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
+`C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.
+It paints every agent's bar in that section, the section's title and its line, while the agent count beside the title stays dim.
+The colour belongs to the repository, so an agent that joins the section later wears it too.
+A press first clears every single-agent colour in that section, so a section of mixed colours becomes one colour at once, and the colour it moves to is the one after the repository's own, or red when it has none, whichever row is selected.
+`c` still colours one agent, and that colour wins over its repository's until the next `C` on that section.
+Neither key changes the bands that carry meaning: a bar turns purple while its branch catches up with main, and the running stage keeps its own band.
+The footer names both keys, and each change is confirmed on screen with the agent or repository it changed, including when it could not be saved.
 
 ## Fitting the terminal
 

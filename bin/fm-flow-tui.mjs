@@ -2003,16 +2003,27 @@ const startsSection = (agents, i) => i === 0 || repoKey(agents[i]) !== repoKey(a
 export const frameHeights = (agents) =>
   agents.map((a, i) => blockRows(a) + (startsSection(agents, i) ? 1 : 0));
 
-function sectionLabel(agents, i, width) {
-  const key = repoKey(agents[i]);
+// A section's name on screen, and in the flash that confirms its colour.
+function sectionName(agents, key) {
   const short = shortProject(key);
   // Two repositories sharing a last path segment are told apart by full path.
   const clash = agents.some((a) => repoKey(a) !== key && shortProject(repoKey(a)) === short);
-  const name = key === "" ? "no repository recorded" : clash ? key : short;
+  return key === "" ? "no repository recorded" : clash ? key : short;
+}
+
+function sectionLabel(agents, i, width, colours = {}) {
+  const key = repoKey(agents[i]);
+  const name = sectionName(agents, key);
   const n = agents.filter((a) => repoKey(a) === key).length;
   const text = `── ${name} `;
   const tail = `${n} agent${n === 1 ? "" : "s"} `;
-  return white(text) + dim(tail + "─".repeat(Math.max(2, width - text.length - tail.length)));
+  const line = "─".repeat(Math.max(2, width - text.length - tail.length));
+  // The repository's own colour paints its title and its line; the count keeps
+  // its dim colour either way.
+  const code = BAR_SGR.get(colours[repoColourKey(key)]);
+  if (!code) return white(text) + dim(tail + line);
+  const paint = sgr(code);
+  return paint(text) + dim(tail) + paint(line);
 }
 
 // --- the captain's bar colour per agent -----------------------------------------
@@ -2028,6 +2039,24 @@ export const BAR_COLOURS = [
   ["magenta", "35"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);
+// A repository's colour, chosen with `C`, is saved in the same file under
+// `repo:<project>`. A task id cannot contain `:` (fm_task_id_path_safe in
+// bin/fm-pr-lib.sh), so the two kinds of key can never clash, and a file from
+// before repository colours is read unchanged.
+export const repoColourKey = (project) => `repo:${project}`;
+// The bar an agent wears: its own colour, else its repository's.
+export const barColourOf = (colours, a) => colours[a.id] ?? colours[repoColourKey(repoKey(a))];
+// `C` on any agent: the whole section moves to the colour after the
+// repository's own, and the single-agent colours in it are cleared, so a mixed
+// section becomes one colour at once. "" means none.
+export function cycleRepoColour(colours, agents, project) {
+  const key = repoColourKey(project);
+  const next = nextBarColour(colours[key] ?? "");
+  const updated = { ...colours };
+  for (const a of agents) if (repoKey(a) === project) delete updated[a.id];
+  if (next) updated[key] = next; else delete updated[key];
+  return { colours: updated, next };
+}
 // The colour after `cur` in the cycle; after the last one, back to none.
 export function nextBarColour(cur) {
   const i = BAR_COLOURS.findIndex(([n]) => n === cur);
@@ -2150,7 +2179,7 @@ export function render(snap, opts) {
   shown.forEach((a, i) => {
     const n = win.top + i;
     const selected = n === sel;
-    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW));
+    if (startsSection(agents, n)) out.push(sectionLabel(agents, n, ruleW, colours));
     // The sentence is resolved per ROW and per CELL rather than handed down as
     // one string, because enter no longer does one thing.
     const c = selected ? selCell : cell;
@@ -2158,7 +2187,7 @@ export function render(snap, opts) {
     const block = hasPipeline(a)
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint)
       : compactBlock(a, n + 1, selected, hint);
-    out.push(...withBar([...block, ""], colours[a.id], hasPipeline(a) && catchUpHolds(a)));
+    out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
   });
 
   out.push(rule);
@@ -2171,7 +2200,7 @@ export function render(snap, opts) {
         // cell, so this line says only that there are two rather than spelling
         // out cell names a row's own hint states more precisely.
         "up/down agent   left/right stage   enter open worker or PR   " +
-          "c bar colour   r/R refresh   q quit",
+          "c bar colour   C repo colour   r/R refresh   q quit",
       ),
   );
   if (flash) out.push(yellow(flash));
@@ -2246,7 +2275,7 @@ async function main() {
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
         "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +
-        "       selected agent's colour and saves it there.\n" +
+        "       selected agent's colour and C its whole repository's, saved there.\n" +
         "       bin/fm-flow.sh is the captain-facing entry point and wires all three up.\n",
     );
     return 0;
@@ -2363,6 +2392,7 @@ const KEY = {
   refresh: new Set(["r", "R"]),
   first: new Set(["g", "\x1b[H"]),
   colour: new Set(["c"]),
+  repoColour: new Set(["C"]),
   last: new Set(["G", "\x1b[F"]),
 };
 
@@ -2682,23 +2712,31 @@ function watch(snap0, cols0, rows0, opts) {
     } else setFlash(said || `${a.id}: open command exited 0 without saying what it did`);
   };
 
+  // Applies the change on screen first, then saves it, and says which.
+  const commitColours = (updated, said) => {
+    colours = updated;
+    if (!opts.coloursFile) { setFlash(`${said} (not saved: no --colours-file)`); return; }
+    try {
+      saveColours(opts.coloursFile, colours);
+      setFlash(said);
+    } catch (e) {
+      setFlash(`${said} (not saved: ${e.message})`);
+    }
+  };
   const cycleColour = () => {
     const a = ordered()[sel];
     if (!a?.id) return;
     const next = nextBarColour(colours[a.id] ?? "");
     const updated = { ...colours };
     if (next) updated[a.id] = next; else delete updated[a.id];
-    colours = updated;
-    if (!opts.coloursFile) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: no --colours-file)`);
-      return;
-    }
-    try {
-      saveColours(opts.coloursFile, colours);
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"}`);
-    } catch (e) {
-      setFlash(`bar colour for ${a.name || a.id}: ${next || "none"} (not saved: ${e.message})`);
-    }
+    commitColours(updated, `bar colour for ${a.name || a.id}: ${next || "none"}`);
+  };
+  const cycleRepo = () => {
+    const a = ordered()[sel];
+    if (!a) return;
+    const project = repoKey(a);
+    const { colours: updated, next } = cycleRepoColour(colours, snap.agents ?? [], project);
+    commitColours(updated, `repo colour for ${sectionName(ordered(), project)}: ${next || "none"}`);
   };
 
   keyboard.setRawMode(true);
@@ -2716,6 +2754,7 @@ function watch(snap0, cols0, rows0, opts) {
       else if (KEY.right.has(k)) cell = Math.min(lastCell(), cell + 1);
       else if (KEY.left.has(k)) cell = Math.max(-1, Math.min(lastCell(), cell) - 1);
       else if (KEY.colour.has(k)) cycleColour();
+      else if (KEY.repoColour.has(k)) cycleRepo();
       else if (KEY.first.has(k)) sel = 0;
       else if (KEY.last.has(k)) sel = Math.max(0, count() - 1);
       else if (KEY.refresh.has(k)) refresh(true);
