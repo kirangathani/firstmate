@@ -514,13 +514,19 @@ FM_RUN_ACTIVITY_READ_TIMEOUT=${FM_RUN_ACTIVITY_READ_TIMEOUT:-30}
 # The one caller is bin/fm-watch.sh's wedge_timer_check, and only at the moment
 # it would otherwise escalate, so this costs one bounded read per escalation.
 crew_run_is_active() {  # <id>
-  local id=$1 out act rc=0 step='' status='' age='' limit
+  local id=$1 out rc=0
   [ -n "$id" ] || return 1
   command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available || return 1
-  limit=$FM_RUN_QUIET_SECS
-  case "$limit" in ''|*[!0-9]*) limit=600 ;; esac
   out=$(fm_bounded_run "$FM_RUN_ACTIVITY_READ_TIMEOUT" "$FM_CREW_STATE_BIN" --activity "$id" 2>/dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 1
+  _crew_activity_is_recent "$out"
+}
+
+# The run half of crew_run_is_active, over an --activity read already taken.
+_crew_activity_is_recent() {  # <fm-crew-state --activity output>
+  local out=$1 act step='' status='' age='' limit
+  limit=$FM_RUN_QUIET_SECS
+  case "$limit" in ''|*[!0-9]*) limit=600 ;; esac
   case "$out" in 'state: working'*'source: run-step'*) ;; *) return 1 ;; esac
   act=$(printf '%s\n' "$out" | sed -n 's/^activity: //p' | head -n 1)
   [ -n "$act" ] || return 1
@@ -528,6 +534,145 @@ crew_run_is_active() {  # <id>
   if [ "$step" = ci ] && [ "$status" = running ]; then return 0; fi
   case "$age" in ''|*[!0-9]*) return 1 ;; esac
   [ "$age" -le "$limit" ]
+}
+
+# How long a worker's own background command may run, with its pane quiet,
+# before the wedge escalation stops treating it as a wait. A chosen bound, not a
+# measured one: long enough for a full local test suite, short enough that a hung
+# command is reported within the hour. Counted from the first escalation the
+# wait absorbed, so the real quiet is this plus FM_STALE_ESCALATE_SECS.
+FM_WAIT_SUBPROCESS_SECS=${FM_WAIT_SUBPROCESS_SECS:-1800}
+# The one shared GitHub PR reader (bin/fm-pr-facts.sh owns its request, cache,
+# lock and JSON), the cache age this predicate accepts, and the wall-clock bound
+# on that read; a missing reader, a failed read or an expired bound is unread.
+FM_PR_FACTS_BIN="${FM_PR_FACTS_BIN:-$_FM_CLASSIFY_LIB_DIR/fm-pr-facts.sh}"
+FM_PR_FACTS_MAX_AGE=${FM_PR_FACTS_MAX_AGE:-30}
+FM_PR_FACTS_READ_TIMEOUT=${FM_PR_FACTS_READ_TIMEOUT:-30}
+
+# What a quiet worker is waiting on, asked only when bin/fm-watch.sh's
+# wedge_timer_check is about to escalate it. Prints one line, or nothing:
+#
+#   wait <why>    restart the timer silently; the worker is waiting on something
+#   alert <why>   escalate as a possible wedge, adding <why> to the reason
+#   (nothing)     escalate as a possible wedge, exactly as before
+#
+# Three waits, each over the one --activity read crew_run_is_active also takes:
+#   - its own no-mistakes run is active (crew_run_is_active's terms);
+#   - its recorded PR (meta pr=) has checks still running on a head equal to the
+#     task copy's HEAD. Once they finish, the worker gets one more quiet window,
+#     then one alert naming whether they passed or failed, then silence for that
+#     same head and verdict until its pane moves;
+#   - its own background command is running (crew-state source: subprocess), for
+#     up to FM_WAIT_SUBPROCESS_SECS, then an alert on every window as today.
+# A worker whose last status line is captain-relevant, or which has any decision
+# or blocker open, is never waiting: it is owed an answer. A dead agent, a
+# usage-limit dialog or a pane verdict never reach this (they are not read as
+# working, or wake before triage). A PR that is closed, merged, has no checks, is
+# missing from the reader's answer, or cannot be read gives no checks wait.
+#
+# 2026-12-29: direct-PR workers that had pushed and were waiting on GitHub
+# (nm-record-step-agents, fm-merge-uses-test-record, eln-lint-changed-files,
+# eln-bureaucrat-integration) read as working off a background shell and were
+# escalated every FM_STALE_ESCALATE_SECS while their checks ran.
+#
+# <wait-file> is the watcher's per-window memory of the wait, one line:
+#   checks <head> | settled <head> <verdict> | alerted <head> <verdict>
+#   | pushed <head> | subprocess <since-epoch>
+# The watcher removes it whenever the pane moves, so each quiet spell starts clean.
+crew_quiet_wait() {  # <id> <state-dir> <wait-file>
+  local id=$1 state=$2 wf=$3 out rc=0
+  [ -n "$id" ] || return 0
+  command -v fm_bounded_available >/dev/null 2>&1 && fm_bounded_available || return 0
+  out=$(fm_bounded_run "$FM_RUN_ACTIVITY_READ_TIMEOUT" "$FM_CREW_STATE_BIN" --activity "$id" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || return 0
+  case "$out" in
+    'state: working'*'source: run-step'*)
+      if _crew_activity_is_recent "$out"; then echo 'wait run still active'; fi
+      return 0 ;;
+    'state: working'*) ;;
+    *) return 0 ;;
+  esac
+  status_is_captain_relevant "$(last_status_line "$state/$id.status")" && return 0
+  [ -z "$(status_open_decisions "$state/$id.status")" ] || return 0
+  _crew_checks_wait "$state/$id.meta" "$wf" && return 0
+  case "$out" in *'source: subprocess'*) _crew_subprocess_wait "$wf" ;; esac
+  return 0
+}
+
+# "<head>\t<running|passed|failed|none|closed>" for <pr-url> from the shared
+# reader, or exit 1 when it is missing, fails, or does not list that PR.
+_crew_pr_checks() {  # <pr-url>
+  local pr=$1 facts rc=0
+  [ -x "$FM_PR_FACTS_BIN" ] || return 1
+  facts=$(fm_bounded_run "$FM_PR_FACTS_READ_TIMEOUT" "$FM_PR_FACTS_BIN" read --max-age "$FM_PR_FACTS_MAX_AGE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$facts" | jq -er --arg pr "$pr" '
+    def up: (. // "") | ascii_upcase;
+    def result: if (.conclusion | up) != "" then (.conclusion | up) else (.state | up) end;
+    def pending: result | IN("SUCCESS","FAILURE","ERROR","COMPLETED","NEUTRAL","SKIPPED","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE") | not;
+    def failed: result | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE");
+    first(.prs[]? | select(.url == $pr)) | (.checks // []) as $c
+    | [ (.head // ""),
+        ( if .merged == true or (.state | up) != "OPEN" then "closed"
+          elif ($c | length) == 0 then "none"
+          elif any($c[]; pending) then "running"
+          elif any($c[]; failed) then "failed"
+          else "passed" end ) ] | @tsv' 2>/dev/null
+}
+
+# The checks wait for crew_quiet_wait; exit 1 when it has nothing to say.
+_crew_checks_wait() {  # <meta> <wait-file>
+  local meta=$1 wf=$2 pr wt local_head res head verdict short prev
+  pr=$(sed -n 's/^pr=//p' "$meta" 2>/dev/null | tail -n 1)
+  wt=$(sed -n 's/^worktree=//p' "$meta" 2>/dev/null | tail -n 1)
+  [ -n "$pr" ] && [ -n "$wt" ] || return 1
+  local_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  res=$(_crew_pr_checks "$pr") || return 1
+  IFS="$(printf '\t')" read -r head verdict <<< "$res"
+  [ -n "$head" ] || return 1
+  short=${local_head:0:7}
+  prev=$(cat "$wf" 2>/dev/null || true)
+  if [ "$head" != "$local_head" ]; then
+    # A push the reader has not seen yet waits one window, which outlasts the
+    # reader's cache; a head still unmatched after that is unpushed work.
+    [ "$prev" = "pushed $local_head" ] && return 1
+    printf 'pushed %s\n' "$local_head" > "$wf"
+    echo "wait pushed $short, not yet on the PR"
+    return 0
+  fi
+  case "$verdict" in
+    running)
+      printf 'checks %s\n' "$head" > "$wf"
+      echo "wait PR checks still running on $short" ;;
+    passed|failed)
+      case "$prev" in
+        "checks $head")
+          printf 'settled %s %s\n' "$head" "$verdict" > "$wf"
+          echo "wait PR checks $verdict on $short just now" ;;
+        "alerted $head $verdict")
+          echo "wait PR checks $verdict on $short, already reported" ;;
+        *)
+          printf 'alerted %s %s\n' "$head" "$verdict" > "$wf"
+          echo "alert quiet since its PR checks $verdict on $short" ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# The background-command wait for crew_quiet_wait.
+_crew_subprocess_wait() {  # <wait-file>
+  local wf=$1 prev since now limit
+  limit=$FM_WAIT_SUBPROCESS_SECS
+  case "$limit" in ''|*[!0-9]*) limit=1800 ;; esac
+  now=$(date +%s)
+  prev=$(cat "$wf" 2>/dev/null || true)
+  case "$prev" in subprocess\ *) since=${prev#subprocess } ;; *) since='' ;; esac
+  case "$since" in ''|*[!0-9]*) since=$now; printf 'subprocess %s\n' "$now" > "$wf" ;; esac
+  if [ $(( now - since )) -lt "$limit" ]; then
+    echo "wait background command still running"
+  else
+    echo "alert its own background command has run $(( now - since ))s past the first quiet window, possibly hung"
+  fi
 }
 
 # 0 (benign/absorb) if EVERY task referenced by a no-verb "signal:" wake is provably
