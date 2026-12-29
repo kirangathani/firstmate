@@ -2627,16 +2627,11 @@ cat > "$BC/picture.mjs" <<'JS'
 const m = await import(process.argv[2]);
 const snap = JSON.parse(await (await import("node:fs/promises")).readFile(process.argv[3], "utf8"));
 const a = snap.agents[0];
-const shape = m.rowShape(a);
 const specs = m.rowSteps(a);
-const lay = m.layout(200, 0, shape);
 const raw = m.render(snap, { rows: 60, cols: 200, sel: -1, cell: -1 });
 const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
 const frame = raw.map(plain);
 const head = frame.findIndex((l) => l.includes(a.id));
-const offsets = [];
-{ let x = 2; shape.widths.forEach((w, i) => { if (i) x += m.gutterWidth(i, lay.gap, shape); offsets.push(x); x += w; }); }
-const cell = (row, i) => (frame[head + row] ?? "").slice(offsets[i], offsets[i] + shape.widths[i]).trim();
 // Each cell where this frame drew it: a wide terminal widens the boxes.
 const spans = m.cellSpans(snap, 200, a);
 const cell = (row, i) => (frame[head + row] ?? "").slice(spans[i][0], spans[i][0] + spans[i][1]).trim();
@@ -2648,7 +2643,6 @@ const paint = (i) => {
     const mm = /^\x1b\[([0-9;]*)m/.exec(line.slice(k));
     if (mm) { cur = mm[1] === "0" ? "" : mm[1]; k += mm[0].length; continue; }
     const ch = line[k++];
-    if (col >= offsets[i] && col < offsets[i] + shape.widths[i] && ch !== " " && cur) out.add(cur);
     if (col >= spans[i][0] && col < spans[i][0] + spans[i][1] && ch !== " " && cur) out.add(cur);
     col++;
   }
@@ -2678,7 +2672,6 @@ for (const word of ["Run #", "run failed", "daemon shutting down"]) if (h.includ
 if (bad) process.exit(1);
 // The rendered picture, for the PR description, with each box's colour named.
 console.log([frame[0], ...frame.slice(head, head + 11)].map((l) => l.replace(/[ \t]+$/, "")).join("\n"));
-console.log(shape.widths.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
 console.log(spans.map((_, i) => `${i < specs.length ? specs[i].label : i === CI ? "GITHUB CI" : "pre-merge"}: ${paint(i).split(" ").map((c) => NAMES[c] ?? c).join("+")}`).join(", "));
 JS
 node "$BC/picture.mjs" "$ROOT/bin/fm-flow-tui.mjs" "$BC/out.json" > "$BC/picture.txt" ||
