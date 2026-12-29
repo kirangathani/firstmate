@@ -458,6 +458,7 @@ Six firstmate-specific rules layer on top of that guidance:
   - \`paused [key=nm-run]: run {id} still {status} at {step} after {wait}; reattach\` - the wait elapsed with the run still live and healthy. **That line is addressed to YOU, not to firstmate**, which reads a \`paused:\` pane as an external wait that clears on its own and will deliberately leave you alone. Re-attach plainly, at once, with \`$NM_ATTACH_CMD $ID\`.
   - \`blocked [key=nm-run]: the pipeline refused this attach\` - nothing was started or reattached, so the run it names is not your attach's outcome.
     Do what the line says (it carries the CLI's own error and next action), never improvise a reset, abort or force push.
+  - It also passes every run the task's main-test overrides record as \`--main-test-overrides\`; a run that stops with \`OLD_MAIN_TESTS_ONLY\` says so in its \`needs-decision\` line, and the file that line names, like \`--await\`, holds your instructions: the run's own protocol word for word.
   - \`resolved\` or \`blocked [key=nm-run]\` - terminal. The loop is over; carry on with the steps below.
   You never have to weigh up whether a re-attach is wanted, because the owner decides: it refuses a second attach while a hold is still live and prints that hold's pid and log instead. An unnecessary re-attach costs one refused command; a missing one costs the whole run.
   \`no-mistakes axi status\` is the cheap look if you want to see where the run is; \`axi logs\`, \`axi sync\` and \`axi abort\` are unaffected too.
