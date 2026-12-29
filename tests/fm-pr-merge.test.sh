@@ -2783,6 +2783,123 @@ test_base_reverify_check_name_matches_the_workflow_job() {
   pass "the second excused check name still equals the workflow job name that reports it"
 }
 
+
+### no-mistakes' own record of main's old tests ###############################
+#
+# These run the REAL test-keep check over the Z/K project with a fake
+# no-mistakes serving `axi main-tests` from the case's main-tests.jsonl, in the
+# shape of the Line struct in kunchenguid/no-mistakes@33677d6d
+# internal/maintests/lines.go. The branch rewrites main's assertion, so the gate
+# refuses unless an approved override in a record for this exact head and base
+# excuses it.
+
+# add_main_tests_record <case_dir> <status> <override:yes|no> [head]: write the
+# record and the fake no-mistakes that serves it. Head defaults to the branch tip.
+add_main_tests_record() {
+  local case_dir=$1 status=$2 override=$3 head=${4:-} base blob
+  [ -n "$head" ] || head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  base=$(git -C "$case_dir/project" rev-parse main)
+  blob=$(git -C "$case_dir/project" rev-parse main:tests/x.test.sh)
+  {
+    printf '{"type":"record","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","branch_tests_passed":true}\n' "$head" "$base"
+    printf '{"type":"old-test","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"X behaves","status":"%s","main_blob":"%s"}\n' "$head" "$base" "$status" "$blob"
+    if [ "$override" = yes ]; then
+      printf '{"type":"override","run_id":"01RUN","head":"%s","base_tip":"%s","ran_in":"01RUN","file":"tests/x.test.sh","name":"X behaves","status":"%s","main_blob":"%s","reason":"the task made it outdated","decision":"k-behaves","review_reason":"holds","approved_by":"reviewer"}\n' "$head" "$base" "$status" "$blob"
+    fi
+  } > "$case_dir/main-tests.jsonl"
+  add_fake_no_mistakes "$case_dir"
+}
+
+add_fake_no_mistakes() {  # <case_dir>: serves main-tests.jsonl, or no run
+  cat > "$1/fakebin/no-mistakes" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "axi main-tests" ] && [ -f '$1/main-tests.jsonl' ]; then
+  cat '$1/main-tests.jsonl'
+  exit 0
+fi
+echo 'error: no run found for this branch'
+exit 1
+SH
+  chmod +x "$1/fakebin/no-mistakes"
+}
+
+# run_record_merge <case_dir> <pr-number>: merge with GitHub reporting the
+# branch tip as the PR's head, so the record's head can match it.
+run_record_merge() {
+  local case_dir=$1 n=$2
+  add_gh_mocks "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  : > "$case_dir/gh-axi.log"
+  RECORD_MERGE_RC=0
+  run_pr_merge "$case_dir" task-x1 "https://github.com/example/repo/pull/$n" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || RECORD_MERGE_RC=$?
+}
+
+test_merge_relies_on_a_matching_main_test_record() {
+  local case_dir
+  case_dir=$(make_zk_case record-used)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes
+  run_record_merge "$case_dir" 150
+  expect_code 0 "$RECORD_MERGE_RC" "record-used: an approved override for this exact head and base must let the merge land"
+  assert_grep 'used the no-mistakes record' "$case_dir/stderr" "record-used: the merge must say it used the record"
+  assert_grep 'record-covered: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-used: the overridden test must be record-covered"
+  assert_grep 'executed-files=0' "$case_dir/stdout" "record-used: the merge must not have run the vouched test itself"
+  grep -qxF 'pr merge 150 --repo example/repo --squash' "$case_dir/gh-axi.log" || fail "record-used: the merge did not land"
+  pass "the merge relies on a no-mistakes record for its exact head and base and runs none of those tests"
+}
+
+test_merge_refuses_a_failing_old_test_with_no_override() {
+  local case_dir
+  case_dir=$(make_zk_case record-no-override)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing no
+  run_record_merge "$case_dir" 151
+  expect_code 1 "$RECORD_MERGE_RC" "record-no-override: a failing old test with no approved override must refuse"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-no-override: the failing test must be named"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-no-override: the merge must not land"
+  pass "the merge refuses a failing old test the record holds no approved override for"
+}
+
+test_merge_never_accepts_a_record_for_another_head() {
+  local case_dir
+  case_dir=$(make_zk_case record-other-head)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes "$(git -C "$case_dir/project" rev-parse main)"
+  run_record_merge "$case_dir" 152
+  expect_code 1 "$RECORD_MERGE_RC" "record-other-head: a record for another head must not excuse anything"
+  assert_grep "no matching no-mistakes record (it holds for head" "$case_dir/stderr" "record-other-head: the merge must say why it used no record"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-other-head: the gate must run as before"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-other-head: the merge must not land"
+  pass "the merge never accepts a no-mistakes record for another head"
+}
+
+test_merge_never_accepts_a_record_for_another_base() {
+  local case_dir head
+  case_dir=$(make_zk_case record-other-base)
+  rewrite_zk_branch "$case_dir"
+  add_main_tests_record "$case_dir" failing yes
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  sed -i "s/\"base_tip\":\"[0-9a-f]*\"/\"base_tip\":\"$head\"/" "$case_dir/main-tests.jsonl"
+  run_record_merge "$case_dir" 153
+  expect_code 1 "$RECORD_MERGE_RC" "record-other-base: a record for another base must not excuse anything"
+  assert_grep "no matching no-mistakes record (it holds for base" "$case_dir/stderr" "record-other-base: the merge must say why it used no record"
+  assert_no_grep 'pr merge' "$case_dir/gh-axi.log" "record-other-base: the merge must not land"
+  pass "the merge never accepts a no-mistakes record for another base"
+}
+
+test_merge_without_a_record_behaves_as_before() {
+  local case_dir
+  case_dir=$(make_zk_case record-absent)
+  rewrite_zk_branch "$case_dir"
+  add_fake_no_mistakes "$case_dir"
+  run_record_merge "$case_dir" 154
+  expect_code 1 "$RECORD_MERGE_RC" "record-absent: with no record the rewritten assertion must refuse as before"
+  assert_grep 'no matching no-mistakes record (no-mistakes holds no run for this branch)' "$case_dir/stderr" \
+    "record-absent: the merge must say it used no record"
+  assert_grep 'failing: tests/x.test.sh::X behaves' "$case_dir/stdout" "record-absent: the gate must run as before"
+  pass "a merge with no no-mistakes record checks main's old tests exactly as before"
+}
+
 test_records_pr_and_head_before_merging
 test_merge_failure_propagates_after_recording
 test_merge_asserts_the_branch_suite_premise_to_the_kept_gate
@@ -3514,3 +3631,8 @@ else
   printf 'ok - skipped the open-review-question gate cases (sqlite3 or jq absent)\n'
 fi
 
+test_merge_relies_on_a_matching_main_test_record
+test_merge_refuses_a_failing_old_test_with_no_override
+test_merge_never_accepts_a_record_for_another_head
+test_merge_never_accepts_a_record_for_another_base
+test_merge_without_a_record_behaves_as_before

@@ -489,6 +489,27 @@
 #     likely cause, a repository that was never given its key with
 #     `bin/fm-ci-waiver.sh publish <owner/repo>`, which is what left PR 166 red.
 #
+# No-mistakes' own record of main's old tests. A no-mistakes run's Test step
+# runs main's version of every test file the branch changed against the branch,
+# and `no-mistakes axi main-tests`, read from the task's local copy, prints what
+# it found and the overrides its reviewer approved (no-mistakes'
+# docs/src/content/docs/concepts/main-tests.md owns that record). This merge
+# hands it to bin/fm-assert-tests-kept.sh as --main-test-record only when its
+# head is the PR's head as GitHub reports it now; that script then accepts it
+# only when its head and base tip are the exact commits it compares, and owns
+# which tests the record vouches for, which it still runs, and the refusals the
+# record adds. The rule is that the check gets lighter, never looser: a failing
+# or missing old test with no approved override still refuses, and a test the
+# record does not cover or marks not-run is checked as before.
+#   - With no matching record - a direct-PR project, an older run, a later push,
+#     a moved base, no no-mistakes installed - the gate runs exactly as it did
+#     before the record existed.
+#   - The merge prints which of the two it used, and why when it used none.
+#   - An approved override excuses only the test it names, so a test it excuses
+#     needs no entry in the supersession record; entries already there are read
+#     as before.
+#   - A signed CI skip skips the gate and so reads no record.
+#
 # Machine-readable refusal code: every gate refusal above prints, as its LAST
 # stderr line, `fm-pr-merge-refusal: <code>` with one of these codes:
 #   attribution       the AI-attribution gate
@@ -825,7 +846,8 @@ KEPT_OUT=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-kept.XXXXXX")
 CHECKS_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-checks.XXXXXX")
 ATTR_JSON=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-attr.XXXXXX")
 ATTR_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-attrerr.XXXXXX")
-trap 'rm -f "$KEPT_OUT" "$CHECKS_ERR" "$ATTR_JSON" "$ATTR_ERR"' EXIT
+MAIN_TEST_RECORD=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-maintests.XXXXXX")
+trap 'rm -f "$KEPT_OUT" "$CHECKS_ERR" "$ATTR_JSON" "$ATTR_ERR" "$MAIN_TEST_RECORD"' EXIT
 
 # --- AI-attribution gate (contract in docs/attribution-gate.md) ---------------
 # The captain's standing rule is that no AI attribution leaves this machine, and
@@ -1224,11 +1246,44 @@ else
     KEPT_ARGS+=(--assume-branch-suite-green)
   fi
 
+  # No-mistakes' own record of main's old tests (contract in this script's
+  # header). Any failure to read it only means it is not used.
+  mtr_note=
+  if [ -z "${attr_compare:-}" ]; then
+    mtr_note="this task has no resolvable local copy to read it from"
+  elif ! command -v no-mistakes >/dev/null 2>&1; then
+    mtr_note="no-mistakes is not installed"
+  elif ! ( cd "$ATTR_WT" && fm_pr_bounded no-mistakes axi main-tests ) > "$MAIN_TEST_RECORD" 2>/dev/null; then
+    mtr_note="no-mistakes holds no run for this branch"
+  else
+    mtr_head=$(jq -r 'select(.type == "record") | .head // empty' "$MAIN_TEST_RECORD" 2>/dev/null | head -1 || true)
+    mtr_pr_head=$(fm_pr_bounded gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null || true)
+    if [ -z "$mtr_head" ]; then
+      mtr_note="the branch's latest run stored no record of main's old tests"
+    elif [ -z "$mtr_pr_head" ]; then
+      mtr_note="the PR's head could not be read from GitHub to match it against"
+    elif [ "$mtr_head" != "$mtr_pr_head" ]; then
+      mtr_note="it holds for head $mtr_head, but the PR's head is $mtr_pr_head"
+    else
+      KEPT_ARGS+=(--main-test-record "$MAIN_TEST_RECORD")
+    fi
+  fi
+
   set +e
   "$SCRIPT_DIR/fm-assert-tests-kept.sh" ${KEPT_ARGS[@]+"${KEPT_ARGS[@]}"} "$ID" > "$KEPT_OUT"
   kept_rc=$?
   set -e
   cat "$KEPT_OUT"
+  mtr_line=$(grep -m1 '^main-test-record: ' "$KEPT_OUT" || true)
+  record_covered=$(grep -c '^record-covered: ' "$KEPT_OUT" || true)
+  case "$mtr_line" in
+    'main-test-record: used '*)
+      echo "note: main's old tests: used the no-mistakes record (${mtr_line#main-test-record: used }); ${record_covered:-0} base assertion(s) it vouches for were not re-run here, and everything it does not cover was checked as before" >&2 ;;
+    'main-test-record: not used: '*)
+      echo "note: main's old tests: no matching no-mistakes record (${mtr_line#main-test-record: not used: }), so they were checked here as before" >&2 ;;
+    *)
+      echo "note: main's old tests: no matching no-mistakes record ($mtr_note), so they were checked here as before" >&2 ;;
+  esac
   if [ -n "$FULL_RERUN_REASON" ]; then
     echo "note: the base's test assertions were re-run in full: $FULL_RERUN_REASON" >&2
   else
@@ -1316,6 +1371,8 @@ fi
 # A skipped gate produced no verdict, so under a signed CI skip neither applies.
 if [ "$excused" -gt 0 ]; then
   BASE_REVERIFY_AUTHORITY="all $excused counted base-assertion finding(s) were covered by captain-approved entries in $SUPERSESSIONS_FILE, read and applied by this merge"
+elif [ "$kept_rc" -eq 0 ] && [ "$CI_SKIP_SIGNED" -eq 0 ] && [ "${record_covered:-0}" -gt 0 ]; then
+  BASE_REVERIFY_AUTHORITY="the base's own assertions were just checked here against this branch, those no-mistakes' record for this exact head and base vouches for taken from that record, and reported no finding at all, so the runner's red result is the staler of the two readings"
 elif [ "$kept_rc" -eq 0 ] && [ "$CI_SKIP_SIGNED" -eq 0 ]; then
   BASE_REVERIFY_AUTHORITY="the base's own assertions were just re-run here against this branch and reported no finding at all, so the runner's red result is the staler of the two readings"
 fi
