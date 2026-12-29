@@ -2249,9 +2249,12 @@ function sectionLabel(agents, i, width, colours = {}) {
 // theme's #B16286, so this is a clearly different shade, #9A7FB0, in 24-bit
 // colour where the terminal announces it (COLORTERM) and otherwise the nearest
 // 256-colour value, 103 (#8787af).
+// `orange` is the captain's addition of the same day, the orange of his Claude
+// Code input border, measured exactly #D78787: 256-colour 174, so it needs no
+// truecolor.
 const TRUECOLOR = /^(truecolor|24bit)$/i.test(process.env.COLORTERM ?? "");
 export const BAR_COLOURS = [
-  ["red", "31"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
+  ["red", "31"], ["orange", "38;5;174"], ["green", "32"], ["yellow", "33"], ["blue", "34"],
   ["magenta", "35"], ["purple", TRUECOLOR ? "38;2;154;127;176" : "38;5;103"], ["cyan", "36"], ["white", "37"],
 ];
 const BAR_SGR = new Map(BAR_COLOURS);

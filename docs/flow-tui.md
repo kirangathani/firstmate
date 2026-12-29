@@ -86,8 +86,9 @@ No source edit is needed when the installed build changes its stages: the next r
 Agents are grouped under one labelled section per repository, the task's own recorded project, in the order each repository's first agent arrives, and agents keep their order within a section.
 The cursor indexes that grouped order, and after every refresh the watch loop finds the selected agent again by its task id, so a refresh that regroups or reorders rows leaves the cursor, and what enter opens, on the same worker.
 
-`c` cycles the selected agent's bar colour through red, green, yellow, blue, magenta, purple, cyan, white and back to none.
+`c` cycles the selected agent's bar colour through red, orange, green, yellow, blue, magenta, purple, cyan, white and back to none.
 `purple` is #9A7FB0, a clearly different shade from `magenta`, which in the captain's theme is #B16286: it is drawn in 24-bit colour when the terminal announces `COLORTERM=truecolor`, and otherwise as the nearest 256-colour value, 103.
+`orange` is #D78787, the orange of the captain's Claude Code input border, exactly 256-colour 174.
 The bar is one column down the left edge of that agent's block, and every box keeps its own state colour, so failure, approval and stage states read the same whatever bar an agent wears.
 `bin/fm-flow.sh` passes `--colours-file "$FM_HOME/config/flow-bar-colours.json"`, a JSON object of task id, or `repo:<project>` for a repository, to colour name; the viewer reads it at start and rewrites it whole on every change, so a choice survives refreshes and restarts.
 `C` cycles the colour of the selected agent's whole repository section through the same colours and the same none.

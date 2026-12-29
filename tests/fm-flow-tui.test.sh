@@ -2532,9 +2532,12 @@ if (!lab.startsWith("\x1b[31m── eln \x1b[0m\x1b[2m3 agents \x1b[0m\x1b[31m�
 if (labelOf(c.colours, "fm") !== labelOf({}, "fm")) say("the other repository's label changed");
 // Each further press moves the whole section on, and the last returns to none.
 c = cycleRepoColour(c.colours, agents, "/p/eln");
-eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "second C");
+eq(barsOf(c.colours), { e1: "38;5;174", e2: "38;5;174", e3: "38;5;174", f1: "none" }, "second C");
+// orange, the captain's addition, comes straight after red: #D78787, 256-colour 174.
+eq(T.nextBarColour("red"), "orange", "the colour after red");
+eq(T.nextBarColour("orange"), "green", "the colour after orange");
 let w = c.colours;
-for (let i = 0; i < 6; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
+for (let i = 0; i < 7; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, { "repo:/p/eln": "white" }, "C through to white");
 // purple, the captain's addition, comes after magenta and is not magenta's slot.
 eq(T.nextBarColour("magenta"), "purple", "the colour after magenta");
@@ -2556,16 +2559,16 @@ eq(barsOf(before), { e1: "31", e2: "34", e3: "31", f1: "none" }, "a single colou
 // and takes the colour after the repository's own; with no repository colour
 // it takes the first.
 c = cycleRepoColour(before, agents, "/p/eln");
-eq(c.colours, { "repo:/p/eln": "green" }, "C on a mixed section");
-eq(barsOf(c.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a mixed section is one colour after C");
+eq(c.colours, { "repo:/p/eln": "orange" }, "C on a mixed section");
+eq(barsOf(c.colours), { e1: "38;5;174", e2: "38;5;174", e3: "38;5;174", f1: "none" }, "a mixed section is one colour after C");
 // Each further press moves the whole once-mixed section on together.
 const after = cycleRepoColour(c.colours, agents, "/p/eln");
-eq(after.next, "yellow", "a second C on a once-mixed section");
-eq(barsOf(after.colours), { e1: "33", e2: "33", e3: "33", f1: "none" }, "a once-mixed section moves on as one");
+eq(after.next, "green", "a second C on a once-mixed section");
+eq(barsOf(after.colours), { e1: "32", e2: "32", e3: "32", f1: "none" }, "a once-mixed section moves on as one");
 eq(cycleRepoColour({ e1: "cyan", e3: "yellow", f1: "magenta" }, agents, "/p/eln").colours,
   { f1: "magenta", "repo:/p/eln": "red" }, "C on a mixed section with no repository colour");
 // c after C: one agent again wins over the section.
-eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "32", e2: "32", e3: "36", f1: "none" }, "c after C");
+eq(barsOf({ ...c.colours, e3: "cyan" }), { e1: "38;5;174", e2: "38;5;174", e3: "36", f1: "none" }, "c after C");
 
 // A new agent joining the section wears the repository's colour.
 agents = [...agents, agent("e4", "/p/eln")];
@@ -2581,8 +2584,8 @@ const dir = fs.mkdtempSync(process.argv[3] + "/rc-");
 const file = dir + "/c.json";
 saveColours(file, { "repo:/p/eln": "blue", f1: "red" });
 eq(loadColours(file), { "repo:/p/eln": "blue", f1: "red" }, "a repository colour read back");
-saveColours(file, { e2: "purple" });
-eq(loadColours(file), { e2: "purple" }, "purple read back");
+saveColours(file, { e2: "purple", e3: "orange" });
+eq(loadColours(file), { e2: "purple", e3: "orange" }, "purple and orange read back");
 fs.writeFileSync(file, '{"e1":"red","e2":"nope"}\n');
 eq(loadColours(file), { e1: "red" }, "an old colours file");
 process.exit(bad ? 1 : 0);
