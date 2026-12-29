@@ -685,7 +685,6 @@ function box(label, state, width, opts = {}) {
       String(timer).length - 2, String(timer2).length - 2);
   }
   const base = tone?.paint ?? PAINT[state] ?? dim;
-  const base = PAINT[state] ?? dim;
   const [tl, tr, bl, br, hz, vt] = dashed
     ? ["+", "+", "+", "+", "-", ":"]
     : ["┌", "┐", "└", "┘", "─", "│"];
@@ -1722,7 +1721,7 @@ const visibleLen = (s) => s.replace(ANSI, "").length;
 // not finished, which is GITHUB CI once its checks are for the old version.
 const catchUpAt = (cells) => cells.findIndex((c) => !["done", "passed", "skipped"].includes(c.state));
 
-function agentBlock(agent, n, selected, cell, anim, lay, openHint) {
+
 // How old this row's GitHub answer is, in seconds, when that is worth saying
 // on the row itself: older than STALE_GITHUB_S AND older than the newest
 // round by as much, so a row the header already speaks for stays quiet and
@@ -2351,9 +2350,6 @@ export function render(snap, opts) {
     const z = sizesFor(snap, cols);
     return withSizes(z, () => drawFrame(snap, { ...opts, cols, maxGap: z.gap, styleError: style.error }));
   });
-export function render(snap, opts) {
-  const z = sizesFor(snap, opts.cols);
-  return withSizes(z, () => drawFrame(snap, { ...opts, maxGap: z.gap }));
 }
 
 // Where each of an agent's cells sits on this frame, as [start column, width]
@@ -2375,7 +2371,6 @@ export function cellSpans(snap, cols, agent, focus = 0) {
 // test addresses a cell by the frame's own widths rather than the base ones.
 export function frameRow(snap, termCols, agent, focus = 0) {
   const cols = usable(termCols);
-export function frameRow(snap, cols, agent, focus = 0) {
   const z = sizesFor(snap, cols);
   return withSizes(z, () => {
     const shape = rowShape(agent);
@@ -2486,7 +2481,6 @@ function drawFrame(snap, opts) {
       ? agentBlock(a, n + 1, selected, c, anim, rowLay(a), hint, gh)
       : compactBlock(a, n + 1, selected, hint);
     out.push(...withBar([...block, ""], barColourOf(colours, a)));
-    out.push(...withBar([...block, ""], barColourOf(colours, a), hasPipeline(a) && catchUpHolds(a)));
   });
 
   out.push(rule);
@@ -2515,8 +2509,7 @@ function parseArgs(argv) {
   const o = {
     watch: false, cols: null, rows: null, tick: 0, tickGiven: false,
     refreshCmd: "", refreshMs: 10000, openCmd: "", openHint: "",
-    openPrCmd: "", openPrHint: "", coloursFile: "", crowsnestFile: "",
-    openPrCmd: "", openPrHint: "", coloursFile: "", prFacts: "",
+    openPrCmd: "", openPrHint: "", coloursFile: "", crowsnestFile: "", prFacts: "",
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -2578,10 +2571,9 @@ async function main() {
     process.stdout.write(
       "usage: fm-flow-snapshot.sh --json | fm-flow-tui.mjs [--cols N] [--rows N] [--tick N]\n" +
         "       [--watch [--refresh-cmd CMD] [--refresh-ms N] [--open-cmd CMD] [--open-hint TEXT]\n" +
-        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT]] [--colours-file PATH]\n" +
+        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
         "       [--crowsnest-file PATH]\n" +
         "       --crowsnest-file chooses how boxes are coloured (by-status or by-role).\n" +
-        "       [--open-pr-cmd CMD] [--open-pr-hint TEXT] [--pr-facts STATE_DIR]] [--colours-file PATH]\n" +
         "       --pr-facts reads GitHub every 3 s through bin/fm-pr-facts.sh's shared\n" +
         "       answer in STATE_DIR, beside the refresh rather than inside it.\n" +
         "       --colours-file holds each agent's bar colour; c in --watch cycles the\n" +

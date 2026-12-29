@@ -2542,8 +2542,6 @@ eq(T.nextBarColour("purple"), "cyan", "the colour after purple");
 const purpleCode = new Map(T.BAR_COLOURS).get("purple");
 if (!["38;2;154;127;176", "38;5;103"].includes(purpleCode)) say(`purple is not #9A7FB0 or its nearest 256-colour value: ${purpleCode}`);
 eq(barsOf({ "repo:/p/eln": "purple" }).e1, purpleCode, "a purple section");
-for (let i = 0; i < 5; i++) w = cycleRepoColour(w, agents, "/p/eln").colours;
-eq(w, { "repo:/p/eln": "white" }, "C through to white");
 w = cycleRepoColour(w, agents, "/p/eln").colours;
 eq(w, {}, "C past white is none");
 eq(draw(w).join("\n"), draw({}).join("\n"), "C to none returns the section to its normal look");
@@ -2631,10 +2629,6 @@ for (const cols of [80, 120, 143, 200, 255, 300]) {
     const h = f.findIndex((l) => l.includes(` ${a.id}`));
     if (pre && f[h + 1][pre[0] + pre[1] - 1] !== "┐") say(`${cols}: ${a.id}'s pre-merge box lost its right border`);
   }
-for (const cols of [80, 120, 143, 200, 300]) {
-  const raw = render(snap, { rows: 80, cols, sel: 0, cell: -1 });
-  const f = raw.map(plain);
-  if (f.some((l) => l.length > cols)) say(`${cols}: a line is wider than the terminal`);
   const sz = T.frameRow(snap, cols, a1);
   // The two rows' boxes sit in the same columns, the short row's ending early.
   const s1 = cellSpans(snap, cols, a1).filter(Boolean), s2 = cellSpans(snap, cols, a2).filter(Boolean);
@@ -2957,11 +2951,6 @@ for (const [state, words, band, extra] of [
   const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
   if (!repoBarred.raw[repoBarred.head + 1].startsWith("\x1b[31m▌")) say(`${state}: the repository's bar colour was overridden`);
   if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;35m")) say(`${state}: a repository colour changed the band`);
-  if (!barred.raw[barred.head + 1].startsWith(PURPLE)) say(`${state}: the bar did not turn purple`);
-  // And so does a repository's colour, and the band stays purple under it.
-  const repoBarred = frameOf(a, { colours: { [`repo:${a.project}`]: "red" } });
-  if (!repoBarred.raw[repoBarred.head + 1].startsWith(PURPLE)) say(`${state}: the repository's bar did not turn purple`);
-  if (band && !repoBarred.raw[repoBarred.head + 1].includes("\x1b[1;38;5;140m")) say(`${state}: a repository colour changed the band`);
 }
 // The band rides the first unfinished stage, not always CI.
 {

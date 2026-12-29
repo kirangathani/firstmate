@@ -97,7 +97,6 @@ A press first clears every single-agent colour in that section, so a section of 
 `c` still colours one agent, and that colour wins over its repository's until the next `C` on that section.
 Neither key changes the bands that carry meaning, and nothing changes the bar: it always shows the colour chosen with `c` or `C`, in every state, by the captain's ruling of 2026-12-29, after a branch behind main overrode it with purple and `C` on a section changed only one bar of four.
 A branch catching up with main is shown by its band and its words instead, and the running stage keeps its own band.
-Neither key changes the bands that carry meaning: a bar turns purple while its branch catches up with main, and the running stage keeps its own band.
 The footer names both keys, and each change is confirmed on screen with the agent or repository it changed, including when it could not be saved.
 
 ## Fitting the terminal
