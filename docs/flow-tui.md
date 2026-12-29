@@ -491,6 +491,20 @@ The band runs round every solid box as a snake, the way it looks round the dashe
 Only the cells the band covers change, so a box at rest draws today's border, and GITHUB CI keeps its own dashed box.
 The rule that no cell of the trail is darker than its border holds in both looks.
 
+### Docs and the PR text at the same time
+
+no-mistakes asks the crewmate for the PR text when Docs starts, and the crewmate writes it while Docs runs; the captain's approved design of 2026-12-29 draws that as "just a line in between and band running around both".
+The collector reads the start and finish from no-mistakes' own record, its `run_pr_texts` table (`requested_at`, `accepted_at`, `reused_from`, owned by `internal/db/fork_pr_text.go` in kirangathani/no-mistakes), in the same statement as the rest of the run, and states it as `pr_text`; a missing table or row is `null` and the row is drawn as before.
+
+1. Docs running and the text being written: the band runs round both boxes, and push+PR says how long since the text was asked for, then `writing text`, then `crewmate`.
+2. Text accepted, Docs still running: only Docs has the band, and push+PR says `text ready`, then `crewmate`; a text reused from an earlier run counts as accepted from the start.
+3. Docs finished: push+PR is drawn as any stage is.
+4. While 1 or 2 holds, the arrow from Docs to push+PR is a plain line, where the two sit side by side.
+5. Docs finished and the text still missing: push+PR has the band and says `writing text`.
+
+No box moves and no row is added: `writing text` is one column wider than the cell's own detail field, so it runs on into the empty gutter after the box.
+In `by-role` both boxes are an LLM's steps, so both bands are purple.
+
 ### Who, model and effort
 
 Every stage names who is doing it, not only the active one, and once a stage has finished its name, model and effort STAY under it for the rest of the run, whether it passed, failed or stopped.

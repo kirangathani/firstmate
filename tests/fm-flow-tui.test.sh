@@ -2872,6 +2872,83 @@ pass "by-role colours finished and running boxes by who does the step, every oth
 pass "a bad crowsnest colours file draws by-status and names the bad value on screen"
 pass "the band runs round a solid box as a snake with a heavy head and a dashed tail, and a box at rest keeps its border"
 
+# --- Docs and the PR text at the same time --------------------------------------
+#
+# The captain's approved design (2026-12-29): while Docs runs and the crewmate
+# writes the PR text, the band runs round both boxes and the arrow between them
+# is a plain line; an accepted or reused text says `text ready`; once Docs is
+# done push+PR is drawn as usual, or with the band and `writing text` when the
+# text is still missing. No record is today's drawing. Both looks.
+cat >"$TMP_ROOT/prtext.mjs" <<'JS'
+const T = await import(process.argv[2]);
+const { render, cellSpans, rowSteps, crowsnestStyle } = T;
+const plain = (l) => l.replace(/\x1b\[[0-9;]*m/g, "");
+let bad = 0;
+const say = (m) => { console.error(m); bad++; };
+const st = (step, status) => ({ step, status, findings: 0, duration_ms: 70000 });
+const NEW = "intent rebase lint test review screenshots document push pr ci".split(" ");
+const OLD = "intent rebase review test document lint push pr ci".split(" ");
+const mk = (id, docs, push, pt, names = NEW) => ({ id, branch: `fm/${id}`, project: "/p/eln", worktree: "/wt",
+  window: "fm:x", kind: "ship", mode: "no-mistakes", pipeline: true, endpoint_alive: true, agent_alive: "alive",
+  pr: { url: null, number: null }, collection: { ok: true, reason: "", epoch: 1000 },
+  run: { present: true, id: "01K", status: "running" },
+  steps: [st("building", "completed"), ...names.map((s) => st(s, s === "document" ? docs
+    : ["push", "pr", "ci"].includes(s) ? push : "completed"))],
+  active_steps: [], plan: [], pr_text: pt,
+  ci: { collection: { ok: false, reason: "skipped" }, checks: [], total: 0, passed: 0, failed: 0, pending: 0 } });
+const WRITING = { requested_at: 910, accepted_at: null, reused_from: null };
+const READY = { requested_at: 910, accepted_at: 980, reused_from: null };
+const REUSED = { requested_at: 910, accepted_at: null, reused_from: "01J" };
+const cellsOf = (a, style, cols = 200) => {
+  const snap = { schema: "fm-flow-snapshot.v2", generated_epoch: 1000, agents: [a] };
+  const raw = render(snap, { rows: 40, cols, sel: -1, cell: -1, anim: 3, crowsnest: style });
+  const f = raw.map(plain);
+  const h = f.findIndex((l) => l.includes(` ${a.id}`));
+  const sp = cellSpans(snap, cols, a);
+  const d = rowSteps(a).findIndex((s) => s.key === "document"), p = rowSteps(a).findIndex((s) => s.key === "pr");
+  const box = (i) => [1, 2, 3].map((r) => f[h + r].slice(sp[i][0], sp[i][0] + sp[i][1])).join("");
+  const rawBox = (i) => raw[h + 1];
+  return {
+    docsBand: box(d).includes("▶"), prBand: box(p).includes("▶"),
+    gutter: f[h + 2].slice(sp[d][0] + sp[d][1], sp[p][0]),
+    t1: f[h + 4].slice(sp[p][0], sp[p][0] + sp[p][1]).trim(),
+    t2: f[h + 5].slice(sp[p][0], sp[p + 1][0]).trim(),
+    who: f[h + 6].slice(sp[p][0], sp[p + 1][0]).trim(),
+    top: raw[h + 1],
+  };
+};
+const want = {
+  "1 writing while docs runs": [mk("s1", "running", "pending", WRITING), { docsBand: true, prBand: true, plain: true, t1: "1m30s", t2: "writing text" }],
+  "2 ready while docs runs": [mk("s2", "running", "pending", READY), { docsBand: true, prBand: false, plain: true, t1: "text ready", t2: "" }],
+  "2 a reused text is ready from the start": [mk("s2r", "running", "pending", REUSED), { docsBand: true, prBand: false, plain: true, t1: "text ready", t2: "" }],
+  "3 docs done, push+PR running": [mk("s3", "completed", "running", READY), { docsBand: false, prBand: true, plain: false, t1: "", t2: "" }],
+  "5 docs done, text missing": [mk("s5", "completed", "pending", WRITING), { docsBand: false, prBand: true, plain: false, t1: "1m30s", t2: "writing text" }],
+  "no record is today's drawing": [mk("s0", "running", "pending", null), { docsBand: true, prBand: false, plain: false, t1: "", t2: "" }],
+};
+for (const style of [crowsnestStyle({ boxes: "by-status" }), crowsnestStyle({ boxes: "by-role" })]) {
+  for (const [name, [a, w]] of Object.entries(want)) {
+    for (const cols of [200, 143]) {
+      const c = cellsOf(a, style, cols);
+      const plainLine = /^─+$/.test(c.gutter), arrow = /→$/.test(c.gutter);
+      const got = { docsBand: c.docsBand, prBand: c.prBand, plain: plainLine, t1: c.t1, t2: c.t2 };
+      if (JSON.stringify(got) !== JSON.stringify(w)) say(`${style.boxes} ${cols}: ${name}: ${JSON.stringify(got)}, want ${JSON.stringify(w)}`);
+      if (!plainLine && !arrow) say(`${style.boxes} ${cols}: ${name}: the gutter is neither a line nor an arrow: "${c.gutter}"`);
+      if (!c.who.startsWith("crewmate")) say(`${style.boxes} ${cols}: ${name}: push+PR is not the crewmate's: ${c.who}`);
+      // In by-role both are LLM steps, so every band is purple.
+      if (style.boxes === "by-role" && (w.docsBand || w.prBand) && !c.top.includes("\x1b[1;35m")) say(`by-role: ${name}: the band is not purple`);
+      if (style.boxes === "by-status" && (w.docsBand || w.prBand) && !c.top.includes("\x1b[1;92m")) say(`by-status: ${name}: the band is not green`);
+    }
+  }
+}
+// Where Docs and push+PR are not side by side the arrows between stay arrows.
+const apart = cellsOf(mk("ap", "running", "pending", WRITING, OLD), crowsnestStyle(undefined));
+if (!/→$/.test(apart.gutter.trimEnd()) && apart.gutter.includes("─")) say("a gutter away from push+PR lost its arrow");
+if (!apart.prBand || apart.t2 !== "writing text") say(`docs apart from push+PR: ${JSON.stringify(apart)}`);
+process.exit(bad ? 1 : 0);
+JS
+node "$TMP_ROOT/prtext.mjs" "$TUI" </dev/null || fail "Docs and the PR text at the same time drew wrong"
+pass "Docs and the PR text written at the same time draw each state of the captain's design in both looks"
+
 # --- catching up with main, and who runs each stage --------------------------
 #
 # The captain's 2026-12-29 design. ELN PR 144 was green, then main moved and its
