@@ -114,11 +114,13 @@ FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-pr-facts.sh" read --max-age "$MAX_AGE
 
 # One `<key><TAB><state><TAB><head>` line per PR whose answer can be relied on.
 # An entry's age is measured against the reader's own clock, read with it.
+# No `and (...) as $x | ...` here: jq 1.8 binds it differently from 1.7, and
+# every open PR then reads as unknown.
 jq -r --argjson max "$MAX_AGE" '
   (.read_epoch + (.age_s // 0)) as $now
   | .prs | to_entries[]
   | select(.value.data.state == "MERGED"
-      or ((.value.error // "") == "" and ($now - .value.read_epoch) as $age | $age >= 0 and $age <= $max))
+      or ((.value.error // "") == "" and $now >= .value.read_epoch and $now - .value.read_epoch <= $max))
   | [.key, .value.data.state, .value.data.headRefOid] | @tsv' "$WORK/facts" > "$WORK/known" 2>/dev/null
 
 standing_rule=
